@@ -1,0 +1,25 @@
+======================================================================
+PDF DOCUMENT MANAGER v1.0.0 (PORTABLE) — GIỚI THIỆU & ỦNG HỘ TÁC GIẢ
+Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.
+======================================================================
+
+1. GIỚI THIỆU NHANH:
+   - Phần mềm Windows giúp quét, phân loại văn bản hành chính Việt Nam theo Nghị định 30/2020/NĐ-CP và văn bản song ngữ Anh - Việt, nhận dạng OCR (Windows Native OCR / Tesseract 5 Offline và tùy chọn Gemini Vision AI Hybrid), giám sát tự động thư mục nền (Watchdog + vòng quét 30s trên Google Drive Stream & ổ ảo subst), đổi tên file chuẩn chống trùng lặp, đọc chữ ký số `/Sig`, tìm kiếm toàn văn SQLite FTS5, khóa trường (Field LOCK) và xuất Excel kèm link mở trực tiếp file PDF gốc.
+   - An toàn tuyệt đối với file gốc: phần mềm luôn mở PDF ở chế độ chỉ đọc (read-only) và mặc định tắt đổi tên tự động. Mọi dữ liệu cơ sở dữ liệu (SQLite), nhật ký (logs) và bộ nhớ đệm OCR đều được lưu độc lập trong thư mục `portable_data\`.
+
+2. HƯỚNG DẪN CHẠY NHANH BẢN PORTABLE:
+   - Bước 1: Giải nén toàn bộ gói `PDF_Document_Manager_v1.0.0_Portable.zip` vào một thư mục trên máy Windows 10/11 (64-bit).
+   - Bước 2: Chạy trực tiếp `PDFDocumentManager.exe` (không cần cài Python hay Tesseract rời).
+   - Bước 3: Chọn tab "THƯ MỤC QUÉT" để thêm thư mục chứa PDF và bắt đầu quét/trích xuất.
+   - Bước 4 (tùy chọn khi có mạng): Vào "CÀI ĐẶT" -> bấm nút "Hướng dẫn lấy API Key (Miễn phí)" hoặc xem tệp `HUONG_DAN_THEM_API_NHANH.txt` (3 bước tạo key miễn phí tại https://aistudio.google.com/apikey, mẹo dùng 2–3 key chạy song song Round-Robin), bật AI Gemini Vision (`gemini-3.5-flash` mặc định, tự động retry & fallback `gemini-3.5-flash-lite` -> `gemini-2.5-flash` khi quá tải HTTP 503/429) và bấm "Lưu cài đặt". Nếu mất mạng, phần mềm tự động chuyển về Offline OCR.
+
+3. THÔNG TIN BẢN QUYỀN & ỦNG HỘ TÁC GIẢ (TỰ NGUYỆN):
+   - Tác giả / Bản quyền: Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.
+   - Phần mềm được phát hành miễn phí đầy đủ tính năng. Nếu phần mềm giúp ích cho công việc của bạn và bạn muốn ủng hộ tác giả tiếp tục duy trì & nâng cấp các phiên bản tiếp theo:
+     + Hình ảnh mã QR (260x260 px sắc nét): `assets\donate_qr.png` (hoặc quét trực tiếp trong màn hình Cài đặt / hộp thoại "Giới thiệu / Bản quyền" của phần mềm)
+     + Chủ tài khoản: NGUYỄN HOÀNG CƯỜNG
+     + Số tài khoản (STK): PSP2632619700000020 (có nút "Copy STK" một chạm trên giao diện phần mềm)
+     + Kênh nhận: Ví MoMo hoặc Quét mã VietQR (Napas 247) qua mọi ứng dụng ngân hàng
+     + Nội dung chuyển khoản gợi ý: `Ung ho PDF Document Manager`
+
+Trân trọng cảm ơn sự đồng hành của bạn!

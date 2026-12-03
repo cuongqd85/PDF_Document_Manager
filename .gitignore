@@ -1,0 +1,58 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+
+# Test, lint & typecheck caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Local runtime data, logs, cache & SQLite databases
+logs/
+*.log
+*.log.*
+data/
+cache/
+portable_data/
+portable.flag
+config.json
+reports/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Build & PyInstaller artifacts
+build/
+dist/
+release/
+*.zip
+*.spec.bak
+*.exe
+*.msi
+
+# Temporary & OS files
+*.tmp
+*.bak
+~$*
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# IDE & local environment files
+.env
+.env.local
+.vscode/
+.idea/

@@ -1,0 +1,2 @@
+# Development & Testing dependencies for Phase 0
+pytest>=8.0.0

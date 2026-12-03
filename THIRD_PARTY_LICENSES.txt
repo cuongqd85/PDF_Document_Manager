@@ -1,0 +1,42 @@
+THIRD-PARTY OPEN SOURCE LICENSES — PDF Document Manager v1.2.0
+Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.
+======================================================================
+
+Phần mềm PDF Document Manager v1.2.0 sử dụng các thư viện mã nguồn mở sau trong bản phân phối Windows Portable (--onedir):
+
+1. Python Runtime (3.14.x x64)
+   - Giấy phép: Python Software Foundation License v2 (PSF-2.0)
+   - Vai trò: Môi trường thực thi ứng dụng (đóng gói trong _internal\).
+
+2. PySide6-Essentials / Qt 6 (6.12.x)
+   - Giấy phép: GNU LGPL v3.0 / GPL v3.0
+   - Vai trò: Giao diện Desktop Windows Qt 6 (liên kết động qua các tệp .dll/.pyd rời trong _internal\PySide6\ để tuân thủ LGPL v3.0).
+   - Mã nguồn Qt: https://download.qt.io/ và https://code.qt.io/
+
+3. Tesseract OCR 5 + tessdata (vie, eng, osd)
+   - Giấy phép: Apache License 2.0
+   - Copyright (c) Tesseract OCR Contributors / Google / UB-Mannheim Windows builds
+   - Vai trò: Nhận dạng ký tự tiếng Việt & tiếng Anh hoàn toàn offline (đóng gói trong resources\tesseract\).
+
+4. pypdfium2 & Google PDFium
+   - Giấy phép: Apache License 2.0 / BSD-3-Clause
+   - Copyright (c) pypdfium2 Contributors & PDFium Authors
+   - Vai trò: Đọc text layer PDF và render ảnh trang PDF ở chế độ chỉ đọc (read-only).
+
+5. OpenCV (opencv-python-headless)
+   - Giấy phép: Apache License 2.0
+   - Vai trò: Tiền xử lý ảnh trước OCR (deskew, khử dấu đỏ HSV, tách kênh đỏ phục hồi chữ ký).
+
+6. NumPy & Pillow & RapidFuzz & OpenPyXL
+   - NumPy: BSD-3-Clause (xử lý mảng ảnh cho OpenCV)
+   - Pillow: MIT-CMU (đọc/ghi/resize ảnh PNG/JPEG & mã QR)
+   - RapidFuzz: MIT License (so khớp mờ danh mục cơ quan & dự án)
+   - OpenPyXL (kèm et_xmlfile): MIT License (xuất báo cáo Excel .xlsx kèm hyperlink PDF)
+
+7. PyInstaller Bootloader
+   - Giấy phép: GPL-2.0-or-later WITH Bootloader-exception
+   - Vai trò: Đóng gói ứng dụng Windows Portable .exe.
+
+Tuyên bố quyền riêng tư:
+- Ở chế độ mặc định (Offline-first), phần mềm không thu thập dữ liệu người dùng và không gửi tài liệu ra ngoài internet.
+- Tính năng AI Hybrid (Gemini Vision API) tắt mặc định (ai.enabled = False, api_keys = []) và chỉ chạy khi người dùng tự cấu hình API Key trong phần Cài đặt.

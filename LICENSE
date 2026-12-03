@@ -1,0 +1,16 @@
+PDF Document Manager
+Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.
+
+BẢN QUYỀN PHẦN MỀM
+Phần mềm PDF Document Manager (phiên bản 1.2.0) là sản phẩm phần mềm được phát triển và giữ bản quyền bởi tác giả Nguyễn Hoàng Cường.
+
+1. Quyền sử dụng:
+   - Người dùng được cấp quyền sử dụng miễn phí phần mềm này cho mục đích công việc cá nhân, cơ quan, doanh nghiệp để quản lý, OCR, trích xuất metadata, tìm kiếm và xuất danh mục văn bản PDF.
+   - Không được phép sửa đổi thông tin tác giả, bản quyền hoặc phân phối lại sản phẩm dưới danh nghĩa tác giả khác khi chưa có sự đồng ý bằng văn bản của Nguyễn Hoàng Cường.
+
+2. Miễn trừ bảo đảm:
+   - Phần mềm luôn hoạt động theo nguyên tắc chỉ đọc đối với file PDF gốc (không chỉnh sửa nội dung file PDF gốc) và lưu dữ liệu riêng vào SQLite cục bộ.
+   - Phần mềm được cung cấp theo hiện trạng ("AS IS"). Tác giả không chịu trách nhiệm pháp lý đối với các thiệt hại gián tiếp phát sinh ngoài phạm vi sử dụng hợp lệ; người dùng nên rà soát lại các trường có cảnh báo REVIEW_REQUIRED trước khi phát hành chính thức.
+
+3. Thành phần mã nguồn mở bên thứ ba:
+   - Phần mềm sử dụng một số thư viện mã nguồn mở (PySide6/Qt 6 LGPL-3.0 liên kết động, Tesseract OCR 5 Apache-2.0, pypdfium2/PDFium Apache-2.0/BSD-3-Clause, OpenCV Apache-2.0, OpenPyXL MIT, v.v.). Xem chi tiết tại tệp THIRD_PARTY_LICENSES.txt.

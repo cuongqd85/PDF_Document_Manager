@@ -1,0 +1,32 @@
+# ==============================================================================
+# PDF Document Manager - Runtime Dependencies
+# ==============================================================================
+# Phase 1: PDF Engine (pypdfium2) + Pillow (hỗ trợ render ảnh trang PDF)
+pypdfium2>=5.0.0
+pillow>=10.0.0
+
+# Phase 2: Tiền xử lý ảnh OCR offline (OpenCV headless + NumPy)
+opencv-python-headless>=4.10.0
+numpy>=2.0.0
+
+# Phase 3: So khớp mờ từ điển tiếng Việt offline (RapidFuzz)
+rapidfuzz>=3.14.0
+
+# Phase 4: Giao diện desktop Windows (PySide6)
+PySide6-Essentials>=6.6.0
+
+# Phase 5: Xuất báo cáo danh mục văn bản ra Excel (.xlsx)
+openpyxl>=3.1.0
+
+# Phase 2 / P2: Windows Native OCR (WinRT OCR — ưu tiên tốc độ trên Windows 10/11)
+winrt-runtime>=3.0.0; sys_platform == "win32"
+winrt-Windows.Foundation>=3.0.0; sys_platform == "win32"
+winrt-Windows.Foundation.Collections>=3.0.0; sys_platform == "win32"
+winrt-Windows.Globalization>=3.0.0; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging>=3.0.0; sys_platform == "win32"
+winrt-Windows.Media.Ocr>=3.0.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=3.0.0; sys_platform == "win32"
+
+# v1.3.0: Tự động giám sát thư mục (watchdog) & trích xuất văn bản Word (.docx)
+watchdog>=4.0.0
+python-docx>=1.1.0

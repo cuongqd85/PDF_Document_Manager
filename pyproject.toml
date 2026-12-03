@@ -1,0 +1,32 @@
+[project]
+name = "pdf-document-manager"
+version = "1.0.0"
+authors = [{ name = "Nguyễn Hoàng Cường" }]
+description = "Phần mềm Windows quản lý, OCR, trích xuất và tra cứu văn bản hành chính Việt Nam chạy offline."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pypdfium2>=5.0.0",
+    "pillow>=10.0.0",
+    "opencv-python-headless>=4.10.0",
+    "numpy>=2.0.0",
+    "rapidfuzz>=3.14.0",
+    "PySide6-Essentials>=6.6.0",
+    "openpyxl>=3.1.0",
+    "watchdog>=4.0.0",
+    "python-docx>=1.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-qt>=4.4.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-v"
+markers = [
+    "real_tesseract: Kiểm tra OCR thật bằng Tesseract 5 + vie/eng trên Windows",
+]

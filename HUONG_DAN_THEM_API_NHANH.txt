@@ -1,0 +1,53 @@
+======================================================================
+PDF DOCUMENT MANAGER v1.0.0 (PORTABLE) — HƯỚNG DẪN LẤY GEMINI API KEY NHANH
+Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.
+======================================================================
+
+Ứng dụng mặc định bật sẵn chế độ AI Hybrid (`ai.enabled = True`, `ai_first_bypass = True`,
+model `gemini-3.5-flash`) kết hợp dự phòng 100% OFFLINE bằng Windows OCR / Tesseract 5.
+Khi chưa nhập API Key (`api_keys = []`), phần mềm tự động chạy Offline an toàn và mở
+hộp thoại hướng dẫn tạo Multi-Key miễn phí.
+
+----------------------------------------------------------------------
+1. HƯỚNG DẪN TẠO 3–5 GEMINI API KEY MIỄN PHÍ (NHÂN 3–5 LẦN HẠN MỨC)
+----------------------------------------------------------------------
+- Bước 1: Mở trình duyệt và truy cập Google AI Studio:
+  https://aistudio.google.com/apikey
+  (Đăng nhập bằng tài khoản Google / Gmail cá nhân của bạn.)
+
+- Bước 2: Bấm nút "Create API key" -> Chọn "Create API key in new project"
+  (Tạo API Key trong Project mới).
+
+- Bước 3 (Mẹo nhân gấp 3–5 lần hạn mức miễn phí):
+  + Hạn mức Free Tier của Google được tính RIÊNG theo từng Google Cloud Project.
+  + Hãy lặp lại thao tác "Create API key" -> "Create API key in new project"
+    để tạo từ 3 đến 5 Project riêng biệt (lấy 3–5 API Key `AIzaSy...`).
+
+- Bước 4: Mở phần mềm PDF Document Manager -> tab "CÀI ĐẶT" -> dán toàn bộ
+  các API Key vào ô "Gemini API Key(s):" (MỖI KEY 1 DÒNG) -> bấm
+  "Kiểm tra kết nối API" -> bấm "Lưu cài đặt".
+
+----------------------------------------------------------------------
+2. TỐI ƯU TỐC ĐỘ XỬ LÝ AI HYBRID TRÊN v1.0.0 (ROUND-ROBIN & KEEP-ALIVE)
+----------------------------------------------------------------------
+- Ghép dọc dải Header (35% đầu trang 1) + Footer (28% chân trang chữ ký) thành
+  1 ảnh duy nhất 140 DPI (JPEG 78%) và truyền nhị phân qua kết nối HTTP Keep-Alive.
+- Bộ điều tốc độc lập Per-Key Rate Limiter (`min_interval = 0.8s` riêng từng key)
+  xoay vòng Round-Robin thông minh và tự động mở rộng số luồng song song theo công thức:
+  `min(8, max(4, len(api_keys) * 3))` (tối đa 8 luồng AI chạy đồng thời).
+- Tự động cảnh báo ở thanh trạng thái khi 1 key hết quota (`Key #1 hết quota -> đang dùng Key #2`)
+  và bật cảnh báo nổi bật kèm nút "Nạp thêm API Key" nếu toàn bộ key chạm trần HTTP 429.
+
+----------------------------------------------------------------------
+3. DÙNG QUA DÒNG LỆNH CLI (KHÔNG LƯU KEY VÀO FILE)
+----------------------------------------------------------------------
+  set GEMINI_API_KEYS=KEY_1,KEY_2,KEY_3
+  PDFDocumentManagerCLI.exe --scan-folder "D:\HoSo" --extract-folder "D:\HoSo" --auto-ocr-main --enable-ai --export-excel "D:\HoSo\BaoCao.xlsx"
+
+----------------------------------------------------------------------
+4. LƯU Ý BẢO MẬT QUAN TRỌNG
+----------------------------------------------------------------------
+- KHÔNG chia sẻ công khai API Key lên nhóm chat, GitHub hoặc chụp ảnh màn hình.
+- Bản đóng gói phát hành Portable luôn đảm bảo `portable_data/` sạch hoàn toàn
+  (`ai.enabled = True`, `api_keys = []` — 0 rò rỉ key). Key bạn nhập chỉ lưu cục bộ
+  trên máy tại `portable_data\config.json` (hoặc truyền qua biến môi trường RAM).
