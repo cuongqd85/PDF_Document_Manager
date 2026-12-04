@@ -1421,7 +1421,14 @@ class DocumentRepository:
                 clauses.append(f"d.{col} = ?")
                 params.append(str(val))
 
-        if f.get("folder_id") is not None:
+        raw_folder_ids = f.get("folder_ids")
+        if isinstance(raw_folder_ids, (list, tuple, set)) and raw_folder_ids:
+            clean_fids = [int(fid) for fid in raw_folder_ids if fid is not None]
+            if clean_fids:
+                placeholders = ", ".join("?" for _ in clean_fids)
+                clauses.append(f"d.folder_id IN ({placeholders})")
+                params.extend(clean_fids)
+        elif f.get("folder_id") is not None:
             clauses.append("d.folder_id = ?")
             params.append(int(f["folder_id"]))
 
@@ -1943,12 +1950,30 @@ class DocumentRepository:
                 ),
             )
 
-    def get_statistics(self, folder_id: int | None = None) -> dict[str, Any]:
-        """Compute real SQLite aggregations for Dashboard and Statistics screens (optionally scoped to `folder_id`)."""
-        params: tuple[Any, ...] = (int(folder_id),) if folder_id is not None else ()
-        where_d = "WHERE folder_id = ?" if folder_id is not None else ""
-        where_d_alias = "WHERE d.folder_id = ?" if folder_id is not None else ""
-        and_d = "AND folder_id = ?" if folder_id is not None else ""
+    def get_statistics(
+        self,
+        folder_id: int | None = None,
+        *,
+        folder_ids: list[int] | tuple[int, ...] | None = None,
+    ) -> dict[str, Any]:
+        """Compute real SQLite aggregations for Dashboard and Statistics screens (supports single or multi-folder project scope)."""
+        clean_fids: list[int] = []
+        if folder_ids:
+            clean_fids = [int(fid) for fid in dict.fromkeys(folder_ids) if fid is not None]
+        elif folder_id is not None:
+            clean_fids = [int(folder_id)]
+
+        if clean_fids:
+            placeholders = ", ".join("?" for _ in clean_fids)
+            params: tuple[Any, ...] = tuple(clean_fids)
+            where_d = f"WHERE folder_id IN ({placeholders})"
+            where_d_alias = f"WHERE d.folder_id IN ({placeholders})"
+            and_d = f"AND folder_id IN ({placeholders})"
+        else:
+            params = ()
+            where_d = ""
+            where_d_alias = ""
+            and_d = ""
 
         with self.db.read_connection() as conn:
             total_docs = int(
@@ -1978,14 +2003,21 @@ class DocumentRepository:
                     params,
                 ).fetchone()[0]
             )
-            if folder_id is not None:
+            if clean_fids:
                 total_projects = 1
             else:
                 proj_cnt = int(conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0])
-                folder_cnt = int(
-                    conn.execute("SELECT COUNT(*) FROM watched_folders WHERE is_active = 1").fetchone()[0]
-                )
-                total_projects = max(proj_cnt, folder_cnt) if proj_cnt == 0 else proj_cnt
+                wf_rows = conn.execute(
+                    "SELECT project_name, display_name, path, project_code FROM watched_folders WHERE is_active = 1"
+                ).fetchall()
+                unified_keys: set[str] = set()
+                for wr in wf_rows:
+                    pname = str(wr["project_name"] or wr["display_name"] or "").strip()
+                    pcode = str(wr["project_code"] or "").strip().upper()
+                    key = pcode or pname.casefold() or str(wr["path"]).casefold()
+                    unified_keys.add(key)
+                unified_cnt = len(unified_keys)
+                total_projects = max(proj_cnt, unified_cnt) if proj_cnt == 0 else proj_cnt
 
             def _group_counts(sql: str, q_params: tuple[Any, ...] = params) -> list[tuple[str, int]]:
                 return [
@@ -2006,7 +2038,20 @@ class DocumentRepository:
                 f"SELECT COALESCE(NULLIF(TRIM(doc_type), ''), 'Chưa phân loại'), COUNT(*) FROM documents {where_d} GROUP BY 1 ORDER BY 2 DESC"
             )
             by_project = _group_counts(
-                f"SELECT COALESCE(p.name, 'Chưa gán dự án'), COUNT(*) FROM documents d LEFT JOIN projects p ON p.id = d.project_id {where_d_alias} GROUP BY 1 ORDER BY 2 DESC"
+                f"""
+                SELECT COALESCE(
+                    NULLIF(TRIM(p.name), ''),
+                    NULLIF(TRIM(wf.project_name), ''),
+                    NULLIF(TRIM(wf.display_name), ''),
+                    'Chưa gán dự án'
+                ), COUNT(*)
+                FROM documents d
+                LEFT JOIN projects p ON p.id = d.project_id
+                LEFT JOIN watched_folders wf ON wf.id = d.folder_id
+                {where_d_alias}
+                GROUP BY 1
+                ORDER BY 2 DESC
+                """
             )
             by_issuer = _group_counts(
                 f"SELECT COALESCE(NULLIF(TRIM(issuer_name), ''), 'Chưa xác định'), COUNT(*) FROM documents {where_d} GROUP BY 1 ORDER BY 2 DESC LIMIT 15"

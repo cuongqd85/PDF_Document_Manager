@@ -21,6 +21,7 @@ from pdf_doc_manager.config import AppConfig
 from pdf_doc_manager.domain.enums import OcrMode, PdfType
 from pdf_doc_manager.domain.models import OcrProgressEvent
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import GeminiVisionClient
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import MultiProviderAiClient
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import (
     DocumentRepository,
@@ -316,7 +317,7 @@ class BackgroundJobWorker(QThread):
                     else 1
                 )
                 if req.job_type == JobType.AI_EXTRACT_BATCH and ai_workers >= 2 and len(doc_ids) >= 2:
-                    shared_ai_client = GeminiVisionClient(self.config.ai)
+                    shared_ai_client = MultiProviderAiClient(self.config.ai)
                     snap_lock = threading.Lock()
                     idx_done = 0
 
@@ -362,8 +363,8 @@ class BackgroundJobWorker(QThread):
                     idx_pos = len(doc_ids)
                 else:
                     shared_ai_batch_client = (
-                        GeminiVisionClient(self.config.ai)
-                        if self.config.ai.enabled and self.config.ai.api_keys
+                        MultiProviderAiClient(self.config.ai)
+                        if self.config.ai.has_any_active_provider()
                         else None
                     )
                     idx_pos = 0
@@ -519,8 +520,8 @@ class BackgroundJobWorker(QThread):
         self._emit_snap(snap)
 
         try:
-            ai_enabled = bool(self.config.ai.enabled and self.config.ai.api_keys)
-            shared_ai_client = GeminiVisionClient(self.config.ai) if ai_enabled else None
+            ai_enabled = bool(self.config.ai.has_any_active_provider())
+            shared_ai_client = MultiProviderAiClient(self.config.ai) if ai_enabled else None
             parallel_ai_workers = (
                 self.config.ai.recommended_workers()
                 if auto_ocr_main and ai_enabled and len(docs) >= 2

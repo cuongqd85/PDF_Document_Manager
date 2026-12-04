@@ -259,6 +259,6 @@ def test_subst_drive_to_local_folder_is_not_cloud_stream() -> None:
 
 
 def test_default_gemini_model_is_gemini_35_flash() -> None:
-    assert DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
-    assert AiConfig().model == "gemini-3.8-flash"
+    assert DEFAULT_GEMINI_MODEL == "gemini-flash-lite-latest"
+    assert AiConfig().model == "gemini-flash-lite-latest"
     assert AiConfig().enabled is True and AiConfig().api_keys == []

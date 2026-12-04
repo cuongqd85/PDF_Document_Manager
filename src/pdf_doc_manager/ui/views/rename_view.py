@@ -48,6 +48,7 @@ from pdf_doc_manager.constants import (
 from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
 from pdf_doc_manager.domain.enums import AuditActionType, FileSyncState
 from pdf_doc_manager.domain.models import AuditLogEntry, DocumentRecord
+from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
 from pdf_doc_manager.ui.widgets.project_tree_manager import SmartProjectFilingPanel
 from pdf_doc_manager.ui.workers.async_runner import (
     MAX_UI_BATCH_ROWS,
@@ -83,6 +84,7 @@ class RenameView(QWidget):
         self._suppress_cb = suppress_cb
         self._task_slot = UiTaskSlot(self)
         self._scope_folder_id: int | None = None
+        self._scope_folder_ids: list[int] = []
         self._documents: list[DocumentRecord] = []
         self._custom_targets: dict[int, str] = {}
 
@@ -102,10 +104,11 @@ class RenameView(QWidget):
         hdr.addWidget(self.btn_refresh)
         root.addLayout(hdr)
 
-        # 1. Naming Token Builder
+        # 1. Naming Token Builder (FlowLayout prevents button clipping at 1280px)
         gb_tokens = QGroupBox("1. Quy ước thành phần tên file (tùy chọn tích chọn)")
         vt = QVBoxLayout(gb_tokens)
-        tok_row = QHBoxLayout()
+        tok_wrap = QWidget()
+        tok_flow = FlowLayout(tok_wrap, margin=0, h_spacing=8, v_spacing=6)
         self.chk_tok_date = QCheckBox("[Ngày]")
         self.chk_tok_type = QCheckBox("[Loại VB]")
         self.chk_tok_number = QCheckBox("[Số hiệu]")
@@ -120,11 +123,10 @@ class RenameView(QWidget):
             (RENAME_TOKEN_SUMMARY, self.chk_tok_summary),
         ]
         for _, cb in self._token_checkboxes:
-            tok_row.addWidget(cb)
-        tok_row.addStretch(1)
+            tok_flow.addWidget(cb)
         self.btn_rebuild_names = QPushButton("Áp dụng lại mẫu tên")
-        tok_row.addWidget(self.btn_rebuild_names)
-        vt.addLayout(tok_row)
+        tok_flow.addWidget(self.btn_rebuild_names)
+        vt.addWidget(tok_wrap)
 
         self.lbl_pattern_preview = QLabel("")
         self.lbl_pattern_preview.setWordWrap(True)
@@ -178,25 +180,28 @@ class RenameView(QWidget):
         vm.addLayout(target_row)
         root.addWidget(gb_mode)
 
-        # 3. Editable Preview Table with per-file checkboxes
-        bar_sel = QHBoxLayout()
+        # 3. Editable Preview Table with responsive FlowLayout action toolbar
+        bar_wrap = QWidget()
+        self.bar_sel_layout = FlowLayout(bar_wrap, margin=0, h_spacing=8, v_spacing=6)
         self.btn_select_all = QPushButton("Chọn tất cả [✓]")
         self.btn_select_none = QPushButton("Bỏ chọn tất cả")
         self.lbl_summary = QLabel("0 tệp sẵn sàng")
-        self.lbl_summary.setStyleSheet("font-weight: 600; color: #1B3A5C;")
+        self.lbl_summary.setStyleSheet("font-weight: 600; color: #1B3A5C; padding: 0 6px;")
         self.btn_smart_file_selected = QPushButton("🗂️ Xếp thư mục Dự án thông minh")
         self.btn_smart_file_selected.setToolTip(
             "Tự động đổi tên & xếp các tệp đã tích chọn vào 9 thư mục chuẩn của Dự án (có thể Hoàn tác)"
         )
         self.btn_execute = QPushButton("Thực thi Đổi tên & Lưu trữ")
         self.btn_execute.setProperty("primary", True)
-        bar_sel.addWidget(self.btn_select_all)
-        bar_sel.addWidget(self.btn_select_none)
-        bar_sel.addSpacing(12)
-        bar_sel.addWidget(self.lbl_summary, 1)
-        bar_sel.addWidget(self.btn_smart_file_selected)
-        bar_sel.addWidget(self.btn_execute)
-        root.addLayout(bar_sel)
+        for w in (
+            self.btn_select_all,
+            self.btn_select_none,
+            self.lbl_summary,
+            self.btn_smart_file_selected,
+            self.btn_execute,
+        ):
+            self.bar_sel_layout.addWidget(w)
+        root.addWidget(bar_wrap)
 
         self.tbl_files = QTableWidget(0, 5)
         self.tbl_files.setHorizontalHeaderLabels(
@@ -212,6 +217,7 @@ class RenameView(QWidget):
         self.tbl_files.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tbl_files.verticalHeader().setVisible(False)
         hdr_tbl = self.tbl_files.horizontalHeader()
+        hdr_tbl.setMinimumSectionSize(56)
         hdr_tbl.setSectionResizeMode(self.COL_CHECK, QHeaderView.ResizeMode.ResizeToContents)
         hdr_tbl.setSectionResizeMode(self.COL_ORIGINAL, QHeaderView.ResizeMode.Stretch)
         hdr_tbl.setSectionResizeMode(self.COL_TARGET, QHeaderView.ResizeMode.Stretch)
@@ -328,20 +334,28 @@ class RenameView(QWidget):
         cfg.auto_rename.target_dir = self.txt_target_dir.text().strip() or None
         self.settings_service.save_config()
 
+    def set_scope_folder_ids(self, folder_ids: list[int] | tuple[int, ...] | None) -> None:
+        """Filter Rename & Archive table strictly to consolidated project folders (or all when empty)."""
+        clean = [int(fid) for fid in dict.fromkeys(folder_ids or []) if fid is not None]
+        self._scope_folder_ids = clean
+        self._scope_folder_id = clean[0] if len(clean) == 1 else None
+
     def set_scope_folder_id(self, folder_id: int | None) -> None:
         """Filter Rename & Archive table strictly to a monitored project folder (or all when None)."""
-        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+        self.set_scope_folder_ids([int(folder_id)] if folder_id is not None else None)
 
     def reload(self) -> None:
         """Load indexed documents asynchronously and populate the editable rename table."""
         only_unstd = self.chk_only_unstandardized.isChecked()
         scope_fid = self._scope_folder_id
+        scope_fids = list(self._scope_folder_ids)
 
         def _work() -> list[DocumentRecord]:
             rows, _, _ = self.doc_service.list_documents(
                 DocumentFilter(
                     file_sync_state=FileSyncState.READY.value,
-                    folder_id=scope_fid,
+                    folder_id=scope_fid if not scope_fids else None,
+                    folder_ids=scope_fids,
                 ),
                 page=1,
                 page_size=MAX_UI_BATCH_ROWS,

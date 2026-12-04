@@ -276,13 +276,79 @@ class OcrConfig:
 
 
 @dataclass(slots=True)
+class AiProviderEntry:
+    """Configuration for one external OpenAI-Compatible AI provider in the Multi-Provider Fallback Pool."""
+
+    id: str
+    name: str
+    provider_type: str = "openai_compatible"
+    enabled: bool = True
+    priority: int = 10
+    base_url: str = ""
+    model: str = ""
+    api_keys: list[str] = field(default_factory=list)
+    supports_vision: bool = True
+    requires_api_key: bool = True
+
+    def __post_init__(self) -> None:
+        self.id = (self.id or "custom").strip().lower()
+        self.name = (self.name or self.id).strip()
+        self.provider_type = (self.provider_type or "openai_compatible").strip().lower()
+        self.enabled = bool(self.enabled)
+        self.priority = max(1, int(self.priority if self.priority is not None else 10))
+        self.base_url = (self.base_url or "").strip().rstrip("/")
+        self.model = (self.model or "").strip()
+        self.api_keys = parse_api_keys(self.api_keys)
+        self.supports_vision = bool(self.supports_vision)
+        self.requires_api_key = bool(self.requires_api_key)
+
+    def is_ready(self) -> bool:
+        if not self.enabled or not self.base_url or not self.model:
+            return False
+        if self.requires_api_key and not self.api_keys:
+            return False
+        return True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "provider_type": self.provider_type,
+            "enabled": self.enabled,
+            "priority": self.priority,
+            "base_url": self.base_url,
+            "model": self.model,
+            "api_keys": list(self.api_keys),
+            "supports_vision": self.supports_vision,
+            "requires_api_key": self.requires_api_key,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> AiProviderEntry:
+        return cls(
+            id=str(raw.get("id") or "custom"),
+            name=str(raw.get("name") or raw.get("id") or "Custom Provider"),
+            provider_type=str(raw.get("provider_type") or "openai_compatible"),
+            enabled=bool(raw.get("enabled", True)),
+            priority=int(raw.get("priority", 10) or 10),
+            base_url=str(raw.get("base_url") or ""),
+            model=str(raw.get("model") or ""),
+            api_keys=parse_api_keys(raw.get("api_keys", [])),
+            supports_vision=bool(raw.get("supports_vision", True)),
+            requires_api_key=bool(raw.get("requires_api_key", True)),
+        )
+
+
+@dataclass(slots=True)
 class AiConfig:
-    """AI Hybrid Gemini Vision configuration (enabled by default; falls back to Offline when api_keys is empty)."""
+    """Universal Multi-Provider AI Hub configuration (Gemini primary + OpenAI-compatible fallback pool)."""
 
     enabled: bool = True
     api_keys: list[str] = field(default_factory=list)
     model: str = DEFAULT_GEMINI_MODEL
     model_routing_mode: str = AUTO_MODEL_ROUTING_MODE
+    gemini_priority: int = 1
+    providers: list[dict[str, Any]] = field(default_factory=list)
     timeout_seconds: int = 30
     request_delay_seconds: float = 2.0
     multi_key_delay_seconds: float = 0.8
@@ -301,6 +367,14 @@ class AiConfig:
         if rm not in (AUTO_MODEL_ROUTING_MODE, MANUAL_MODEL_ROUTING_MODE):
             rm = AUTO_MODEL_ROUTING_MODE
         self.model_routing_mode = rm
+        self.gemini_priority = max(1, int(self.gemini_priority or 1))
+        normalized_providers: list[dict[str, Any]] = []
+        for item in self.providers or []:
+            if isinstance(item, AiProviderEntry):
+                normalized_providers.append(item.to_dict())
+            elif isinstance(item, dict):
+                normalized_providers.append(AiProviderEntry.from_dict(item).to_dict())
+        self.providers = normalized_providers
         pol = (self.offline_policy or OFFLINE_POLICY_DEFER_AI).strip().upper()
         if pol not in SUPPORTED_OFFLINE_POLICIES:
             pol = OFFLINE_POLICY_DEFER_AI
@@ -309,9 +383,29 @@ class AiConfig:
             1.0, float(self.network_poll_interval_seconds or DEFAULT_NETWORK_POLL_INTERVAL_SECONDS)
         )
 
+    def get_provider_entries(self) -> list[AiProviderEntry]:
+        """Return typed external provider entries sorted by priority."""
+        entries = [AiProviderEntry.from_dict(p) for p in self.providers if isinstance(p, dict)]
+        entries.sort(key=lambda e: (e.priority, e.name.lower()))
+        return entries
+
+    def set_provider_entries(self, entries: list[AiProviderEntry]) -> None:
+        self.providers = [e.to_dict() for e in entries]
+
+    def has_any_active_provider(self) -> bool:
+        """Return True if Gemini or any enabled external OpenAI-compatible provider is ready."""
+        if not self.enabled:
+            return False
+        if self.api_keys:
+            return True
+        return any(e.is_ready() for e in self.get_provider_entries())
+
     def recommended_workers(self) -> int:
-        """Scale parallel AI workers as `min(8, max(4, len(api_keys) * 3))` (1 when no key)."""
+        """Scale parallel AI workers as `min(8, max(4, total_active_slots * 3))` (1 when no provider)."""
         n = len(self.api_keys)
+        for entry in self.get_provider_entries():
+            if entry.is_ready():
+                n += max(1, len(entry.api_keys))
         if n <= 0:
             return 1
         cap = max(1, int(self.max_parallel_workers or 8))
@@ -676,6 +770,7 @@ class AppConfig:
             )
         if isinstance(raw.get("ai"), dict):
             a_raw = raw["ai"]
+            raw_providers = a_raw.get("providers", self.ai.providers)
             self.ai = AiConfig(
                 enabled=bool(a_raw.get("enabled", self.ai.enabled)),
                 api_keys=parse_api_keys(a_raw.get("api_keys", self.ai.api_keys)),
@@ -684,6 +779,12 @@ class AppConfig:
                     a_raw.get("model_routing_mode", self.ai.model_routing_mode)
                     or AUTO_MODEL_ROUTING_MODE
                 ).strip(),
+                gemini_priority=int(a_raw.get("gemini_priority", self.ai.gemini_priority) or 1),
+                providers=(
+                    list(raw_providers)
+                    if isinstance(raw_providers, list)
+                    else list(self.ai.providers)
+                ),
                 timeout_seconds=int(
                     a_raw.get("timeout_seconds", self.ai.timeout_seconds)
                 ),

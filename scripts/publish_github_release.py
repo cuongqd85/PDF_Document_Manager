@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.3.0.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.3.1.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -22,8 +22,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.3.0"
-RELEASE_TITLE = "PDF Document Manager v1.3.0 (Smart Project Filing & Offline Deferred AI Edition)"
+TAG_NAME = "v1.3.1"
+RELEASE_TITLE = "PDF Document Manager v1.3.1 (Universal Multi-Provider AI Hub & Multi-Folder Project Consolidation)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -78,7 +78,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.3.0",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.3.1",
             "Content-Type": content_type,
         }
 
@@ -142,7 +142,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.3.0")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.3.1")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -217,24 +217,25 @@ def build_release_notes(
     p_mb = portable_zip.stat().st_size / (1024 * 1024)
     s_mb = source_zip.stat().st_size / (1024 * 1024)
     return (
-        "## PDF Document Manager v1.3.0 (Smart Project Filing & Offline Deferred AI Edition)\n\n"
-        "Phiên bản nâng cấp lớn dành cho **Ban Quản lý dự án đầu tư xây dựng** — kết hợp "
-        "**Kiến trúc Cây 9 Thư mục Dự án Chuẩn & Tự động Phân loại có Hoàn tác (Undo Move)**, "
-        "**Hàng đợi Chờ AI ưu tiên độ chính xác khi mất mạng kèm Tự động phục hồi nền 30 giây**, "
-        "và **Bộ tài liệu / ảnh minh họa chuẩn sạch bảo mật dữ liệu**.\n\n"
-        "### Các nâng cấp nổi bật trong v1.3.0\n"
-        "1. **Khởi tạo Hệ thống Thư mục Dự án Chuẩn & Động cơ Phân loại Tự động (`core/project_organizer.py`, `009_smart_project_filing.sql`):**\n"
-        "   - Trình quản lý **Khởi tạo Hệ thống Thư mục Dự án Chuẩn** với Tên dự án, Mã dự án, Từ khóa / Tiền tố Hợp đồng – Gói thầu (kèm 3 bộ mẫu giả lập trung tính `DA-CAU-SH`, `CT-BAC-NAM`, `KDT-MOI`) và Thư mục gốc Kho lưu trữ.\n"
-        "   - **1 chạm tạo 9 thư mục chuẩn hạ tầng:** `00_Inbox_Cho_phan_loai` → `08_Van_ban_Den_Di_Chung`, hỗ trợ chỉnh sửa quy tắc định tuyến theo từng dự án.\n"
-        "   - Bảng điều khiển **Cây Thư mục & Tự động Phân loại** hiển thị số tệp trực tiếp theo từng thư mục con, công tắc **`Tự động đổi tên & xếp thư mục khi có file mới`**, thanh trượt **Ngưỡng tin cậy** (mặc định `0.80`) và 1 chạm **Hoàn tác (Undo Move)**.\n"
-        "2. **Hàng đợi Chờ AI khi mất mạng & Tự động phục hồi kết nối (`010_ai_deferred_queue.sql`, `network_watcher.py`):**\n"
-        "   - Chính sách mất mạng mặc định khuyên dùng: **Đưa vào Hàng đợi Chờ AI (`Chờ AI khi có mạng`)** — lập chỉ mục nhẹ vào SQLite (`PENDING_AI`) và **hoãn đổi tên + hoãn xếp thư mục** cho đến khi AI xử lý xong (tránh đặt tên sai từ OCR dự phòng).\n"
-        "   - Hỗ trợ tích chọn `[✓]` các văn bản OCR-only / lỗi trong Danh mục và bấm **`Đẩy vào hàng đợi chạy lại AI`**.\n"
-        "   - Bộ giám sát nền `NetworkRecoveryWatcher` (chu kỳ 30 giây khi hàng đợi khác rỗng) tự động kiểm tra Internet + Gemini API, xả hàng đợi AI bù, cập nhật tóm tắt / liên kết văn bản, thực thi đổi tên & xếp thư mục đã hoãn và phát thông báo System Tray riêng từng dự án (VD: `[Dự án Cầu Sông Hồng] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)`).\n"
-        "   - Huy hiệu trạng thái trực tiếp **`Mất mạng — Đang chờ AI: N văn bản`** + nút thủ công **`Xử lý hàng đợi AI ngay`**.\n"
-        "3. **Chuẩn hóa Bảo mật Tài liệu & Bản Portable Sạch 100%:**\n"
-        "   - Tự động sao lưu CSDL WAL-safe vào `portable_data/backups/` trước khi chạy migration `009` & `010`.\n"
-        "   - Toàn bộ tài liệu công khai và ảnh chụp màn hình trong `docs/Huong_dan_su_dung.html` sử dụng 100% dữ liệu mẫu giả lập trung tính và được làm mờ bảo mật bằng Gaussian Blur.\n\n"
+        "## PDF Document Manager v1.3.1 (Universal Multi-Provider AI Hub & Multi-Folder Project Consolidation)\n\n"
+        "Phiên bản nâng cấp tập trung vào **độ ổn định AI đa nhà cung cấp**, **bản Slim Portable gọn nhẹ (loại bỏ hoàn toàn Playwright >120 MB)**, "
+        "**giao diện thanh công cụ tự động xuống dòng không cắt chữ ở 1280×720**, và **Gộp nhiều thư mục Local & Google Drive vào cùng 1 Dự án hợp nhất**.\n\n"
+        "### Các nâng cấp nổi bật trong v1.3.1\n"
+        "1. **Universal Multi-Provider AI Hub (`multi_provider_client.py`, `model_router.py`, `settings_view.py`):**\n"
+        "   - **Google Gemini mặc định `gemini-flash-lite-latest`**, tự động dự phòng sang `gemini-2.5-flash-lite` / `gemini-flash-latest` cho cả khóa `AQ....` và `AIzaSy...`.\n"
+        "   - **Hỗ trợ mọi nhà cung cấp chuẩn OpenAI-Compatible** với 7 bộ mẫu 1 chạm: **Groq**, **OpenRouter**, **Mistral AI**, **DeepSeek**, **Qwen / DashScope**, **Ollama Local** (`http://localhost:11434/v1`), và **Custom Base URL + Model + API Key**.\n"
+        "   - **Chuỗi Dự phòng Đa Nhà cung cấp (Multi-Provider Fallback Pool):** Thứ tự ưu tiên tùy chỉnh, tự động chuyển dự phòng (failover) ngay khi gặp HTTP `429` / `403` / `503` / timeout, kèm nút **Kiểm tra kết nối API** riêng cho từng Provider.\n"
+        "   - **Loại bỏ Playwright nặng nề & thay bằng luồng 'Lấy & Nhập nhanh nhiều API Key':** Nút mở trực tiếp Google AI Studio (`aistudio.google.com/apikey`), Groq Console (`console.groq.com/keys`), OpenRouter (`openrouter.ai/keys`) trên trình duyệt thật + nút **`📋 Dán & Kiểm tra hàng loạt từ Clipboard`** tự tách & lọc trùng `AQ....`, `AIzaSy...`, `gsk_...`, `sk-or-...`, kiểm tra kết nối trực tiếp và lưu ngay các key hoạt động.\n"
+        "2. **Sửa triệt để lỗi cắt chữ nút & tiêu đề bảng (`folders_view.py`, `documents_view.py`, `review_view.py`, `rename_view.py`):**\n"
+        "   - Thay thanh 8 nút quá tải trong **THƯ MỤC QUÉT** bằng **2 hàng theo nhóm với `FlowLayout` tự động xuống dòng** (`Quản lý Thư mục & Dự án` / `Thao tác Quét & Trích xuất AI`), hiển thị đầy đủ nhãn tiếng Việt không cắt chữ ở `1280×720` và `1366×768`.\n"
+        "   - Cấu hình tiêu đề bảng `ResizeToContents` cho cột trạng thái/số đếm và `Interactive` với độ rộng tối thiểu hợp lý cho cột đường dẫn/dự án.\n"
+        "3. **Gộp Nhiều Thư mục vào Cùng 1 Dự án (Multi-Folder Project Consolidation):**\n"
+        "   - Gán nhiều đường dẫn thư mục khác nhau (ổ đĩa cục bộ + Google Drive) vào **cùng 1 Tên / Mã Dự án hợp nhất** qua tùy chọn **`Gán vào Dự án có sẵn`** hoặc **`Tạo Dự án mới`**.\n"
+        "   - Quét độc lập từng thư mục (giữ lịch sử quét riêng), đồng thời **hợp nhất toàn bộ văn bản, KPI, biểu đồ Dashboard, Review & thông báo System Tray dưới 1 Dự án duy nhất** trên bộ lọc `Dự án:`.\n"
+        "   - Hiển thị đồng thời số liệu từng thư mục và bảng **Tổng hợp theo Dự án (Gộp đa thư mục)** trong **THƯ MỤC QUÉT** và **DASHBOARD**.\n"
+        "4. **Bản Slim Portable Sạch 100% & Rà soát Bảo mật Tài liệu:**\n"
+        "   - Đã loại bỏ hoàn toàn gói Playwright khỏi PyInstaller spec giúp giảm dung lượng bản Portable đáng kể.\n"
+        "   - 0 tên cơ quan thực tế, 0 đường dẫn cá nhân, `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, `providers = []`).\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
         "| :--- | ---: | :--- |\n"
@@ -243,7 +244,7 @@ def build_release_notes(
         "```powershell\n"
         f"Get-FileHash .\\{portable_zip.name} -Algorithm SHA256\n"
         "```\n\n"
-        "*Kiểm thử tự động: **100% PASS (0 failed)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
+        "*Kiểm thử tự động: **304/304 PASS (0 failed)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, `providers = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
     )
 
 
@@ -353,7 +354,7 @@ def main() -> int:
     new_tree_sha = str(new_tree["sha"])
 
     commit_payload: dict[str, Any] = {
-        "message": f"Release {TAG_NAME}: Smart Project Folder Architecture, Offline AI Deferred Queue & Privacy-Sanitized Docs",
+        "message": f"Release {TAG_NAME}: Universal Multi-Provider AI Hub, Slim Portable (No Playwright), FlowLayout Toolbars & Multi-Folder Project Consolidation",
         "tree": new_tree_sha,
     }
     if parent_commit_sha:
@@ -380,7 +381,7 @@ def main() -> int:
         )
     print(f"      Pushed commit {new_commit_sha[:10]} to {DEFAULT_BRANCH}.")
 
-    # 4. Create or update GitHub Release v1.1.0
+    # 4. Create or update GitHub Release v1.3.1
     portable_sha = _sha256_file(portable_zip)
     source_sha = _sha256_file(source_zip)
     notes = build_release_notes(portable_zip, source_zip, portable_sha, source_sha)

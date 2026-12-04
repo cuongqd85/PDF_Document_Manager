@@ -9,6 +9,7 @@ from typing import Any
 from pdf_doc_manager.config import (
     DEFAULT_GEMINI_MODEL,
     AiConfig,
+    AiProviderEntry,
     AppConfig,
     OcrConfig,
     parse_api_keys,
@@ -18,6 +19,12 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     API_TEST_TIMEOUT_SECONDS,
     GeminiConnectionStatus,
     GeminiVisionClient,
+)
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
+    BulkKeyImportResult,
+    OpenAICompatibleClient,
+    ProviderConnectionStatus,
+    bulk_import_keys_from_text,
 )
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import ProjectRepository
@@ -96,6 +103,35 @@ class SettingsService:
             timeout_seconds=max(5, eff_timeout),
         )
         return GeminiVisionClient(cfg).test_connection(timeout_seconds=eff_timeout)
+
+    def check_provider_api(
+        self,
+        entry: AiProviderEntry,
+        *,
+        timeout_seconds: int = 15,
+    ) -> ProviderConnectionStatus:
+        """Test connectivity for a specific external OpenAI-Compatible AI provider."""
+        eff_timeout = max(3, int(timeout_seconds or 15))
+        return OpenAICompatibleClient(entry, timeout_seconds=eff_timeout).test_connection(
+            timeout_seconds=eff_timeout
+        )
+
+    def bulk_import_clipboard_keys(
+        self,
+        raw_text: str | None,
+        *,
+        validate_live: bool = True,
+        save: bool = True,
+        timeout_seconds: int = 15,
+    ) -> BulkKeyImportResult:
+        """Parse pasted keys (`AQ....`, `AIzaSy...`, `gsk_...`, `sk-or-...`), validate live & persist."""
+        return bulk_import_keys_from_text(
+            raw_text,
+            self.config,
+            validate_live=validate_live,
+            save=save,
+            timeout_seconds=timeout_seconds,
+        )
 
     def discover_gemini_models(
         self,

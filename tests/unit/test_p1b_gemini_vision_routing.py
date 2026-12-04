@@ -63,7 +63,7 @@ def test_p1b_aiconfig_defaults_key_parsing_and_persistence(tmp_path: Path) -> No
     """AiConfig defaults to AI Hybrid enabled=True (safe offline fallback with api_keys=[]), model gemini-3.5-flash."""
     cfg = AppConfig.create(base_dir=tmp_path / "app", portable=False)
     assert cfg.ai.enabled is True
-    assert cfg.ai.model == "gemini-3.8-flash"
+    assert cfg.ai.model == "gemini-flash-lite-latest"
     assert cfg.ai.api_keys == []
 
     keys = parse_api_keys("key-a, key-b\nkey-a; key-c\n  ")
@@ -86,7 +86,7 @@ def test_p1b_aiconfig_defaults_key_parsing_and_persistence(tmp_path: Path) -> No
     compat = AppConfig.load(base_dir=tmp_path / "app", portable=False)
     assert compat.ai.enabled is True
     assert compat.ai.api_keys == []
-    assert compat.ai.model == "gemini-3.8-flash"
+    assert compat.ai.model == "gemini-flash-lite-latest"
 
 
 def test_p1b_composite_header_footer_jpeg_builder(tmp_path: Path) -> None:
@@ -116,7 +116,7 @@ def test_p1b_gemini_client_structured_json_429_rotation_and_connection() -> None
     def fake_http_post(url: str, headers: dict[str, str], payload: dict, timeout: int):
         used_key = headers["x-goog-api-key"]
         seen_keys.append(used_key)
-        assert "gemini-3.8-flash:generateContent" in url
+        assert "gemini-flash-lite-latest:generateContent" in url
         if used_key == "key-rate-limited":
             return 429, '{"error": {"message": "Quota exceeded"}}'
         return 200, _fake_gemini_response_body(
@@ -138,7 +138,7 @@ def test_p1b_gemini_client_structured_json_429_rotation_and_connection() -> None
     ai_cfg = AiConfig(
         enabled=True,
         api_keys=["key-rate-limited", "key-good-backup"],
-        model="gemini-3.8-flash",
+        model="gemini-flash-lite-latest",
     )
     client = GeminiVisionClient(ai_cfg, http_post=fake_http_post)
     conn = client.test_connection()
@@ -320,7 +320,7 @@ def test_p1b_qt_ui_ai_settings_and_review_buttons(
     qtbot.addWidget(settings_view)
 
     assert settings_view.chk_ai_enabled.isChecked() is True
-    assert settings_view.cmb_ai_model.currentText() == "gemini-3.8-flash"
+    assert settings_view.cmb_ai_model.currentText() == "gemini-flash-lite-latest"
 
     settings_view.chk_ai_enabled.setChecked(True)
     settings_view.cmb_ai_model.setCurrentText("gemini-4-hydrogen")

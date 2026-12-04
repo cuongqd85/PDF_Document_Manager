@@ -58,7 +58,7 @@ def normalize_model_id(raw_name: str | None) -> str:
 
 
 def is_deprecated_gemini_model(model_id: str | None) -> bool:
-    """Return True for deprecated `gemini-2.5-*` and earlier legacy Gemini model IDs."""
+    """Return True for deprecated `gemini-2.0-*` and earlier legacy Gemini model IDs."""
     norm = normalize_model_id(model_id).lower()
     if not norm:
         return True

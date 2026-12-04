@@ -169,6 +169,8 @@ class MainWindow(QMainWindow):
         self._last_tray_project_alert: ProjectNotificationItem | None = None
         self._tray_toast_history: list[tuple[str, str]] = []
         self._active_folder_scope_id: int | None = None
+        self._active_folder_scope_ids: list[int] = []
+        self._active_project_scope_label: str | None = None
         self._job_started_perf: float | None = None
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
@@ -615,7 +617,7 @@ class MainWindow(QMainWindow):
         review_btn.setText(f"REVIEW & LIÊN KẾT ({stats.needs_review_count})")
         busy_txt = "Đang xử lý" if self.job_manager.is_busy() else "Sẵn sàng"
         mode_tag = (
-            "AI + Offline" if (self.config.ai.enabled and self.config.ai.api_keys) else "Offline"
+            "AI + Offline" if self.config.ai.has_any_active_provider() else "Offline"
         )
         self.lbl_header_status.setText(f"{mode_tag} | {busy_txt}")
         self.lbl_status_summary.setText(
@@ -648,56 +650,121 @@ class MainWindow(QMainWindow):
         self._reload_tab_async(index)
 
     def refresh_project_scope_options(self) -> None:
-        """Reload top-bar Project / Folder scope selector from SQLite without rescanning files."""
-        folders = self.folder_service.list_folders()
-        cur_id = self._active_folder_scope_id
+        """Reload top-bar Unified Project scope selector (consolidating multi-folder projects)."""
+        consolidated = self.folder_service.list_consolidated_projects()
+        cur_fids = tuple(self._active_folder_scope_ids)
         self.cmb_project_scope.blockSignals(True)
         self.cmb_project_scope.clear()
         self.cmb_project_scope.addItem("📁 Tất cả dự án", None)
-        for fld in folders:
-            if fld.id is not None:
-                self.cmb_project_scope.addItem(f"📂 {fld.effective_project_label}", fld.id)
-        idx = self.cmb_project_scope.findData(cur_id)
-        if idx >= 0:
-            self.cmb_project_scope.setCurrentIndex(idx)
-        else:
-            self.cmb_project_scope.setCurrentIndex(0)
+        matched_idx = 0
+        for proj in consolidated:
+            if not proj.folder_ids:
+                continue
+            fids_tuple = tuple(proj.folder_ids)
+            item_data: int | tuple[int, ...] = (
+                int(fids_tuple[0]) if len(fids_tuple) == 1 else fids_tuple
+            )
+            self.cmb_project_scope.addItem(f"📂 {proj.scope_label}", item_data)
+            if cur_fids and (
+                fids_tuple == cur_fids
+                or (len(cur_fids) == 1 and cur_fids[0] in fids_tuple)
+            ):
+                matched_idx = self.cmb_project_scope.count() - 1
+        self.cmb_project_scope.setCurrentIndex(matched_idx)
+        if matched_idx == 0:
             self._active_folder_scope_id = None
+            self._active_folder_scope_ids = []
+            self._active_project_scope_label = None
+        else:
+            matched_data = self.cmb_project_scope.itemData(matched_idx)
+            if isinstance(matched_data, tuple):
+                self._active_folder_scope_ids = [int(x) for x in matched_data]
+            elif isinstance(matched_data, int):
+                self._active_folder_scope_ids = [matched_data]
+            self._active_folder_scope_id = (
+                self._active_folder_scope_ids[0]
+                if self._active_folder_scope_ids
+                else None
+            )
         self.cmb_project_scope.blockSignals(False)
 
     def active_folder_scope_id(self) -> int | None:
         return self._active_folder_scope_id
 
-    def set_project_scope(self, folder_id: int | None, *, reload_active: bool = True) -> None:
-        """Dynamically switch Project/Folder scope across Dashboard, Documents, Review, Rename & Statistics."""
-        target = int(folder_id) if folder_id is not None else None
+    def active_folder_scope_ids(self) -> list[int]:
+        return list(self._active_folder_scope_ids)
+
+    def set_project_scope(
+        self,
+        folder_id: int | list[int] | tuple[int, ...] | None,
+        *,
+        reload_active: bool = True,
+    ) -> None:
+        """Dynamically switch Unified Project scope (1 or multiple folders) across Dashboard, Documents, Review, Rename & Statistics."""
         self.refresh_project_scope_options()
-        idx = self.cmb_project_scope.findData(target)
-        if idx < 0:
-            target = None
-            idx = 0
+        target_fids: list[int] = []
+        if isinstance(folder_id, (list, tuple)):
+            target_fids = [int(x) for x in dict.fromkeys(folder_id) if x is not None]
+        elif isinstance(folder_id, int):
+            target_fids, _ = self.folder_service.resolve_unified_folder_ids(folder_id)
+
+        matched_idx = 0
+        if target_fids:
+            target_set = set(target_fids)
+            for i in range(1, self.cmb_project_scope.count()):
+                data = self.cmb_project_scope.itemData(i)
+                item_fids = (
+                    [int(x) for x in data]
+                    if isinstance(data, tuple)
+                    else ([int(data)] if isinstance(data, int) else [])
+                )
+                if item_fids and (set(item_fids) & target_set):
+                    matched_idx = i
+                    target_fids = item_fids
+                    break
+            else:
+                target_fids = []
+
         self.cmb_project_scope.blockSignals(True)
-        self.cmb_project_scope.setCurrentIndex(idx)
+        self.cmb_project_scope.setCurrentIndex(matched_idx)
         self.cmb_project_scope.blockSignals(False)
-        self._apply_project_scope(target, reload_active=reload_active)
+        self._apply_project_scope(target_fids or None, reload_active=reload_active)
 
     def _on_project_scope_changed(self, _index: int) -> None:
         chosen = self.cmb_project_scope.currentData()
-        folder_id = int(chosen) if isinstance(chosen, int) else None
-        self._apply_project_scope(folder_id, reload_active=True)
+        if isinstance(chosen, (list, tuple)):
+            fids = [int(x) for x in chosen if x is not None]
+            self._apply_project_scope(fids or None, reload_active=True)
+        elif isinstance(chosen, int):
+            self._apply_project_scope([chosen], reload_active=True)
+        else:
+            self._apply_project_scope(None, reload_active=True)
 
-    def _apply_project_scope(self, folder_id: int | None, *, reload_active: bool = True) -> None:
-        self._active_folder_scope_id = folder_id
+    def _apply_project_scope(
+        self,
+        folder_ids: int | list[int] | tuple[int, ...] | None,
+        *,
+        reload_active: bool = True,
+    ) -> None:
+        if isinstance(folder_ids, int):
+            clean_fids = [folder_ids]
+        elif isinstance(folder_ids, (list, tuple)):
+            clean_fids = [int(x) for x in dict.fromkeys(folder_ids) if x is not None]
+        else:
+            clean_fids = []
+
+        self._active_folder_scope_ids = clean_fids
+        self._active_folder_scope_id = clean_fids[0] if clean_fids else None
         project_label: str | None = None
-        if folder_id is not None:
-            fld = self.folder_service.folder_repo.get_by_id(folder_id)
-            project_label = fld.effective_project_label if fld is not None else f"Thư mục #{folder_id}"
+        if clean_fids:
+            _, project_label = self.folder_service.resolve_unified_folder_ids(clean_fids[0])
+        self._active_project_scope_label = project_label
 
-        self.dashboard_view.set_scope_folder_id(folder_id, project_label=project_label)
-        self.documents_view.set_scope_folder_id(folder_id)
-        self.review_view.set_scope_folder_id(folder_id)
-        self.rename_view.set_scope_folder_id(folder_id)
-        self.statistics_view.set_scope_folder_id(folder_id)
+        self.dashboard_view.set_scope_folder_ids(clean_fids or None, project_label=project_label)
+        self.documents_view.set_scope_folder_ids(clean_fids or None)
+        self.review_view.set_scope_folder_ids(clean_fids or None)
+        self.rename_view.set_scope_folder_ids(clean_fids or None)
+        self.statistics_view.set_scope_folder_ids(clean_fids or None)
 
         self._dirty_tabs.update(
             {
@@ -712,9 +779,11 @@ class MainWindow(QMainWindow):
             cur = self.stack.currentIndex()
             self._reload_tab_async(cur)
             if cur not in (self.IDX_DASHBOARD, self.IDX_STATS):
-                scope_fid = self._active_folder_scope_id
+                scope_fids = list(self._active_folder_scope_ids)
                 self._kpi_slot.submit(
-                    lambda: self.stats_service.get_dashboard_stats(folder_id=scope_fid),
+                    lambda: self.stats_service.get_dashboard_stats(
+                        folder_ids=scope_fids or None
+                    ),
                     self._apply_status_bar_stats,
                 )
 
@@ -779,12 +848,18 @@ class MainWindow(QMainWindow):
         self.notification_drawer.mark_item_read(item)
         self._update_notification_badge()
 
-        # Scope top-bar selector directly to this project folder
-        self.set_project_scope(item.folder_id, reload_active=False)
+        # Scope top-bar selector directly to this consolidated project (all folders in the project)
+        notif_fids = list(item.folder_ids) if getattr(item, "folder_ids", None) else (
+            [item.folder_id] if item.folder_id is not None else []
+        )
+        self.set_project_scope(notif_fids or item.folder_id, reload_active=False)
 
         preset: dict[str, object] = {}
-        if item.folder_id is not None:
-            preset["folder_id"] = item.folder_id
+        eff_fids = self.active_folder_scope_ids() or notif_fids
+        if len(eff_fids) > 1:
+            preset["folder_ids"] = eff_fids
+        elif len(eff_fids) == 1:
+            preset["folder_id"] = eff_fids[0]
         if item.overdue_count > 0 and item.new_docs_count == 0:
             # Open Review & Correspondence view filtered directly to this project's overdue docs
             self.stack.setCurrentIndex(self.IDX_REVIEW)
@@ -794,6 +869,7 @@ class MainWindow(QMainWindow):
             self._dirty_tabs.discard(self.IDX_REVIEW)
             self.review_view.apply_notification_filter(
                 folder_id=item.folder_id,
+                folder_ids=eff_fids or None,
                 reply_status=REPLY_STATUS_OVERDUE,
                 show_all_docs=True,
             )
@@ -820,9 +896,11 @@ class MainWindow(QMainWindow):
         cur = self.stack.currentIndex()
         self._reload_tab_async(cur)
         if cur not in (self.IDX_DASHBOARD, self.IDX_STATS):
-            scope_fid = self._active_folder_scope_id
+            scope_fids = list(self._active_folder_scope_ids)
             self._kpi_slot.submit(
-                lambda: self.stats_service.get_dashboard_stats(folder_id=scope_fid),
+                lambda: self.stats_service.get_dashboard_stats(
+                    folder_ids=scope_fids or None
+                ),
                 self._apply_status_bar_stats,
             )
 
@@ -842,9 +920,11 @@ class MainWindow(QMainWindow):
         if cur in self._dirty_tabs:
             self._reload_tab_async(cur)
         if cur not in (self.IDX_DASHBOARD, self.IDX_STATS):
-            scope_fid = self._active_folder_scope_id
+            scope_fids = list(self._active_folder_scope_ids)
             self._kpi_slot.submit(
-                lambda: self.stats_service.get_dashboard_stats(folder_id=scope_fid),
+                lambda: self.stats_service.get_dashboard_stats(
+                    folder_ids=scope_fids or None
+                ),
                 self._apply_status_bar_stats,
             )
 

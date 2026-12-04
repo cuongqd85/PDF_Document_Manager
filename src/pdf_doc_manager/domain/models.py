@@ -531,6 +531,11 @@ class WatchedFolder:
             return f"[{code}] {name}"
         return name
 
+    @property
+    def unified_project_key(self) -> str:
+        """Case-insensitive consolidation key unifying multiple folders under one Project."""
+        return " ".join(self.effective_project_name.split()).casefold()
+
 
 @dataclass(slots=True)
 class Project:

@@ -66,6 +66,7 @@ class DashboardView(QWidget):
         self._task_slot = UiTaskSlot(self)
         self._active_jobs_count = 0
         self._scope_folder_id: int | None = None
+        self._scope_folder_ids: list[int] = []
         self._scope_label: str | None = None
 
         outer = QVBoxLayout(self)
@@ -180,6 +181,38 @@ class DashboardView(QWidget):
         charts_grid.addWidget(grp_group, 1, 1)
         root.addLayout(charts_grid)
 
+        # Consolidated Multi-Folder Project Summary table
+        grp_proj_sum = QGroupBox("Tổng hợp Dự án (Gộp đa thư mục Local / Google Drive)")
+        vps = QVBoxLayout(grp_proj_sum)
+        self.tbl_project_summary = QTableWidget(0, 6)
+        self.tbl_project_summary.setHorizontalHeaderLabels(
+            [
+                "Dự án hợp nhất / Mã DA",
+                "Số thư mục",
+                "Tổng văn bản",
+                "READY",
+                "ONLINE_ONLY / Lỗi",
+                "Các thư mục nguồn",
+            ]
+        )
+        self.tbl_project_summary.setAlternatingRowColors(True)
+        self.tbl_project_summary.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.tbl_project_summary.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_project_summary.verticalHeader().setVisible(False)
+        self.tbl_project_summary.setMinimumHeight(110)
+        self.tbl_project_summary.setMaximumHeight(170)
+        ps_hdr = self.tbl_project_summary.horizontalHeader()
+        ps_hdr.setMinimumSectionSize(64)
+        ps_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        ps_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        ps_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        ps_hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        ps_hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        ps_hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.tbl_project_summary.setColumnWidth(0, 220)
+        vps.addWidget(self.tbl_project_summary)
+        root.addWidget(grp_proj_sum)
+
         # Recent scan jobs history (detailed timing + success/error stats)
         grp_scan_hist = QGroupBox("Lịch sử quét gần đây")
         vsh = QVBoxLayout(grp_scan_hist)
@@ -201,14 +234,17 @@ class DashboardView(QWidget):
         self.tbl_recent_jobs.verticalHeader().setVisible(False)
         self.tbl_recent_jobs.setMinimumHeight(145)
         sh_hdr = self.tbl_recent_jobs.horizontalHeader()
-        sh_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        sh_hdr.setMinimumSectionSize(60)
+        sh_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        sh_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        sh_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        sh_hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        sh_hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
+        sh_hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         sh_hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
-        self.tbl_recent_jobs.setColumnWidth(0, 68)
-        self.tbl_recent_jobs.setColumnWidth(1, 95)
         self.tbl_recent_jobs.setColumnWidth(2, 165)
         self.tbl_recent_jobs.setColumnWidth(3, 185)
         self.tbl_recent_jobs.setColumnWidth(4, 175)
-        self.tbl_recent_jobs.setColumnWidth(5, 165)
         vsh.addWidget(self.tbl_recent_jobs)
         root.addWidget(grp_scan_hist)
 
@@ -257,7 +293,9 @@ class DashboardView(QWidget):
         self.card_processing.set_value(self._active_jobs_count)
 
     def apply_stats(self, s: DashboardStats) -> None:
-        with suspend_widget_updates(self.container, self.tbl_recent_jobs, self.list_recent):
+        with suspend_widget_updates(
+            self.container, self.tbl_project_summary, self.tbl_recent_jobs, self.list_recent
+        ):
             self.card_total.set_value(s.total_docs, f"{s.total_folders} thư mục")
             self.card_extracted.set_value(s.extracted_docs, f"Chưa XL: {s.unprocessed_count}")
             self.card_review.set_value(s.needs_review_count)
@@ -283,6 +321,24 @@ class DashboardView(QWidget):
                 (f"[Nhóm] {g}", c) for g, c in s.by_document_group[:4]
             ]
             self.chart_group.set_data(combined_pg, max_items=8)
+
+            # Populate Consolidated Project Summary table
+            proj_rows = list(getattr(s, "consolidated_projects", []) or [])[:MAX_UI_BATCH_ROWS]
+            self.tbl_project_summary.setRowCount(len(proj_rows))
+            for r, psum in enumerate(proj_rows):
+                paths_str = " | ".join(psum.folder_paths)
+                vals = [
+                    psum.effective_project_label,
+                    f"{psum.folder_count} thư mục",
+                    str(psum.total_files),
+                    str(psum.ready_files),
+                    f"{psum.online_only_files} / {psum.error_files}",
+                    paths_str,
+                ]
+                for c, val in enumerate(vals):
+                    cell = QTableWidgetItem(val)
+                    cell.setToolTip(val)
+                    self.tbl_project_summary.setItem(r, c, cell)
 
             recent_jobs = s.recent_jobs[:MAX_UI_BATCH_ROWS]
             self.tbl_recent_jobs.setRowCount(len(recent_jobs))
@@ -332,25 +388,42 @@ class DashboardView(QWidget):
                     item.setData(Qt.ItemDataRole.UserRole, doc.id)
                 self.list_recent.addItem(item)
 
+    def set_scope_folder_ids(
+        self,
+        folder_ids: list[int] | tuple[int, ...] | None,
+        project_label: str | None = None,
+    ) -> None:
+        """Dynamically filter Dashboard KPIs, charts & recent docs to a consolidated Unified Project."""
+        clean = [int(fid) for fid in dict.fromkeys(folder_ids or []) if fid is not None]
+        self._scope_folder_ids = clean
+        self._scope_folder_id = clean[0] if len(clean) == 1 else None
+        self._scope_label = project_label
+        if clean and project_label:
+            self.lbl_scope_badge.setText(f"Phạm vi: {project_label}")
+            self.lbl_scope_badge.setVisible(True)
+        else:
+            self.lbl_scope_badge.setVisible(False)
+
     def set_scope_folder_id(
         self,
         folder_id: int | None,
         project_label: str | None = None,
     ) -> None:
         """Dynamically filter Dashboard KPIs, charts & recent docs to a specific project folder (no rescan)."""
-        self._scope_folder_id = int(folder_id) if folder_id is not None else None
-        self._scope_label = project_label
-        if self._scope_folder_id is not None and project_label:
-            self.lbl_scope_badge.setText(f"Phạm vi: {project_label}")
-            self.lbl_scope_badge.setVisible(True)
-        else:
-            self.lbl_scope_badge.setVisible(False)
+        self.set_scope_folder_ids(
+            [int(folder_id)] if folder_id is not None else None,
+            project_label=project_label,
+        )
 
     def refresh(self) -> None:
         scope_fid = self._scope_folder_id
+        scope_fids = list(self._scope_folder_ids)
 
         def _work() -> DashboardStats:
-            return self.stats_service.get_dashboard_stats(folder_id=scope_fid)
+            return self.stats_service.get_dashboard_stats(
+                folder_id=scope_fid if not scope_fids else None,
+                folder_ids=scope_fids or None,
+            )
 
         def _on_done(s: DashboardStats) -> None:
             self.apply_stats(s)

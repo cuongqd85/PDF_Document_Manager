@@ -40,6 +40,7 @@ from pdf_doc_manager.ui.labels_vi import (
     SYNC_STATE_LABELS,
 )
 from pdf_doc_manager.ui.models.document_table_model import DocumentTableModel
+from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
 from pdf_doc_manager.ui.workers.async_runner import (
     MAX_UI_BATCH_ROWS,
     UiTaskSlot,
@@ -169,6 +170,7 @@ class DocumentsView(QWidget):
         self._filter_options_dirty = True
         self._pending_preset: dict[str, object] | None = None
         self._scope_folder_id: int | None = None
+        self._scope_folder_ids: list[int] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -198,8 +200,8 @@ class DocumentsView(QWidget):
         hdr.addWidget(self.btn_refresh)
         root.addLayout(hdr)
 
-        action_bar = QHBoxLayout()
-        action_bar.setSpacing(8)
+        action_wrap = QWidget()
+        self.action_bar_layout = FlowLayout(action_wrap, margin=0, h_spacing=8, v_spacing=6)
         self.btn_summarize_ai = QPushButton("✨ Tổng hợp ý chính (AI)")
         self.btn_summarize_ai.setProperty("primary", True)
         self.btn_summarize_ai.setToolTip(
@@ -217,13 +219,15 @@ class DocumentsView(QWidget):
         self.btn_delete = QPushButton("Xóa khỏi CSDL")
         self.btn_delete.setProperty("danger", True)
 
-        action_bar.addWidget(self.btn_summarize_ai)
-        action_bar.addWidget(self.btn_requeue_ai)
-        action_bar.addWidget(self.btn_rename_std)
-        action_bar.addWidget(self.btn_export_excel)
-        action_bar.addStretch(1)
-        action_bar.addWidget(self.btn_delete)
-        root.addLayout(action_bar)
+        for b in (
+            self.btn_summarize_ai,
+            self.btn_requeue_ai,
+            self.btn_rename_std,
+            self.btn_export_excel,
+            self.btn_delete,
+        ):
+            self.action_bar_layout.addWidget(b)
+        root.addWidget(action_wrap)
 
         # Prominent 1-click Rename Recommendation Banner (shown when new non-standard files arrive)
         self._recommended_items: list[RenamePreviewItem] = []
@@ -348,27 +352,26 @@ class DocumentsView(QWidget):
         header = self.table.horizontalHeader()
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(True)
+        header.setMinimumSectionSize(40)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for compact_col in (0, 1, 11, 12):
+            header.setSectionResizeMode(compact_col, QHeaderView.ResizeMode.ResizeToContents)
         header.sectionClicked.connect(self._on_header_clicked)
 
         default_widths = {
-            0: 36,
-            1: 45,
-            2: 120,
-            3: 95,
-            4: 115,
-            5: 180,
-            6: 130,
-            7: 250,
+            2: 130,
+            3: 112,
+            4: 120,
+            5: 185,
+            6: 135,
+            7: 255,
             8: 190,
-            9: 150,
-            10: 130,
-            11: 95,
-            12: 105,
+            9: 155,
+            10: 135,
             13: 240,
-            14: 150,
-            15: 160,
-            16: 230,
+            14: 155,
+            15: 170,
+            16: 240,
         }
         for col, w in default_widths.items():
             self.table.setColumnWidth(col, w)
@@ -429,11 +432,13 @@ class DocumentsView(QWidget):
     def mark_filter_options_dirty(self) -> None:
         self._filter_options_dirty = True
 
-    def set_scope_folder_id(self, folder_id: int | None) -> None:
-        """Apply global top-bar Project/Folder scope dynamically without rescanning."""
-        self._scope_folder_id = int(folder_id) if folder_id is not None else None
-        if self._scope_folder_id is not None:
-            idx = self.cmb_folder.findData(self._scope_folder_id)
+    def set_scope_folder_ids(self, folder_ids: list[int] | tuple[int, ...] | None) -> None:
+        """Apply global top-bar Unified Project multi-folder scope dynamically without rescanning."""
+        clean = [int(fid) for fid in dict.fromkeys(folder_ids or []) if fid is not None]
+        self._scope_folder_ids = clean
+        self._scope_folder_id = clean[0] if len(clean) == 1 else None
+        if len(clean) == 1:
+            idx = self.cmb_folder.findData(clean[0])
             if idx >= 0:
                 self.cmb_folder.blockSignals(True)
                 self.cmb_folder.setCurrentIndex(idx)
@@ -443,6 +448,10 @@ class DocumentsView(QWidget):
             self.cmb_folder.setCurrentIndex(0)
             self.cmb_folder.blockSignals(False)
         self._page = 1
+
+    def set_scope_folder_id(self, folder_id: int | None) -> None:
+        """Apply global top-bar Project/Folder scope dynamically without rescanning."""
+        self.set_scope_folder_ids([int(folder_id)] if folder_id is not None else None)
 
     def set_rename_recommendations(self, items: list[RenamePreviewItem]) -> None:
         """Show or hide the 1-click rename recommendation banner for newly detected files."""
@@ -565,8 +574,20 @@ class DocumentsView(QWidget):
     def current_filter(self) -> DocumentFilter:
         preset = self._pending_preset
         if preset is not None:
+            preset_fids = preset.get("folder_ids")
             preset_fid = preset.get("folder_id")
-            eff_fid = preset_fid if preset_fid is not None else self._scope_folder_id
+            if isinstance(preset_fids, (list, tuple)) and preset_fids:
+                eff_fids = [int(x) for x in preset_fids if x is not None]
+                eff_fid = None
+            elif preset_fid is not None:
+                eff_fids = []
+                eff_fid = int(preset_fid)  # type: ignore[arg-type]
+            elif self._scope_folder_ids:
+                eff_fids = list(self._scope_folder_ids)
+                eff_fid = None
+            else:
+                eff_fids = []
+                eff_fid = self._scope_folder_id
             return DocumentFilter(
                 project_id=preset.get("project_id"),  # type: ignore[arg-type]
                 doc_type=preset.get("doc_type"),  # type: ignore[arg-type]
@@ -576,7 +597,8 @@ class DocumentsView(QWidget):
                 review_status=preset.get("review_status"),  # type: ignore[arg-type]
                 pdf_type=preset.get("pdf_type"),  # type: ignore[arg-type]
                 ocr_state=preset.get("ocr_state"),  # type: ignore[arg-type]
-                folder_id=eff_fid,  # type: ignore[arg-type]
+                folder_id=eff_fid,
+                folder_ids=eff_fids,
                 file_sync_state=preset.get("file_sync_state"),  # type: ignore[arg-type]
                 urgency_level=preset.get("urgency_level"),  # type: ignore[arg-type]
                 reply_status=preset.get("reply_status"),  # type: ignore[arg-type]
@@ -584,11 +606,16 @@ class DocumentsView(QWidget):
                 date_to=self.txt_date_to.text().strip() or None,
                 quick_search=str(preset.get("quick_search") or "").strip() or None,
             )
-        eff_folder_id = (
-            self._scope_folder_id
-            if self._scope_folder_id is not None
-            else self.cmb_folder.currentData()
-        )
+        manual_fid = self.cmb_folder.currentData()
+        if manual_fid is not None:
+            eff_folder_id = int(manual_fid)
+            eff_folder_ids: list[int] = []
+        elif self._scope_folder_ids:
+            eff_folder_id = None
+            eff_folder_ids = list(self._scope_folder_ids)
+        else:
+            eff_folder_id = self._scope_folder_id
+            eff_folder_ids = []
         return DocumentFilter(
             project_id=self.cmb_project.currentData(),
             doc_type=self.cmb_doc_type.currentData(),
@@ -599,6 +626,7 @@ class DocumentsView(QWidget):
             pdf_type=self.cmb_pdf_type.currentData(),
             ocr_state=self.cmb_ocr_state.currentData(),
             folder_id=eff_folder_id,
+            folder_ids=eff_folder_ids,
             file_sync_state=self.cmb_sync.currentData(),
             date_from=self.txt_date_from.text().strip() or None,
             date_to=self.txt_date_to.text().strip() or None,

@@ -42,12 +42,13 @@ hiddenimports = [
     "pdf_doc_manager.infrastructure.ocr.signer_red_stamp_recovery",
     "pdf_doc_manager.infrastructure.ai.gemini_vision_client",
     "pdf_doc_manager.infrastructure.ai.model_router",
-    "pdf_doc_manager.infrastructure.ai.key_provisioner",
+    "pdf_doc_manager.infrastructure.ai.multi_provider_client",
     "pdf_doc_manager.infrastructure.extraction.document_classifier",
     "pdf_doc_manager.infrastructure.extraction.non_admin_filter",
     "pdf_doc_manager.infrastructure.extraction.filename_cross_checker",
     "pdf_doc_manager.infrastructure.extraction.reference_linker",
     "pdf_doc_manager.ui.views.rename_view",
+    "pdf_doc_manager.ui.widgets.flow_layout",
     "pdf_doc_manager.ui.widgets.notification_drawer",
     "pdf_doc_manager.ui.workers.async_runner",
     "shiboken6",
@@ -61,14 +62,9 @@ hiddenimports = [
     "winrt.windows.graphics.imaging",
     "winrt.windows.media.ocr",
     "winrt.windows.storage.streams",
-    "playwright",
-    "playwright.sync_api",
-    "playwright.async_api",
-    "greenlet",
-    "pyee",
 ]
 
-for pkg in ("pypdfium2", "pypdfium2_raw", "cv2", "openpyxl", "rapidfuzz", "PIL", "watchdog", "docx", "playwright"):
+for pkg in ("pypdfium2", "pypdfium2_raw", "cv2", "openpyxl", "rapidfuzz", "PIL", "watchdog", "docx"):
     pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
     datas.extend(pkg_datas)
     binaries.extend(pkg_bins)
@@ -82,6 +78,9 @@ except Exception:
     pass
 
 excludes = [
+    "playwright",
+    "greenlet",
+    "pyee",
     "tkinter",
     "matplotlib",
     "scipy",

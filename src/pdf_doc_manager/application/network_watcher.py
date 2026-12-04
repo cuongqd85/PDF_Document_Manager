@@ -30,6 +30,7 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     GeminiVisionClient,
     probe_gemini_tcp_connectivity,
 )
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import MultiProviderAiClient
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import DocumentRepository
 from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
@@ -338,11 +339,11 @@ def check_internet_and_gemini_health(
             detail="Không có kết nối Internet tới generativelanguage.googleapis.com:443.",
         )
 
-    if not ai_config.api_keys:
+    if not ai_config.has_any_active_provider():
         return NetworkHealthResult(
             online=True,
             gemini_ready=False,
-            detail="Đã có mạng nhưng chưa cấu hình Gemini API Key.",
+            detail="Đã có mạng nhưng chưa cấu hình API Key / AI Provider nào.",
         )
 
     if gemini_probe_fn is not None:
@@ -350,14 +351,14 @@ def check_internet_and_gemini_health(
         return NetworkHealthResult(online=True, gemini_ready=bool(ok), detail=str(msg))
 
     try:
-        client = GeminiVisionClient(ai_config)
+        client = MultiProviderAiClient(ai_config)
         st = client.test_connection(timeout_seconds=max(5, int(timeout_seconds)))
         return NetworkHealthResult(online=True, gemini_ready=bool(st.ok), detail=st.message)
     except Exception as exc:
         return NetworkHealthResult(
             online=True,
             gemini_ready=False,
-            detail=f"Gemini API chưa sẵn sàng: {exc}",
+            detail=f"AI Provider chưa sẵn sàng: {exc}",
         )
 
 
@@ -511,9 +512,9 @@ class NetworkRecoveryWatcher:
                     message="Hàng đợi Chờ AI hiện đang trống.",
                 )
 
-            if not self.config.ai.api_keys and self._ai_client_factory is None:
+            if not self.config.ai.has_any_active_provider() and self._ai_client_factory is None:
                 self._gemini_ready = False
-                self._last_detail = "Chưa cấu hình Gemini API Key."
+                self._last_detail = "Chưa cấu hình API Key / AI Provider nào."
                 self.status_changed.emit(self.get_status_snapshot())
                 return QueueDrainResult(
                     remaining_count=len(items),
@@ -549,7 +550,7 @@ class NetworkRecoveryWatcher:
             ai_client = (
                 self._ai_client_factory(self.config.ai)
                 if self._ai_client_factory is not None
-                else GeminiVisionClient(self.config.ai)
+                else MultiProviderAiClient(self.config.ai)
             )
             summary_svc = ExecutiveSummaryService(self.db, ai_config=self.config.ai, ai_client=ai_client)
 

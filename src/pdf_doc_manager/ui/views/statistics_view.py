@@ -38,6 +38,7 @@ class StatisticsView(QWidget):
         self.stats_service = stats_service
         self._task_slot = UiTaskSlot(self)
         self._scope_folder_id: int | None = None
+        self._scope_folder_ids: list[int] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -168,14 +169,23 @@ class StatisticsView(QWidget):
             ]
             self.c_review.set_data(rev_items, max_items=10)
 
+    def set_scope_folder_ids(self, folder_ids: list[int] | tuple[int, ...] | None) -> None:
+        clean = [int(fid) for fid in dict.fromkeys(folder_ids or []) if fid is not None]
+        self._scope_folder_ids = clean
+        self._scope_folder_id = clean[0] if len(clean) == 1 else None
+
     def set_scope_folder_id(self, folder_id: int | None) -> None:
-        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+        self.set_scope_folder_ids([int(folder_id)] if folder_id is not None else None)
 
     def refresh(self) -> None:
         scope_fid = self._scope_folder_id
+        scope_fids = list(self._scope_folder_ids)
 
         def _work() -> DashboardStats:
-            return self.stats_service.get_dashboard_stats(folder_id=scope_fid)
+            return self.stats_service.get_dashboard_stats(
+                folder_id=scope_fid if not scope_fids else None,
+                folder_ids=scope_fids or None,
+            )
 
         def _on_done(s: DashboardStats) -> None:
             self.apply_stats(s)

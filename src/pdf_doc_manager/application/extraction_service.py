@@ -66,6 +66,9 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     build_header_footer_composite_jpeg,
     select_footer_page_number,
 )
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
+    MultiProviderAiClient,
+)
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     extract_blank_doc_number_suffix,
     extract_doc_number,
@@ -1012,10 +1015,10 @@ class ExtractionService:
         if inherited is not None:
             return inherited
 
-        client = ai_client or GeminiVisionClient(ai_config)
-        if client.rotator.count() == 0:
+        client = ai_client or MultiProviderAiClient(ai_config)
+        if not client.is_configured():
             raise RuntimeError(
-                "Chưa nhập Gemini API Key trong Cài đặt. Vui lòng thêm ít nhất 1 API Key."
+                "Chưa cấu hình AI Provider / API Key nào trong Cài đặt. Vui lòng thêm ít nhất 1 API Key hoặc bật Ollama Local."
             )
         shared_pdf = pdf_engine or create_pdf_engine()
         return self._run_gemini_vision_tier(
@@ -1073,7 +1076,7 @@ class ExtractionService:
         active_ai_cfg = ai_config
         active_client = ai_client
         ai_enabled = bool(
-            (active_ai_cfg is not None and active_ai_cfg.enabled and active_ai_cfg.api_keys)
+            (active_ai_cfg is not None and active_ai_cfg.has_any_active_provider())
             or (active_client is not None and active_client.is_configured())
         )
         if not force_reextract and ocr_mode != OcrMode.FORCE_ALL:
@@ -1085,7 +1088,7 @@ class ExtractionService:
             existing_pages = self.doc_repo.get_pages(document_id)
             if not self._is_clean_tier1_text_document(doc, existing_pages, shared_pdf):
                 eff_ai_cfg = active_ai_cfg or AiConfig(enabled=True, api_keys=["injected"])
-                eff_client = active_client or GeminiVisionClient(eff_ai_cfg)
+                eff_client = active_client or MultiProviderAiClient(eff_ai_cfg)
                 eff_offline_policy = (
                     (offline_policy or getattr(eff_ai_cfg, "offline_policy", OFFLINE_POLICY_DEFER_AI))
                     .strip()
@@ -1240,15 +1243,15 @@ class ExtractionService:
 
         shared_ai_client = ai_client
         ai_is_on = bool(
-            (ai_config is not None and ai_config.enabled and ai_config.api_keys)
+            (ai_config is not None and ai_config.has_any_active_provider())
             or (shared_ai_client is not None and shared_ai_client.is_configured())
         )
         if ai_is_on and shared_ai_client is None and ai_config is not None:
-            shared_ai_client = GeminiVisionClient(ai_config)
+            shared_ai_client = MultiProviderAiClient(ai_config)
 
         if max_workers is not None:
             eff_workers = max(1, int(max_workers))
-        elif ai_is_on and shared_ai_client is not None and shared_ai_client.rotator.count() >= 1:
+        elif ai_is_on and shared_ai_client is not None and shared_ai_client.is_configured():
             eff_workers = shared_ai_client.recommended_workers()
         elif ai_is_on:
             eff_workers = 1

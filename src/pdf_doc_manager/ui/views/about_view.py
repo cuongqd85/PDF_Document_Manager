@@ -146,7 +146,7 @@ class AppUpdateDialog(QDialog):
         lbl_safe = QLabel(
             f"Phiên bản hiện tại: <b>v{self.current_version}</b> • "
             "Cơ chế cập nhật an toàn <b>tuyệt đối bỏ qua thư mục <code>portable_data/</code></b> "
-            "(giữ nguyên 100% cơ sở dữ liệu văn bản, API Key và hồ sơ Playwright)."
+            "(giữ nguyên 100% cơ sở dữ liệu văn bản, API Key và cấu hình AI)."
         )
         lbl_safe.setWordWrap(True)
         lbl_safe.setTextFormat(Qt.TextFormat.RichText)

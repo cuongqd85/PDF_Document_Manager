@@ -92,31 +92,36 @@ def test_v131_gemini_35_defaults_and_priority_list(
     qtbot,
     initialized_db: DatabaseManager,
 ) -> None:
-    assert APP_VERSION == "1.3.0"
-    assert DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
-    assert CONST_DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
+    assert APP_VERSION == "1.3.1"
+    assert DEFAULT_GEMINI_MODEL == "gemini-flash-lite-latest"
+    assert CONST_DEFAULT_GEMINI_MODEL == "gemini-flash-lite-latest"
     assert SUPPORTED_GEMINI_MODELS[:4] == (
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
     )
     assert CONST_SUPPORTED_GEMINI_MODELS[:4] == (
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
     )
-    assert AiConfig().model == "gemini-3.8-flash"
+    assert AiConfig().model == "gemini-flash-lite-latest"
 
     cfg = AppConfig.create(base_dir=tmp_path / "cfg_v131", portable=False)
-    assert cfg.ai.model == "gemini-3.8-flash"
+    assert cfg.ai.model == "gemini-flash-lite-latest"
 
     view = SettingsView(SettingsService(initialized_db, cfg))
     qtbot.addWidget(view)
-    assert view.cmb_ai_model.currentText() == "gemini-3.8-flash"
+    assert view.cmb_ai_model.currentText() == "gemini-flash-lite-latest"
     items = [view.cmb_ai_model.itemText(i) for i in range(4)]
-    assert items == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon"]
+    assert items == [
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +194,7 @@ def test_v131_gemini_vision_prompt_includes_original_filename_and_cleans_payload
     captured_prompts: list[str] = []
 
     def fake_http(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int):
-        assert "gemini-3.8-flash:generateContent" in url
+        assert "gemini-flash-lite-latest:generateContent" in url
         prompt_txt = payload["contents"][0]["parts"][0]["text"]
         captured_prompts.append(prompt_txt)
         ai_obj = {

@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v1.3.0."""
+"""Application-wide constants for PDF Document Manager v1.3.1."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -16,56 +16,150 @@ DONATE_SUGGESTED_NOTE = "Ung ho PDF Document Manager"
 
 EXTRACTION_PIPELINE_VERSION = "3.9.0"
 
-# v1.1.0 Task-Aware Dynamic Model Routing (deprecated gemini-2.5-* IDs removed)
+# v1.3.1 Universal Multi-Provider AI Hub & Gemini flash-lite-latest Default Routing
 AUTO_MODEL_ROUTING_MODE = "auto"
 MANUAL_MODEL_ROUTING_MODE = "manual"
 AUTO_MODEL_ROUTING_LABEL = "Tự động theo tính chất công việc (Khuyên dùng)"
 MANUAL_MODEL_ROUTING_LABEL = "Chọn thủ công 1 model cố định"
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
 FAST_SCAN_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
 )
 REASONING_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-3.8-flash",
-    "gemini-3.5-flash",
-)
-SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-3.5-flash",
-)
-CUSTOM_SELECTABLE_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-3.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-3-flash-preview",
     "gemini-flash-latest",
     "gemini-flash-lite-latest",
-)
-CONNECTION_TEST_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
+)
+SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash-lite",
     "gemini-flash-latest",
+    "gemini-2.5-flash",
+    "gemini-3-flash-preview",
+)
+CUSTOM_SELECTABLE_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+)
+CONNECTION_TEST_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
     "gemini-3-flash-preview",
 )
 VERTEX_EXPRESS_FALLBACK_MODELS: tuple[str, ...] = CONNECTION_TEST_FALLBACK_MODELS
 DEPRECATED_GEMINI_MODEL_PREFIXES: tuple[str, ...] = (
-    "gemini-2.5-",
     "gemini-2.0-",
     "gemini-1.5-",
     "gemini-1.0-",
 )
+
+# Direct browser key-creation portals (zero Playwright overhead)
+AI_STUDIO_APIKEY_URL = "https://aistudio.google.com/apikey"
+GROQ_APIKEY_URL = "https://console.groq.com/keys"
+OPENROUTER_APIKEY_URL = "https://openrouter.ai/keys"
+
+# Built-in 1-click OpenAI-Compatible AI Provider Presets
+OPENAI_COMPATIBLE_PRESETS: dict[str, dict[str, object]] = {
+    "groq": {
+        "id": "groq",
+        "name": "Groq",
+        "provider_type": "openai_compatible",
+        "base_url": "https://api.groq.com/openai/v1",
+        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+        "supports_vision": True,
+        "requires_api_key": True,
+        "key_prefix": "gsk_",
+        "keys_url": GROQ_APIKEY_URL,
+        "priority": 2,
+    },
+    "openrouter": {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "provider_type": "openai_compatible",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "google/gemini-2.5-flash-lite",
+        "supports_vision": True,
+        "requires_api_key": True,
+        "key_prefix": "sk-or-",
+        "keys_url": OPENROUTER_APIKEY_URL,
+        "priority": 3,
+    },
+    "mistral": {
+        "id": "mistral",
+        "name": "Mistral AI",
+        "provider_type": "openai_compatible",
+        "base_url": "https://api.mistral.ai/v1",
+        "model": "pixtral-12b-2409",
+        "supports_vision": True,
+        "requires_api_key": True,
+        "key_prefix": "",
+        "keys_url": "https://console.mistral.ai/api-keys/",
+        "priority": 4,
+    },
+    "deepseek": {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "provider_type": "openai_compatible",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+        "supports_vision": False,
+        "requires_api_key": True,
+        "key_prefix": "sk-",
+        "keys_url": "https://platform.deepseek.com/api_keys",
+        "priority": 5,
+    },
+    "qwen": {
+        "id": "qwen",
+        "name": "Qwen / DashScope",
+        "provider_type": "openai_compatible",
+        "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen-vl-plus",
+        "supports_vision": True,
+        "requires_api_key": True,
+        "key_prefix": "sk-",
+        "keys_url": "https://dashscope.console.aliyun.com/apiKey",
+        "priority": 6,
+    },
+    "ollama": {
+        "id": "ollama",
+        "name": "Ollama Local",
+        "provider_type": "openai_compatible",
+        "base_url": "http://localhost:11434/v1",
+        "model": "qwen2.5vl:7b",
+        "supports_vision": True,
+        "requires_api_key": False,
+        "key_prefix": "",
+        "keys_url": "https://ollama.com",
+        "priority": 7,
+    },
+    "custom": {
+        "id": "custom",
+        "name": "Custom OpenAI-Compatible",
+        "provider_type": "openai_compatible",
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+        "supports_vision": True,
+        "requires_api_key": True,
+        "key_prefix": "",
+        "keys_url": "",
+        "priority": 8,
+    },
+}
 
 # v1.1.0 Ban QLDA Standard Archive Folder Tree
 BAN_QLDA_ARCHIVE_FOLDERS: tuple[str, ...] = (

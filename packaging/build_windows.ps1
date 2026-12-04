@@ -1,5 +1,5 @@
-# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.3.0
-# Builds PyInstaller --onedir Portable distribution + bundled Tesseract 5 + release_manifest.json + ZIP.
+# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.3.1
+# Builds Slim PyInstaller --onedir Portable distribution (zero Playwright) + bundled Tesseract 5 + release_manifest.json + ZIP.
 # Compatible with Windows PowerShell 5.1.
 
 $ErrorActionPreference = "Stop"
@@ -8,7 +8,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $SpecFile = Join-Path $ScriptDir "pyinstaller.spec"
-$AppVersion = "1.3.0"
+$AppVersion = "1.3.1"
 
 if (-not (Test-Path $VenvPython)) {
     throw "Khong tim thay Python venv tai $VenvPython"
@@ -71,28 +71,29 @@ from pdf_doc_manager.config import AppConfig
 base = Path(os.environ["PDM_CLEAN_PORTABLE_DATA"]).resolve()
 cfg = AppConfig.create(base_dir=base, portable=True)
 cfg.ai.api_keys = []
+cfg.ai.providers = []
 cfg.automation.inbox_dir = None
 cfg.automation.project_dirs = []
 cfg.auto_rename.target_dir = None
 cfg.save()
 loaded = json.loads((base / "config.json").read_text(encoding="utf-8"))
 assert loaded["ai"]["api_keys"] == [], "api_keys must be empty!"
+assert loaded["ai"]["providers"] == [], "providers must be empty!"
 files_in_portable_data = [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()]
 assert files_in_portable_data == ["config.json"], f"Unexpected files in portable_data: {files_in_portable_data}"
-print("Clean portable_data/config.json OK (api_keys = [], 0 personal/work files)")
+print("Clean portable_data/config.json OK (api_keys = [], providers = [], 0 personal/work files)")
 '@
 $CleanCfgScript | & $VenvPython -
 if ($LASTEXITCODE -ne 0) {
     throw "Tao clean portable_data/config.json that bai."
 }
 
-# Verify Playwright Python package + Node.js driver are bundled in _internal/playwright/driver
-$PwDriverNode = Join-Path $PortableDir "_internal\playwright\driver\node.exe"
-$PwDriverCli = Join-Path $PortableDir "_internal\playwright\driver\package\cli.js"
-if (-not (Test-Path $PwDriverNode) -or -not (Test-Path $PwDriverCli)) {
-    throw "Thieu Playwright driver trong ban Portable ($PwDriverNode / $PwDriverCli)."
+# Verify heavy Playwright runtime is NOT bundled in slim v1.3.1 Portable
+$PwDriverDir = Join-Path $PortableDir "_internal\playwright"
+if (Test-Path $PwDriverDir) {
+    throw "Playwright khong duoc phep dong goi trong ban Slim Portable v1.3.1 ($PwDriverDir)."
 }
-Write-Host "Playwright driver bundled OK: _internal\playwright\driver\node.exe & package\cli.js" -ForegroundColor Green
+Write-Host "Slim Portable verified OK: 0 Playwright binaries bundled." -ForegroundColor Green
 
 # Ensure external resources/dictionaries and assets/donate_qr.png sit next to the EXE
 $DictDest = Join-Path $PortableDir "resources\dictionaries"
@@ -176,7 +177,6 @@ deps = [
     "python-docx",
     "winrt-runtime",
     "winrt-Windows.Media.Ocr",
-    "playwright",
     "pyinstaller",
 ]
 dep_versions = {}

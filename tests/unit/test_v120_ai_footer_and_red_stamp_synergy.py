@@ -206,8 +206,8 @@ def test_v120_ai_config_delay_defaults_security_and_settings_view(
     assert cfg.ai.enabled is True
     assert cfg.ai.api_keys == []
     assert cfg.ai.request_delay_seconds == pytest.approx(2.0)
-    assert "gemini-3.5-flash-lite" in SUPPORTED_GEMINI_MODELS
-    assert "gemini-3.8-flash" in SUPPORTED_GEMINI_MODELS
+    assert "gemini-flash-lite-latest" in SUPPORTED_GEMINI_MODELS
+    assert "gemini-2.5-flash-lite" in SUPPORTED_GEMINI_MODELS
 
     cfg.ai.request_delay_seconds = 3.5
     cfg.save()
@@ -223,8 +223,8 @@ def test_v120_ai_config_delay_defaults_security_and_settings_view(
         view = SettingsView(SettingsService(db, loaded))
         qtbot.addWidget(view)
         items = [view.cmb_ai_model.itemText(i) for i in range(view.cmb_ai_model.count())]
-        assert "gemini-3.5-flash-lite" in items
-        assert "gemini-3.8-flash" in items
+        assert "gemini-flash-lite-latest" in items
+        assert "gemini-2.5-flash-lite" in items
         assert view.spin_ai_delay.value() == pytest.approx(3.5)
 
         view.spin_ai_delay.setValue(2.0)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pdf_doc_manager.domain.enums import FileSyncState
@@ -12,6 +12,7 @@ from pdf_doc_manager.infrastructure.db.repositories import (
     DocumentRepository,
     FolderRepository,
     JobRepository,
+    ProjectRepository,
 )
 from pdf_doc_manager.infrastructure.watcher.win_fs_utils import detect_google_drive_path
 
@@ -30,6 +31,86 @@ class FolderSummary:
     missing_files: int = 0
 
 
+@dataclass(slots=True)
+class ConsolidatedProjectSummary:
+    """Unified Project summary aggregating multiple distinct watched folders (Local + Google Drive)."""
+
+    project_key: str
+    project_name: str
+    project_code: str | None = None
+    folder_ids: list[int] = field(default_factory=list)
+    folder_paths: list[str] = field(default_factory=list)
+    folder_count: int = 0
+    total_files: int = 0
+    ready_files: int = 0
+    syncing_files: int = 0
+    online_only_files: int = 0
+    locked_files: int = 0
+    error_files: int = 0
+    missing_files: int = 0
+
+    @property
+    def effective_project_label(self) -> str:
+        code = (self.project_code or "").strip()
+        if code and code.lower() not in self.project_name.lower():
+            return f"[{code}] {self.project_name}"
+        return self.project_name
+
+    @property
+    def scope_label(self) -> str:
+        base = self.effective_project_label
+        if self.folder_count > 1:
+            return f"{base} ({self.folder_count} thư mục)"
+        return base
+
+
+def consolidate_folder_summaries(
+    summaries: list[FolderSummary],
+) -> list[ConsolidatedProjectSummary]:
+    """Group multiple distinct `FolderSummary` items sharing the same Unified Project Name or Code."""
+    by_key: dict[str, ConsolidatedProjectSummary] = {}
+    code_to_key: dict[str, str] = {}
+    ordered: list[ConsolidatedProjectSummary] = []
+
+    for sm in summaries:
+        fld = sm.folder
+        name_key = fld.unified_project_key
+        code_norm = (fld.project_code or "").strip().upper()
+        key = name_key
+        if key not in by_key and code_norm and code_norm in code_to_key:
+            key = code_to_key[code_norm]
+
+        bucket = by_key.get(key)
+        if bucket is None:
+            bucket = ConsolidatedProjectSummary(
+                project_key=key,
+                project_name=fld.effective_project_name,
+                project_code=(fld.project_code or "").strip() or None,
+            )
+            by_key[key] = bucket
+            ordered.append(bucket)
+            if code_norm:
+                code_to_key[code_norm] = key
+        elif not bucket.project_code and code_norm:
+            bucket.project_code = (fld.project_code or "").strip() or None
+            code_to_key[code_norm] = key
+
+        if fld.id is not None and fld.id not in bucket.folder_ids:
+            bucket.folder_ids.append(fld.id)
+        if fld.path and fld.path not in bucket.folder_paths:
+            bucket.folder_paths.append(fld.path)
+        bucket.folder_count = len(bucket.folder_ids) or len(bucket.folder_paths)
+        bucket.total_files += sm.total_files
+        bucket.ready_files += sm.ready_files
+        bucket.syncing_files += sm.syncing_files
+        bucket.online_only_files += sm.online_only_files
+        bucket.locked_files += sm.locked_files
+        bucket.error_files += sm.error_files
+        bucket.missing_files += sm.missing_files
+
+    return ordered
+
+
 class FolderService:
     """Manages watched PDF folders and Google Drive sync state visibility."""
 
@@ -38,6 +119,7 @@ class FolderService:
         self.folder_repo = FolderRepository(db)
         self.doc_repo = DocumentRepository(db)
         self.job_repo = JobRepository(db)
+        self.project_repo = ProjectRepository(db)
 
     def list_folders_with_stats(self) -> list[FolderSummary]:
         folders = self.folder_repo.list_all()
@@ -114,6 +196,44 @@ class FolderService:
             notify_urgent=notify_urgent,
             notify_overdue_sla=notify_overdue_sla,
         )
+
+    def list_consolidated_projects(
+        self,
+        summaries: list[FolderSummary] | None = None,
+    ) -> list[ConsolidatedProjectSummary]:
+        """Consolidate all watched folders by Unified Project Name/Code with aggregated file counts."""
+        src = summaries if summaries is not None else self.list_folders_with_stats()
+        return consolidate_folder_summaries(src)
+
+    def list_unified_project_choices(self) -> list[tuple[str, str | None]]:
+        """Return deduplicated `(project_name, project_code)` options from both watched_folders and projects."""
+        choices: list[tuple[str, str | None]] = []
+        seen: set[str] = set()
+        for fld in self.folder_repo.list_all():
+            name = fld.effective_project_name
+            key = fld.unified_project_key
+            if key not in seen:
+                seen.add(key)
+                choices.append((name, fld.project_code))
+        for proj in self.project_repo.list_projects():
+            name = (proj.name or "").strip()
+            if not name:
+                continue
+            key = " ".join(name.split()).casefold()
+            if key not in seen:
+                seen.add(key)
+                choices.append((name, proj.code))
+        return choices
+
+    def resolve_unified_folder_ids(self, folder_id: int) -> tuple[list[int], str]:
+        """Given one folder_id, return `(all_folder_ids_in_same_project, scope_label)`."""
+        for proj in self.list_consolidated_projects():
+            if folder_id in proj.folder_ids:
+                return list(proj.folder_ids), proj.scope_label
+        fld = self.folder_repo.get_by_id(folder_id)
+        if fld is not None:
+            return [folder_id], fld.effective_project_label
+        return [folder_id], f"Thư mục #{folder_id}"
 
     def list_folders(self) -> list[WatchedFolder]:
         return self.folder_repo.list_all()

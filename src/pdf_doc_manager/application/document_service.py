@@ -51,6 +51,7 @@ class DocumentFilter:
     pdf_type: str | None = None
     ocr_state: str | None = None
     folder_id: int | None = None
+    folder_ids: list[int] = field(default_factory=list)
     file_sync_state: str | None = None
     quick_search: str | None = None
     has_warnings_only: bool = False
@@ -75,6 +76,7 @@ class DocumentFilter:
             "pdf_type": self.pdf_type,
             "ocr_state": self.ocr_state,
             "folder_id": self.folder_id,
+            "folder_ids": list(self.folder_ids),
             "file_sync_state": self.file_sync_state,
             "quick_search": self.quick_search,
             "has_warnings_only": self.has_warnings_only,

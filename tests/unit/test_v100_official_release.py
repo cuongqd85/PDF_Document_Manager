@@ -104,14 +104,16 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
     assert API_TEST_TIMEOUT_SECONDS == 30
     assert OVERLOAD_RETRY_DELAYS == (1.5, 3.0)
     assert GEMINI_FALLBACK_MODELS == (
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
     )
-    assert build_model_fallback_chain("gemini-3.8-flash") == [
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
+    assert build_model_fallback_chain("gemini-flash-lite-latest") == [
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
     ]
 
     called_urls: list[str] = []
@@ -123,15 +125,15 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
     ) -> tuple[int, str]:
         called_urls.append(url)
         recorded_timeouts.append(timeout)
-        # gemini-3.8-flash fails all 3 attempts (initial + 2 retries) with HTTP 503
-        # gemini-2.5-flash fails initial with HTTP 429, succeeds on 1st retry!
-        if "gemini-3.8-flash:" in url:
+        # gemini-flash-lite-latest fails all 3 attempts (initial + 2 retries) with HTTP 503
+        # gemini-2.5-flash-lite fails initial with HTTP 429, succeeds on 1st retry!
+        if "gemini-flash-lite-latest:" in url:
             return 503, '{"error": "Model overloaded"}'
-        if "gemini-2.5-flash:" in url and sum("gemini-2.5-flash:" in u for u in called_urls) == 1:
+        if "gemini-2.5-flash-lite:" in url and sum("gemini-2.5-flash-lite:" in u for u in called_urls) == 1:
             return 429, '{"error": "Rate limit"}'
         return _ok_gemini_json({"ok": True})
 
-    cfg = AiConfig(enabled=True, api_keys=["key-alpha"], model="gemini-3.8-flash")
+    cfg = AiConfig(enabled=True, api_keys=["key-alpha"], model="gemini-flash-lite-latest")
     client = GeminiVisionClient(
         cfg,
         http_post=overloaded_503_then_fallback,
@@ -139,13 +141,13 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
     )
     st = client.test_connection()
     assert st.ok is True
-    assert st.model == "gemini-2.5-flash"
-    assert "gemini-2.5-flash" in st.message
+    assert st.model == "gemini-2.5-flash-lite"
+    assert "gemini-2.5-flash-lite" in st.message
     assert all(t == 30 for t in recorded_timeouts)
-    # 2 retries on gemini-3.8-flash (1.5s, 3.0s) + 1 retry on gemini-2.5-flash (1.5s)
+    # 2 retries on gemini-flash-lite-latest (1.5s, 3.0s) + 1 retry on gemini-2.5-flash-lite (1.5s)
     assert recorded_sleeps == [1.5, 3.0, 1.5]
-    assert sum("gemini-3.8-flash:" in u for u in called_urls) == 3
-    assert sum("gemini-2.5-flash:" in u for u in called_urls) == 2
+    assert sum("gemini-flash-lite-latest:" in u for u in called_urls) == 3
+    assert sum("gemini-2.5-flash-lite:" in u for u in called_urls) == 2
 
 
 def test_v100_settings_check_api_runs_async_on_background_thread(
@@ -448,7 +450,7 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
     initialized_db: DatabaseManager,
 ) -> None:
     # Version & pyproject consistency
-    assert APP_VERSION == "1.3.0"
+    assert APP_VERSION == "1.3.1"
     assert APP_COPYRIGHT_FULL == "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
     assert DONATE_ACCOUNT_OWNER == "NGUYỄN HOÀNG CƯỜNG"
     assert DONATE_ACCOUNT_NUMBER == "PSP2632619700000020"
@@ -456,9 +458,9 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
 
     repo_root = Path(__file__).resolve().parents[2]
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "1.3.0"
+    assert pyproject["project"]["version"] == "1.3.1"
     donate_txt = (repo_root / "GIOI_THIEU_VA_UNG_HO.txt").read_text(encoding="utf-8")
-    assert "v1.3.0" in donate_txt
+    assert "v1.3.1" in donate_txt
     assert "NGUYỄN HOÀNG CƯỜNG" in donate_txt
     assert "PSP2632619700000020" in donate_txt
 
@@ -487,7 +489,7 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
     win.show()
     qtbot.waitUntil(lambda: not win.is_ui_loading(), timeout=5000)
 
-    assert win.windowTitle() == f"{APP_NAME} v1.3.0"
+    assert win.windowTitle() == f"{APP_NAME} v1.3.1"
     tbl = win.dashboard_view.tbl_recent_jobs
     assert tbl.rowCount() >= 1
     assert tbl.item(0, 2).text().startswith("2026-12-03 ")

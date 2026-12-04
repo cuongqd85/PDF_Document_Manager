@@ -110,6 +110,7 @@ class ReviewView(QWidget):
         self._queue_slot = UiTaskSlot(self)
         self._detail_slot = UiTaskSlot(self)
         self._scope_folder_id: int | None = None
+        self._scope_folder_ids: list[int] = []
         self._queue: list[DocumentRecord] = []
         self._cached_projects: list[Project] = []
         self._current_doc: DocumentRecord | None = None
@@ -571,19 +572,29 @@ class ReviewView(QWidget):
         projects: list[Project] = self.projects_provider()  # type: ignore[operator]
         self._apply_project_combo(projects)
 
+    def set_scope_folder_ids(self, folder_ids: list[int] | tuple[int, ...] | None) -> None:
+        """Scope Review & Reference Chain queue to multiple consolidated project folders (or all when empty)."""
+        clean = [int(fid) for fid in dict.fromkeys(folder_ids or []) if fid is not None]
+        self._scope_folder_ids = clean
+        self._scope_folder_id = clean[0] if len(clean) == 1 else None
+
     def set_scope_folder_id(self, folder_id: int | None) -> None:
         """Scope Review & Reference Chain queue strictly to `folder_id` (or all when None)."""
-        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+        self.set_scope_folder_ids([int(folder_id)] if folder_id is not None else None)
 
     def apply_notification_filter(
         self,
         *,
         folder_id: int | None = None,
+        folder_ids: list[int] | tuple[int, ...] | None = None,
         reply_status: str | None = None,
         show_all_docs: bool = True,
     ) -> None:
         """Filter Review queue directly when clicking a Project Notification."""
-        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+        if folder_ids:
+            self.set_scope_folder_ids(folder_ids)
+        else:
+            self.set_scope_folder_id(folder_id)
         self.cmb_status_filter.blockSignals(True)
         if show_all_docs:
             idx_all = self.cmb_status_filter.findData("__ALL__")
@@ -610,6 +621,7 @@ class ReviewView(QWidget):
         wc = self.cmb_warning_filter.currentData()
         qtxt = self.txt_queue_search.text().strip() or None
         scope_fid = self._scope_folder_id
+        scope_fids = list(self._scope_folder_ids)
         self._detail_slot.cancel_pending()
 
         def _work() -> tuple[
@@ -626,7 +638,8 @@ class ReviewView(QWidget):
                     review_status=(None if st in (None, "__ALL__") else str(st)),
                     reply_status=str(reply_st) if reply_st else None,
                     warning_code=str(wc) if wc else None,
-                    folder_id=scope_fid,
+                    folder_id=scope_fid if not scope_fids else None,
+                    folder_ids=scope_fids,
                     quick_search=qtxt,
                 )
                 docs, total, _ = self.doc_service.list_documents(
@@ -640,7 +653,8 @@ class ReviewView(QWidget):
                 docs, total, _ = self.review_service.list_review_queue(
                     status_filter=st,
                     warning_code=wc,
-                    folder_id=scope_fid,
+                    folder_id=scope_fid if not scope_fids else None,
+                    folder_ids=scope_fids,
                     page=1,
                     page_size=self.MAX_QUEUE_BATCH,
                 )

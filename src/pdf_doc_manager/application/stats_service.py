@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from pdf_doc_manager.application.folder_service import (
+    ConsolidatedProjectSummary,
+    FolderService,
+)
 from pdf_doc_manager.domain.enums import PdfType, ReviewStatus
 from pdf_doc_manager.domain.models import DocumentRecord, ScanJobRecord
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
@@ -43,6 +47,7 @@ class DashboardStats:
     by_month: list[tuple[str, int]] = field(default_factory=list)
     recent_documents: list[DocumentRecord] = field(default_factory=list)
     recent_jobs: list[ScanJobRecord] = field(default_factory=list)
+    consolidated_projects: list[ConsolidatedProjectSummary] = field(default_factory=list)
 
 
 class StatsService:
@@ -53,13 +58,33 @@ class StatsService:
         self.doc_repo = DocumentRepository(db)
         self.folder_repo = FolderRepository(db)
         self.job_repo = JobRepository(db)
+        self.folder_service = FolderService(db)
 
-    def get_dashboard_stats(self, folder_id: int | None = None) -> DashboardStats:
-        raw = self.doc_repo.get_statistics(folder_id=folder_id)
+    def get_dashboard_stats(
+        self,
+        folder_id: int | None = None,
+        *,
+        folder_ids: list[int] | tuple[int, ...] | None = None,
+    ) -> DashboardStats:
+        clean_fids: list[int] | None = None
+        if folder_ids:
+            clean_fids = [int(fid) for fid in dict.fromkeys(folder_ids) if fid is not None]
+        elif folder_id is not None:
+            clean_fids = [int(folder_id)]
+
+        raw = self.doc_repo.get_statistics(folder_id=folder_id, folder_ids=clean_fids)
         by_review = raw["by_review_status"]
         by_pdf = raw["by_pdf_type"]
         folders = self.folder_repo.list_all()
-        recent_jobs = self.job_repo.list_jobs(folder_id=folder_id, limit=15)
+        recent_jobs = self.job_repo.list_jobs(folder_id=folder_id, folder_ids=clean_fids, limit=15)
+        all_consolidated = self.folder_service.list_consolidated_projects()
+        if clean_fids:
+            fid_set = set(clean_fids)
+            consolidated = [
+                p for p in all_consolidated if any(fid in fid_set for fid in p.folder_ids)
+            ]
+        else:
+            consolidated = all_consolidated
 
         total_docs = raw["total_docs"]
         extracted_docs = raw["extracted_docs"]
@@ -89,7 +114,7 @@ class StatsService:
             pdf_hybrid_docs=by_pdf.get(PdfType.HYBRID.value, 0),
             duplicate_docs=raw["duplicate_docs"],
             total_projects=raw["total_projects"],
-            total_folders=1 if folder_id is not None else len(folders),
+            total_folders=len(clean_fids) if clean_fids is not None else len(folders),
             by_review_status=by_review,
             by_pdf_type=by_pdf,
             by_sync_state=raw["by_sync_state"],
@@ -101,4 +126,5 @@ class StatsService:
             by_month=raw["by_month"],
             recent_documents=raw["recent_documents"],
             recent_jobs=recent_jobs,
+            consolidated_projects=consolidated,
         )

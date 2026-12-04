@@ -38,7 +38,7 @@ def create_clean_document_image_bytes(
         "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
         "Số: 125/QĐ-UBND - Hà Nội, ngày 15 tháng 05 năm 2026",
         "QUYẾT ĐỊNH PHÊ DUYỆT DỰ ÁN ĐẦU TƯ XÂY DỰNG",
-        "Kính gửi: Bộ Xây dựng; Ban Quản lý dự án Đường sắt.",
+        "Kính gửi: Bộ Xây dựng; Ban Quản lý dự án Hạ tầng Mẫu.",
     ]
     img = Image.new("RGB", (width, height), color=(255, 255, 255))
     draw = ImageDraw.Draw(img)
@@ -180,8 +180,8 @@ def create_validation_pdf_suite(root_dir: Path) -> dict[str, Path]:
             [
                 "UY BAN NHAN DAN THANH PHO HA NOI",
                 "So: 125/QD-UBND Ha Noi, ngay 15 thang 05 nam 2026.",
-                "QUYET DINH phe duyet du an dau tu xay dung tuyen duong sat do thi.",
-                "Kinh gui: Bo Xay dung; Ban Quan ly du an Duong sat; Cac don vi lien quan.",
+                "QUYET DINH phe duyet du an dau tu xay dung tuyen giao thong do thi mau.",
+                "Kinh gui: Bo Xay dung; Ban Quan ly du an Ha tang Mau; Cac don vi lien quan.",
             ]
         ],
     )
@@ -192,7 +192,7 @@ def create_validation_pdf_suite(root_dir: Path) -> dict[str, Path]:
             "ỦY BAN NHÂN DÂN THÀNH PHỐ HÀ NỘI",
             "Số: 45/CV-BQLDA - Hà Nội, ngày 20 tháng 05 năm 2026",
             "Kính gửi: Bộ Xây dựng;",
-            "Ban Quản lý dự án Đường sắt; Sở Giao thông Vận tải.",
+            "Ban Quản lý dự án Hạ tầng Mẫu; Sở Giao thông Vận tải.",
             "Về việc đề nghị thẩm định hồ sơ thiết kế kỹ thuật dự án trọng điểm.",
         ]
     )

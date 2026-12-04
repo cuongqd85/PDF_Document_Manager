@@ -26,10 +26,11 @@ class ReviewService:
         status_filter: str | None = None,
         warning_code: str | None = None,
         folder_id: int | None = None,
+        folder_ids: list[int] | tuple[int, ...] | None = None,
         page: int = 1,
         page_size: int = 100,
     ) -> tuple[list[DocumentRecord], int, dict[int, str]]:
-        """List documents requiring review (REVIEW_REQUIRED, NEEDS_REVIEW, ERROR), optionally scoped to `folder_id`."""
+        """List documents requiring review (REVIEW_REQUIRED, NEEDS_REVIEW, ERROR), scoped to `folder_ids` or `folder_id`."""
         statuses = (
             [status_filter]
             if status_filter
@@ -39,10 +40,12 @@ class ReviewService:
                 ReviewStatus.ERROR.value,
             ]
         )
+        clean_fids = [int(fid) for fid in (folder_ids or []) if fid is not None]
         flt = DocumentFilter(
             review_statuses=statuses,
             warning_code=warning_code,
-            folder_id=folder_id,
+            folder_id=folder_id if not clean_fids else None,
+            folder_ids=clean_fids,
         )
         records, total = self.doc_repo.query_documents(
             flt.to_repo_dict(),

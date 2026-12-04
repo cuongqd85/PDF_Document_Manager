@@ -75,18 +75,14 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     build_model_fallback_chain,
     create_genai_client,
 )
-from pdf_doc_manager.infrastructure.ai.key_provisioner import (
-    DEFAULT_CDP_ENDPOINT,
-    GOOGLE_LOGOUT_URL,
-    ApiKeyProvisioner,
-    KeyProvisionConfig,
-    extract_api_keys_from_text,
-)
 from pdf_doc_manager.infrastructure.ai.model_router import (
     DynamicModelRouter,
     TaskType,
     filter_usable_gemini_models,
     is_deprecated_gemini_model,
+)
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
+    extract_api_keys_from_text,
 )
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import (
@@ -108,10 +104,7 @@ from pdf_doc_manager.infrastructure.extraction.reference_linker import (
 )
 from pdf_doc_manager.ui.main_window import MainWindow
 from pdf_doc_manager.ui.views.rename_view import RenameView
-from pdf_doc_manager.ui.views.settings_view import (
-    AutoKeyProvisionWizardDialog,
-    SettingsView,
-)
+from pdf_doc_manager.ui.views.settings_view import SettingsView
 from tests.fixtures.pdf_factory import create_text_pdf
 
 
@@ -130,418 +123,13 @@ def _ok_gemini_json(obj: dict[str, Any]) -> tuple[int, str]:
 
 
 # ---------------------------------------------------------------------------
-# 0. Version 1.1.0 consistency
+# 0. Version 1.3.1 consistency
 # ---------------------------------------------------------------------------
 def test_v110_version_metadata() -> None:
-    assert APP_VERSION == "1.3.0"
+    assert APP_VERSION == "1.3.1"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.3.0"
-
-
-# ---------------------------------------------------------------------------
-# 1. Automated Multi-Project API Key Provisioner
-# ---------------------------------------------------------------------------
-def test_v110_key_provisioner_login_pause_loop_dedupe_ping_and_save(
-    tmp_path: Path,
-) -> None:
-    generated_pool = [
-        "AIzaSyExistingDuplicateKey_123456789012345",
-        "AIzaSyProjectOneFreshKey_ABCDEFGHIJ1234567",
-        "AIzaSyProjectTwoFreshKey_KLMNOPQRST1234567",
-        "AIzaSyProjectThreeBadKey_UVWXYZ01234567890",
-    ]
-    clicks: list[str] = []
-
-    class _FakeLocator:
-        def __init__(self, page: "_FakePage", selector: str) -> None:
-            self._page = page
-            self._selector = selector
-            self.first = self
-
-        def click(self, timeout: int = 5000) -> None:
-            clicks.append(self._selector)
-            if "new project" in self._selector.lower():
-                if self._page.gen_idx < len(generated_pool):
-                    self._page.current_key = generated_pool[self._page.gen_idx]
-                    self._page.gen_idx += 1
-
-        def inner_text(self, timeout: int = 3000) -> str:
-            return self._page.content()
-
-    class _FakePage:
-        def __init__(self) -> None:
-            self._url_calls = 0
-            self.gen_idx = 0
-            self.current_key = ""
-
-        @property
-        def url(self) -> str:
-            # First 2 checks simulate Google 2FA sign-in page, then redirect back to AI Studio
-            self._url_calls += 1
-            if self._url_calls <= 2:
-                return "https://accounts.google.com/v3/signin/challenge/totp"
-            return "https://aistudio.google.com/apikey"
-
-        def goto(self, url: str, timeout: int = 10000) -> None:
-            assert "aistudio.google.com/apikey" in url
-
-        def locator(self, selector: str) -> _FakeLocator:
-            return _FakeLocator(self, selector)
-
-        def content(self) -> str:
-            return f"<div>Generated Key: {self.current_key}</div>"
-
-    class _FakeContext:
-        def __init__(self) -> None:
-            self.pages = [_FakePage()]
-            self.closed = False
-
-        def close(self) -> None:
-            self.closed = True
-
-    class _FakeChromium:
-        def launch_persistent_context(self, **kwargs: Any) -> _FakeContext:
-            return _FakeContext()
-
-    class _FakePlaywrightCM:
-        chromium = _FakeChromium()
-
-        def __enter__(self) -> "_FakePlaywrightCM":
-            return self
-
-        def __exit__(self, *args: Any) -> None:
-            pass
-
-    def fake_validator(key: str) -> tuple[bool, str]:
-        if "BadKey" in key:
-            return False, "HTTP 403 Invalid key"
-        return True, "OK gemini-3.8-flash"
-
-    cfg = AppConfig.create(base_dir=tmp_path / "prov_cfg", portable=False)
-    cfg.ai.api_keys = ["AIzaSyExistingDuplicateKey_123456789012345"]
-    cfg.save()
-
-    statuses: list[str] = []
-    provisioner = ApiKeyProvisioner(
-        playwright_factory=lambda: _FakePlaywrightCM(),
-        validator_fn=fake_validator,
-        sleep_fn=lambda _s: None,
-    )
-    res = provisioner.provision_and_save(
-        cfg,
-        KeyProvisionConfig(target_count=4, validate_live=True),
-        status_cb=statuses.append,
-    )
-
-    assert res.ok is True
-    assert res.used_fallback is False
-    assert any("2FA" in s or "đăng nhập" in s for s in statuses)
-    assert "AIzaSyExistingDuplicateKey_123456789012345" in res.duplicate_keys
-    assert len(res.validated_keys) == 2
-    assert len(res.invalid_keys) == 1
-    assert len(res.added_keys) == 2
-    assert len(cfg.ai.api_keys) == 3  # 1 existing + 2 newly validated unique keys
-    assert any("Create API key" in c for c in clicks)
-    assert any("Create API key in new project" in c for c in clicks)
-
-    # Verify reload from disk persisted the keys
-    reloaded = AppConfig.load(base_dir=tmp_path / "prov_cfg", portable=False)
-    assert reloaded.ai.api_keys == cfg.ai.api_keys
-
-
-def test_v110_key_provisioner_graceful_fallback_when_playwright_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "pdf_doc_manager.infrastructure.ai.key_provisioner.is_playwright_available",
-        lambda: False,
-    )
-    res = ApiKeyProvisioner().provision_keys(KeyProvisionConfig(target_count=3))
-    assert res.ok is False
-    assert res.used_fallback is True
-    assert "aistudio.google.com/apikey" in res.fallback_instructions
-    assert "playwright" in res.fallback_instructions.lower()
-    assert extract_api_keys_from_text("key1=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz12345") == [
-        "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz12345"
-    ]
-
-
-def test_v110_key_provisioner_portable_profile_edge_chrome_priority_and_exact_error_logs(
-    tmp_path: Path,
-) -> None:
-    launch_calls: list[dict[str, Any]] = []
-
-    class _FailEdgeOkChromeChromium:
-        def launch_persistent_context(self, **kwargs: Any) -> Any:
-            launch_calls.append(dict(kwargs))
-            if kwargs.get("channel") == "msedge":
-                raise RuntimeError("Edge profile locked by policy")
-            raise OSError("Chrome binary missing at expected path")
-
-    class _FakePlaywrightCM:
-        chromium = _FailEdgeOkChromeChromium()
-
-        def __enter__(self) -> "_FakePlaywrightCM":
-            return self
-
-        def __exit__(self, *args: Any) -> None:
-            pass
-
-    portable_base = tmp_path / "portable_data"
-    cfg = AppConfig.create(base_dir=portable_base, portable=True)
-    log_lines: list[str] = []
-    res = ApiKeyProvisioner(
-        playwright_factory=lambda: _FakePlaywrightCM(),
-        sleep_fn=lambda _s: None,
-    ).provision_and_save(
-        cfg,
-        KeyProvisionConfig(target_count=2, browser_channel="auto", validate_live=False),
-        log_cb=log_lines.append,
-    )
-
-    assert res.ok is False
-    assert res.used_fallback is True
-    # Must use isolated profile under portable_data/playwright_profile
-    expected_profile = (portable_base / "playwright_profile").resolve()
-    assert len(launch_calls) == 2
-    assert [c.get("channel") for c in launch_calls] == ["msedge", "chrome"]
-    assert all(Path(c["user_data_dir"]).resolve() == expected_profile for c in launch_calls)
-    # Must NOT require/attempt bundled playwright chromium when browser_channel="auto"
-    assert all("channel" in c for c in launch_calls)
-    # Must suppress Playwright automation flags & never pass --no-sandbox (Google OAuth safety)
-    for c in launch_calls:
-        assert c.get("ignore_default_args") == ["--enable-automation"]
-        assert "--disable-blink-features=AutomationControlled" in (c.get("args") or [])
-        assert "--no-sandbox" not in (c.get("args") or [])
-    # Must log exact exception types & messages to wizard log box
-    joined_logs = "\n".join(log_lines)
-    assert "RuntimeError: Edge profile locked by policy" in joined_logs
-    assert "OSError: Chrome binary missing at expected path" in joined_logs
-
-
-def test_v110_key_provisioner_cdp_attach_option_and_fallback(
-    tmp_path: Path,
-) -> None:
-    cdp_calls: list[str] = []
-    launch_calls: list[dict[str, Any]] = []
-    context_closed = False
-    browser_disconnected = False
-
-    class _CdpLocator:
-        def __init__(self, page: "_CdpPage", selector: str) -> None:
-            self._page = page
-            self._selector = selector
-            self.first = self
-
-        def click(self, timeout: int = 5000) -> None:
-            if "new project" in self._selector.lower():
-                self._page.idx += 1
-                self._page.current_key = f"AIzaSyCdpAttachedKey_{self._page.idx:02d}_ABCDEFGHIJKLMNO"
-
-        def inner_text(self, timeout: int = 3000) -> str:
-            return self._page.content()
-
-    class _CdpPage:
-        def __init__(self) -> None:
-            self.idx = 0
-            self.current_key = ""
-            self.url = "https://aistudio.google.com/apikey"
-
-        def goto(self, url: str, timeout: int = 10000) -> None:
-            self.url = url
-
-        def locator(self, selector: str) -> _CdpLocator:
-            return _CdpLocator(self, selector)
-
-        def content(self) -> str:
-            return f"<div>{self.current_key}</div>"
-
-    class _CdpContext:
-        def __init__(self) -> None:
-            self.pages = [_CdpPage()]
-
-        def new_page(self) -> _CdpPage:
-            p = _CdpPage()
-            self.pages.append(p)
-            return p
-
-        def close(self) -> None:
-            nonlocal context_closed
-            context_closed = True
-
-    class _CdpBrowser:
-        def __init__(self) -> None:
-            self.contexts = [_CdpContext()]
-
-        def close(self) -> None:
-            nonlocal browser_disconnected
-            browser_disconnected = True
-
-    class _CdpChromium:
-        def connect_over_cdp(self, endpoint_url: str) -> _CdpBrowser:
-            cdp_calls.append(endpoint_url)
-            return _CdpBrowser()
-
-        def launch_persistent_context(self, **kwargs: Any) -> Any:
-            launch_calls.append(dict(kwargs))
-            raise RuntimeError("Should not launch persistent context when CDP attaches")
-
-    class _FakeCdpPW:
-        chromium = _CdpChromium()
-
-        def __enter__(self) -> "_FakeCdpPW":
-            return self
-
-        def __exit__(self, *args: Any) -> None:
-            pass
-
-    cfg = AppConfig.create(base_dir=tmp_path / "cdp_cfg", portable=True)
-    res = ApiKeyProvisioner(
-        playwright_factory=lambda: _FakeCdpPW(),
-        validator_fn=lambda _k: (True, "OK"),
-        sleep_fn=lambda _s: None,
-        cdp_probe_fn=lambda url: url == DEFAULT_CDP_ENDPOINT,
-    ).provision_and_save(
-        cfg,
-        KeyProvisionConfig(target_count=2, browser_channel="auto", validate_live=True),
-    )
-
-    assert res.ok is True
-    assert cdp_calls == ["http://127.0.0.1:9222"]
-    assert launch_calls == []
-    assert len(cfg.ai.api_keys) == 2
-    assert context_closed is False
-    assert browser_disconnected is True
-
-
-def test_v110_key_provisioner_flexible_range_multi_account_append_and_logout(
-    tmp_path: Path,
-) -> None:
-    # 1. Verify KeyProvisionConfig range 1..20 (default 5)
-    assert KeyProvisionConfig().target_count == 5
-    assert KeyProvisionConfig(target_count=12).target_count == 12
-    assert KeyProvisionConfig(target_count=20).target_count == 20
-    assert KeyProvisionConfig(target_count=99).target_count == 20
-    assert KeyProvisionConfig(target_count=-3).target_count == 1
-
-    # 2. Simulate two multi-account batches with logout_before_start=True on Batch 2
-    batch_pools = [
-        [
-            "AIzaSyAccAKeyOne_1111111111111111111111",
-            "AIzaSyAccAKeyTwo_2222222222222222222222",
-        ],
-        [
-            # Duplicate from Account A + 2 fresh keys from Account B
-            "AIzaSyAccAKeyTwo_2222222222222222222222",
-            "AIzaSyAccBKeyOne_3333333333333333333333",
-            "AIzaSyAccBKeyTwo_4444444444444444444444",
-        ],
-    ]
-    batch_idx = 0
-    visited_urls: list[str] = []
-    cookies_cleared_count = 0
-
-    class _FakeLocator:
-        def __init__(self, page: "_FakePage", selector: str) -> None:
-            self._page = page
-            self._selector = selector
-            self.first = self
-
-        def click(self, timeout: int = 5000) -> None:
-            if "new project" in self._selector.lower():
-                pool = batch_pools[batch_idx]
-                if self._page.gen_idx < len(pool):
-                    self._page.current_key = pool[self._page.gen_idx]
-                    self._page.gen_idx += 1
-
-        def inner_text(self, timeout: int = 3000) -> str:
-            return self._page.content()
-
-    class _FakePage:
-        def __init__(self) -> None:
-            self.gen_idx = 0
-            self.current_key = ""
-            self.url = "https://aistudio.google.com/apikey"
-
-        def goto(self, url: str, timeout: int = 10000) -> None:
-            visited_urls.append(url)
-            self.url = url
-
-        def locator(self, selector: str) -> _FakeLocator:
-            return _FakeLocator(self, selector)
-
-        def content(self) -> str:
-            return f"<div>Key: {self.current_key}</div>"
-
-    class _FakeContext:
-        def __init__(self) -> None:
-            self.pages = [_FakePage()]
-
-        def clear_cookies(self) -> None:
-            nonlocal cookies_cleared_count
-            cookies_cleared_count += 1
-
-        def close(self) -> None:
-            pass
-
-    class _FakeChromium:
-        def launch_persistent_context(self, **kwargs: Any) -> _FakeContext:
-            return _FakeContext()
-
-    class _FakePlaywrightCM:
-        chromium = _FakeChromium()
-
-        def __enter__(self) -> "_FakePlaywrightCM":
-            return self
-
-        def __exit__(self, *args: Any) -> None:
-            pass
-
-    cfg = AppConfig.create(base_dir=tmp_path / "multi_acc_cfg", portable=True)
-    cfg.ai.api_keys = ["AIzaSyInitialSeedKey_000000000000000000"]
-    cfg.save()
-
-    provisioner = ApiKeyProvisioner(
-        playwright_factory=lambda: _FakePlaywrightCM(),
-        validator_fn=lambda _k: (True, "OK"),
-        sleep_fn=lambda _s: None,
-    )
-
-    # Batch 1 (Account A, logout_before_start=False)
-    res1 = provisioner.provision_and_save(
-        cfg,
-        KeyProvisionConfig(target_count=2, validate_live=True, logout_before_start=False),
-    )
-    assert res1.ok is True
-    assert cookies_cleared_count == 0
-    assert GOOGLE_LOGOUT_URL not in visited_urls
-    assert cfg.ai.api_keys == [
-        "AIzaSyInitialSeedKey_000000000000000000",
-        "AIzaSyAccAKeyOne_1111111111111111111111",
-        "AIzaSyAccAKeyTwo_2222222222222222222222",
-    ]
-
-    # Batch 2 (Account B, logout_before_start=True -> must logout, clear cookies, append & dedupe)
-    batch_idx = 1
-    res2 = provisioner.provision_and_save(
-        cfg,
-        KeyProvisionConfig(target_count=3, validate_live=True, logout_before_start=True),
-    )
-    assert res2.ok is True
-    assert cookies_cleared_count == 1
-    assert GOOGLE_LOGOUT_URL in visited_urls
-    assert "AIzaSyAccAKeyTwo_2222222222222222222222" in res2.duplicate_keys
-    assert cfg.ai.api_keys == [
-        "AIzaSyInitialSeedKey_000000000000000000",
-        "AIzaSyAccAKeyOne_1111111111111111111111",
-        "AIzaSyAccAKeyTwo_2222222222222222222222",
-        "AIzaSyAccBKeyOne_3333333333333333333333",
-        "AIzaSyAccBKeyTwo_4444444444444444444444",
-    ]
-
-    reloaded = AppConfig.load(base_dir=tmp_path / "multi_acc_cfg", portable=True)
-    assert reloaded.ai.api_keys == cfg.ai.api_keys
+    assert parsed["project"]["version"] == "1.3.1"
 
 
 # ---------------------------------------------------------------------------
@@ -550,19 +138,20 @@ def test_v110_key_provisioner_flexible_range_multi_account_append_and_logout(
 def test_v110_dynamic_model_router_discovery_and_task_routing() -> None:
     assert all(not is_deprecated_gemini_model(m) for m in SUPPORTED_GEMINI_MODELS)
     assert all(not is_deprecated_gemini_model(m) for m in GEMINI_FALLBACK_MODELS)
-    assert is_deprecated_gemini_model("gemini-2.5-flash") is True
-    assert is_deprecated_gemini_model("gemini-2.5-pro") is True
-    assert is_deprecated_gemini_model("gemini-3.8-flash") is False
+    assert is_deprecated_gemini_model("gemini-2.0-flash") is True
+    assert is_deprecated_gemini_model("gemini-1.5-pro") is True
+    assert is_deprecated_gemini_model("gemini-2.5-flash-lite") is False
+    assert is_deprecated_gemini_model("gemini-flash-lite-latest") is False
 
-    # Live model list includes deprecated 2.5 models + active 3.5/3.8/4 models
+    # Live model list includes deprecated 2.0 models + active flash-lite / 2.5 / flash-latest models
     live_payload = {
         "models": [
+            {"name": "models/gemini-2.0-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-1.5-pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-flash-lite-latest", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/gemini-4-neon", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
         ]
     }
@@ -577,8 +166,8 @@ def test_v110_dynamic_model_router_discovery_and_task_routing() -> None:
         url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int
     ) -> tuple[int, str]:
         called_post_urls.append(url)
-        # Simulate free-tier restriction (403) on gemini-4-* -> must auto-fallback to gemini-3.8-flash!
-        if "gemini-4-hydrogen" in url or "gemini-4-neon" in url:
+        # Simulate free-tier restriction (403) on gemini-flash-latest -> must auto-fallback to gemini-flash-lite-latest!
+        if "gemini-flash-latest" in url:
             return 403, '{"error": {"message": "Free tier permission denied for model"}}'
         return _ok_gemini_json({"ok": True})
 
@@ -590,39 +179,40 @@ def test_v110_dynamic_model_router_discovery_and_task_routing() -> None:
     client = GeminiVisionClient(cfg, http_post=fake_post, http_get=fake_get, sleep_fn=lambda _: None)
 
     discovered = client.router.discover_models(force_refresh=True)
-    assert "gemini-2.5-flash" not in discovered
-    assert "gemini-2.5-pro" not in discovered
-    assert "gemini-3.8-flash" in discovered
-    assert "gemini-4-hydrogen" in discovered
+    assert "gemini-2.0-flash" not in discovered
+    assert "gemini-1.5-pro" not in discovered
+    assert "gemini-flash-lite-latest" in discovered
+    assert "gemini-2.5-flash-lite" in discovered
+    assert "gemini-flash-latest" in discovered
 
-    # Fast tasks -> high-throughput Flash models
-    assert client.router.select_model(TaskType.FAST_SCAN) == "gemini-3.8-flash"
-    assert client.router.select_model(TaskType.NON_STANDARD_CLASSIFICATION) == "gemini-3.8-flash"
+    # Fast tasks -> gemini-flash-lite-latest first
+    assert client.router.select_model(TaskType.FAST_SCAN) == "gemini-flash-lite-latest"
+    assert client.router.select_model(TaskType.NON_STANDARD_CLASSIFICATION) == "gemini-flash-lite-latest"
 
-    # High-reasoning tasks -> gemini-4-hydrogen / gemini-4-neon first
-    assert client.router.select_model(TaskType.EXECUTIVE_SUMMARY) == "gemini-4-hydrogen"
-    assert client.router.select_model(TaskType.REFERENCE_CHAIN_ANALYSIS) == "gemini-4-hydrogen"
+    # High-reasoning tasks -> gemini-flash-latest first
+    assert client.router.select_model(TaskType.EXECUTIVE_SUMMARY) == "gemini-flash-latest"
+    assert client.router.select_model(TaskType.REFERENCE_CHAIN_ANALYSIS) == "gemini-flash-latest"
 
-    # Calling reasoning task with free-tier restriction gracefully falls back to gemini-3.8-flash
+    # Calling reasoning task with free-tier restriction gracefully falls back to gemini-flash-lite-latest
     out = client.generate_structured_json(
         "Phân tích văn bản",
         {"type": "OBJECT", "properties": {"ok": {"type": "BOOLEAN"}}},
         task_type=TaskType.EXECUTIVE_SUMMARY,
     )
     assert out["ok"] is True
-    assert client.last_used_model == "gemini-3.8-flash"
-    assert any("gemini-4-hydrogen" in u for u in called_post_urls)
-    assert any("gemini-3.8-flash" in u for u in called_post_urls)
+    assert client.last_used_model == "gemini-flash-lite-latest"
+    assert any("gemini-flash-latest" in u for u in called_post_urls)
+    assert any("gemini-flash-lite-latest" in u for u in called_post_urls)
 
-    # Deprecated 2.5 never appears in any fallback chain
-    assert all("2.5" not in m for m in build_model_fallback_chain("gemini-2.5-flash"))
+    # Deprecated 2.0 never appears in any fallback chain
+    assert all("2.0" not in m for m in build_model_fallback_chain("gemini-2.0-flash"))
 
     # Manual mode respects user's chosen model
     manual_router = DynamicModelRouter(
         routing_mode=MANUAL_MODEL_ROUTING_MODE,
-        manual_model="gemini-3.5-flash-lite",
+        manual_model="gemini-2.5-flash-lite",
     )
-    assert manual_router.select_model(TaskType.EXECUTIVE_SUMMARY) == "gemini-3.5-flash-lite"
+    assert manual_router.select_model(TaskType.EXECUTIVE_SUMMARY) == "gemini-2.5-flash-lite"
 
 
 def test_v110_api_key_prefix_routing_30s_timeout_and_live_models_list_ping() -> None:
@@ -685,25 +275,25 @@ def test_v110_api_key_prefix_routing_30s_timeout_and_live_models_list_ping() -> 
     ) -> tuple[int, str]:
         called_post_urls.append(url)
         called_post_timeouts.append(timeout)
-        if "gemini-3.8-flash" in url:
+        if "gemini-flash-lite-latest" in url:
             return 404, '{"error": {"message": "Model not found"}}'
         return _ok_gemini_json({"ok": True})
 
     cfg_studio = AiConfig(
         enabled=True,
         api_keys=["AIzaSyLiveStudioKey12345678901234567"],
-        model="gemini-3.8-flash",
+        model="gemini-flash-lite-latest",
     )
     st_studio = GeminiVisionClient(
         cfg_studio, http_post=fake_post, http_get=fake_get, sleep_fn=lambda _: None
     ).test_connection()
     assert st_studio.ok is True
-    assert st_studio.model == "gemini-2.5-flash"
+    assert st_studio.model == "gemini-2.5-flash-lite"
     assert called_get_timeouts == [30]
     assert called_post_timeouts == [30, 30]
     assert "generativelanguage.googleapis.com" in called_post_urls[0]
-    assert "gemini-3.8-flash:generateContent" in called_post_urls[0]
-    assert "gemini-2.5-flash:generateContent" in called_post_urls[1]
+    assert "gemini-flash-lite-latest:generateContent" in called_post_urls[0]
+    assert "gemini-2.5-flash-lite:generateContent" in called_post_urls[1]
 
     # 4. AQ.Ab8RN6... key routes to standard Google AI Studio endpoint & falls back cleanly on auth failure
     aq_urls: list[str] = []
@@ -806,7 +396,7 @@ def test_v110_file_renamer_tokens_save_modes_and_ban_qlda_archive(
     assert not pdf_c.exists()
     assert (archive_root / "04_Thi_cong_QLCL" / "2026-05-03_BBNT_03_C.pdf").is_file()
 
-    # 4. SettingsView no longer holds rename controls; exposes routing mode & auto key wizard
+    # 4. SettingsView no longer holds rename controls; exposes routing mode & quick multi-provider clipboard import
     cfg = AppConfig.create(base_dir=tmp_path / "ui_set_cfg", portable=False)
     settings_svc = SettingsService(initialized_db, cfg)
     sview = SettingsView(settings_svc)
@@ -814,19 +404,10 @@ def test_v110_file_renamer_tokens_save_modes_and_ban_qlda_archive(
     assert not hasattr(sview, "cmb_rename_mode")
     assert not hasattr(sview, "chk_auto_rename")
     assert sview.cmb_ai_routing_mode.currentText() == AUTO_MODEL_ROUTING_LABEL
-    assert hasattr(sview, "btn_auto_provision_keys")
-
-    wiz = AutoKeyProvisionWizardDialog(settings_svc)
-    qtbot.addWidget(wiz)
-    assert wiz.spin_key_count.minimum() == 1
-    assert wiz.spin_key_count.maximum() == 20
-    assert wiz.spin_key_count.value() == 5
-    assert "Khuyến nghị tối ưu: Tạo 3–5 API Key / 1 tài khoản Google" in wiz.lbl_key_recommendation.text()
-    assert "tự động cộng dồn và lọc trùng" in wiz.lbl_key_recommendation.text()
-    assert hasattr(wiz, "chk_logout_before_start")
-    assert wiz.chk_logout_before_start.isChecked() is False
-    assert "Đăng xuất tài khoản Google hiện tại" in wiz.chk_logout_before_start.text()
-    wiz.close()
+    assert hasattr(sview, "btn_paste_bulk_keys")
+    assert hasattr(sview, "btn_open_aistudio")
+    assert hasattr(sview, "btn_open_groq_keys")
+    assert hasattr(sview, "btn_open_openrouter_keys")
     sview.shutdown_async()
 
 
@@ -902,7 +483,7 @@ def test_v110_executive_summary_sqlite_documents_view_and_excel_export(
     sum_svc = ExecutiveSummaryService(initialized_db, ai_cfg, ai_client=ai_client)
     res = sum_svc.summarize_document(doc_id, today=date(2026, 6, 1))
 
-    assert any("gemini-4-hydrogen" in u for u in called_models)
+    assert any("gemini-flash-latest" in u for u in called_models)
     assert res.urgency_level == "Hỏa tốc"
     assert res.direction == "Văn bản Đến"
     assert res.response_deadline == "2026-05-20"

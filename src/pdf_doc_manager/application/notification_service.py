@@ -8,7 +8,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Generic, TypeVar
 
 from pdf_doc_manager.constants import (
     REPLY_STATUS_NO_ACTION,
@@ -42,11 +42,12 @@ def _parse_iso_date_safe(raw: str | None) -> date | None:
 
 @dataclass(slots=True)
 class ProjectNotificationItem:
-    """Dedicated notification payload strictly scoped to a single Project / Monitored Folder."""
+    """Dedicated notification payload consolidated strictly per Unified Project (spanning 1 or more folders)."""
 
     folder_id: int | None
     project_name: str
     project_code: str | None = None
+    folder_ids: list[int] = field(default_factory=list)
     new_docs_count: int = 0
     urgent_count: int = 0
     hoa_toc_count: int = 0
@@ -148,56 +149,96 @@ def build_project_notifications(
     folder_repo = FolderRepository(db)
 
     docs = doc_repo.list_by_ids(unique_ids)
-    grouped: dict[int, list[DocumentRecord]] = {}
-    for d in docs:
-        grouped.setdefault(int(d.folder_id), []).append(d)
+    # Consolidate documents across multiple distinct folders sharing the same Unified Project Name / Code
+    folder_cache: dict[int, Any] = {}
+    code_to_key: dict[str, str] = {}
+    project_buckets: dict[str, dict[str, Any]] = {}
+    ordered_keys: list[str] = []
 
-    notifications: list[ProjectNotificationItem] = []
-    for folder_id, folder_docs in grouped.items():
-        folder = folder_repo.get_by_id(folder_id)
+    for d in docs:
+        fid = int(d.folder_id)
+        if fid not in folder_cache:
+            folder_cache[fid] = folder_repo.get_by_id(fid)
+        folder = folder_cache[fid]
         if folder is not None:
             proj_name = folder.effective_project_name
             proj_code = folder.project_code
+            p_key = folder.unified_project_key
             allow_new = bool(folder.notify_new_docs)
             allow_urg = bool(folder.notify_urgent)
             allow_sla = bool(folder.notify_overdue_sla)
         else:
-            sample_path = folder_docs[0].folder_path
-            proj_name = Path(sample_path).name or f"Thư mục #{folder_id}"
+            sample_path = d.folder_path
+            proj_name = Path(sample_path).name or f"Thư mục #{fid}"
             proj_code = None
+            p_key = proj_name.casefold()
             allow_new = True
             allow_urg = True
             allow_sla = True
+
+        code_norm = (proj_code or "").strip().upper()
+        if p_key not in project_buckets and code_norm and code_norm in code_to_key:
+            p_key = code_to_key[code_norm]
+
+        bucket = project_buckets.get(p_key)
+        if bucket is None:
+            bucket = {
+                "project_name": proj_name,
+                "project_code": proj_code,
+                "folder_ids": [],
+                "docs_with_flags": [],
+            }
+            project_buckets[p_key] = bucket
+            ordered_keys.append(p_key)
+            if code_norm:
+                code_to_key[code_norm] = p_key
+        elif not bucket["project_code"] and proj_code:
+            bucket["project_code"] = proj_code
+            if code_norm:
+                code_to_key[code_norm] = p_key
+
+        if fid not in bucket["folder_ids"]:
+            bucket["folder_ids"].append(fid)
+        bucket["docs_with_flags"].append((d, allow_new, allow_urg, allow_sla))
+
+    notifications: list[ProjectNotificationItem] = []
+    for p_key in ordered_keys:
+        bucket = project_buckets[p_key]
+        proj_name = str(bucket["project_name"])
+        proj_code = bucket["project_code"]
+        bucket_fids: list[int] = list(bucket["folder_ids"])
+        primary_fid = bucket_fids[0] if bucket_fids else None
 
         urgent_ids: list[int] = []
         hoa_toc_cnt = 0
         overdue_ids: list[int] = []
         due_soon_ids: list[int] = []
-        all_ids: list[int] = []
+        all_new_ids: list[int] = []
 
-        for d in folder_docs:
+        for d, allow_new, allow_urg, allow_sla in bucket["docs_with_flags"]:
             if d.id is None:
                 continue
-            all_ids.append(d.id)
+            if allow_new:
+                all_new_ids.append(d.id)
             is_urg, is_ht, is_ov, is_ds = _classify_doc_sla_and_urgency(
                 d, today=ref_today, due_soon_days=due_soon_days
             )
-            if is_urg:
+            if is_urg and allow_urg:
                 urgent_ids.append(d.id)
                 if is_ht:
                     hoa_toc_cnt += 1
-            if is_ov:
+            if is_ov and allow_sla:
                 overdue_ids.append(d.id)
-            elif is_ds:
+            elif is_ds and allow_sla:
                 due_soon_ids.append(d.id)
 
-        eff_new = len(all_ids) if allow_new else 0
-        eff_urg = len(urgent_ids) if allow_urg else 0
-        eff_ht = hoa_toc_cnt if allow_urg else 0
-        eff_ov = len(overdue_ids) if allow_sla else 0
-        eff_ds = len(due_soon_ids) if allow_sla else 0
+        eff_new = len(all_new_ids)
+        eff_urg = len(urgent_ids)
+        eff_ht = hoa_toc_cnt
+        eff_ov = len(overdue_ids)
+        eff_ds = len(due_soon_ids)
 
-        # Skip folder completely if all triggered categories are disabled for this folder
+        # Skip project completely if all triggered categories are disabled
         if eff_new == 0 and eff_urg == 0 and eff_ov == 0 and eff_ds == 0:
             continue
 
@@ -210,21 +251,22 @@ def build_project_notifications(
         else:
             category = "NEW_DOCS"
 
-        target_ids = all_ids if eff_new > 0 else list(dict.fromkeys([*urgent_ids, *overdue_ids, *due_soon_ids]))
+        target_ids = all_new_ids if eff_new > 0 else list(dict.fromkeys([*urgent_ids, *overdue_ids, *due_soon_ids]))
         notifications.append(
             ProjectNotificationItem(
-                folder_id=folder_id,
+                folder_id=primary_fid,
                 project_name=proj_name,
                 project_code=proj_code,
+                folder_ids=bucket_fids,
                 new_docs_count=eff_new,
                 urgent_count=eff_urg,
                 hoa_toc_count=eff_ht,
                 overdue_count=eff_ov,
                 due_soon_count=eff_ds,
                 document_ids=target_ids,
-                urgent_doc_ids=urgent_ids if allow_urg else [],
-                overdue_doc_ids=overdue_ids if allow_sla else [],
-                due_soon_doc_ids=due_soon_ids if allow_sla else [],
+                urgent_doc_ids=urgent_ids,
+                overdue_doc_ids=overdue_ids,
+                due_soon_doc_ids=due_soon_ids,
                 category=category,
             )
         )
@@ -237,7 +279,7 @@ def scan_overdue_sla_notifications(
     today: date | None = None,
     due_soon_days: int = DEFAULT_SLA_DUE_SOON_DAYS,
 ) -> list[ProjectNotificationItem]:
-    """Scan all active folders with `notify_overdue_sla=True` for overdue / due-soon documents."""
+    """Scan all active folders with `notify_overdue_sla=True`, consolidated by Unified Project."""
     from pdf_doc_manager.infrastructure.db.repositories import (
         DocumentRepository,
         FolderRepository,
@@ -247,49 +289,76 @@ def scan_overdue_sla_notifications(
     folder_repo = FolderRepository(db)
     doc_repo = DocumentRepository(db)
 
-    alerts: list[ProjectNotificationItem] = []
+    buckets: dict[str, dict[str, Any]] = {}
+    code_to_key: dict[str, str] = {}
+    ordered_keys: list[str] = []
+
     for fld in folder_repo.list_active_folders():
         if fld.id is None or not fld.notify_overdue_sla:
             continue
-        docs = doc_repo.list_by_folder(fld.id)
-        overdue_ids: list[int] = []
-        due_soon_ids: list[int] = []
-        urgent_ids: list[int] = []
-        hoa_toc_cnt = 0
-        for d in docs:
+        p_key = fld.unified_project_key
+        code_norm = (fld.project_code or "").strip().upper()
+        if p_key not in buckets and code_norm and code_norm in code_to_key:
+            p_key = code_to_key[code_norm]
+        bucket = buckets.get(p_key)
+        if bucket is None:
+            bucket = {
+                "project_name": fld.effective_project_name,
+                "project_code": fld.project_code,
+                "folder_ids": [],
+                "overdue_ids": [],
+                "due_soon_ids": [],
+                "urgent_ids": [],
+                "hoa_toc_cnt": 0,
+            }
+            buckets[p_key] = bucket
+            ordered_keys.append(p_key)
+            if code_norm:
+                code_to_key[code_norm] = p_key
+
+        if fld.id not in bucket["folder_ids"]:
+            bucket["folder_ids"].append(fld.id)
+
+        for d in doc_repo.list_by_folder(fld.id):
             if d.id is None:
                 continue
             is_urg, is_ht, is_ov, is_ds = _classify_doc_sla_and_urgency(
                 d, today=ref_today, due_soon_days=due_soon_days
             )
             if is_ov:
-                overdue_ids.append(d.id)
+                bucket["overdue_ids"].append(d.id)
                 if is_urg and fld.notify_urgent:
-                    urgent_ids.append(d.id)
+                    bucket["urgent_ids"].append(d.id)
                     if is_ht:
-                        hoa_toc_cnt += 1
+                        bucket["hoa_toc_cnt"] += 1
             elif is_ds:
-                due_soon_ids.append(d.id)
+                bucket["due_soon_ids"].append(d.id)
                 if is_urg and fld.notify_urgent:
-                    urgent_ids.append(d.id)
+                    bucket["urgent_ids"].append(d.id)
                     if is_ht:
-                        hoa_toc_cnt += 1
-        if not overdue_ids and not due_soon_ids:
+                        bucket["hoa_toc_cnt"] += 1
+
+    alerts: list[ProjectNotificationItem] = []
+    for p_key in ordered_keys:
+        b = buckets[p_key]
+        if not b["overdue_ids"] and not b["due_soon_ids"]:
             continue
+        fids: list[int] = list(b["folder_ids"])
         alerts.append(
             ProjectNotificationItem(
-                folder_id=fld.id,
-                project_name=fld.effective_project_name,
-                project_code=fld.project_code,
+                folder_id=fids[0] if fids else None,
+                project_name=str(b["project_name"]),
+                project_code=b["project_code"],
+                folder_ids=fids,
                 new_docs_count=0,
-                urgent_count=len(urgent_ids),
-                hoa_toc_count=hoa_toc_cnt,
-                overdue_count=len(overdue_ids),
-                due_soon_count=len(due_soon_ids),
-                document_ids=list(dict.fromkeys([*overdue_ids, *due_soon_ids])),
-                urgent_doc_ids=urgent_ids,
-                overdue_doc_ids=overdue_ids,
-                due_soon_doc_ids=due_soon_ids,
+                urgent_count=len(b["urgent_ids"]),
+                hoa_toc_count=int(b["hoa_toc_cnt"]),
+                overdue_count=len(b["overdue_ids"]),
+                due_soon_count=len(b["due_soon_ids"]),
+                document_ids=list(dict.fromkeys([*b["overdue_ids"], *b["due_soon_ids"]])),
+                urgent_doc_ids=list(b["urgent_ids"]),
+                overdue_doc_ids=list(b["overdue_ids"]),
+                due_soon_doc_ids=list(b["due_soon_ids"]),
                 category="OVERDUE_SLA",
             )
         )

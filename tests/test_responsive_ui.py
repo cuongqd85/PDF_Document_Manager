@@ -21,21 +21,15 @@ from pdf_doc_manager.constants import (
     VERTEX_EXPRESS_FALLBACK_MODELS,
 )
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import GeminiVisionClient
-from pdf_doc_manager.infrastructure.ai.key_provisioner import (
-    ApiKeyProvisioner,
-    KeyProvisionConfig,
-)
 from pdf_doc_manager.infrastructure.ai.model_router import (
     DynamicModelRouter,
     TaskType,
     build_vertex_express_ping_chain,
 )
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import extract_api_keys_from_text
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.ui.main_window import MainWindow
-from pdf_doc_manager.ui.views.settings_view import (
-    AutoKeyProvisionWizardDialog,
-    SettingsView,
-)
+from pdf_doc_manager.ui.views.settings_view import SettingsView
 
 
 def _init_db_and_cfg(base_dir: Path) -> tuple[DatabaseManager, AppConfig]:
@@ -104,8 +98,17 @@ def test_responsive_ui_zero_horizontal_overflow_across_all_views(
         for fl in form_layouts:
             assert fl.fieldGrowthPolicy() == QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow
 
-        # Ensure Gemini API action buttons are never clipped on the right edge
-        for btn in (sv.btn_auto_provision_keys, sv.btn_api_key_guide, sv.btn_check_ai):
+        # Ensure Gemini & Multi-Provider AI action buttons are never clipped on the right edge
+        for btn in (
+            sv.btn_open_aistudio,
+            sv.btn_open_groq_keys,
+            sv.btn_open_openrouter_keys,
+            sv.btn_paste_bulk_keys,
+            sv.btn_api_key_guide,
+            sv.btn_check_ai,
+            sv.btn_add_provider_preset,
+            sv.btn_test_selected_provider,
+        ):
             top_left = btn.mapTo(sv.content_widget, QPoint(0, 0))
             right_edge = top_left.x() + btn.width()
             assert right_edge <= vp_w, (
@@ -217,13 +220,12 @@ def test_aq_key_authenticates_via_standard_ai_studio_with_model_fallback() -> No
         classify_api_key,
         is_ai_studio_api_key,
     )
-    from pdf_doc_manager.infrastructure.ai.key_provisioner import extract_api_keys_from_text
     from pdf_doc_manager.infrastructure.ai.model_router import build_connection_test_model_chain
 
     aq_key = "AQ.Ab8RN6StandardAiStudioKey1234567890"
     assert is_ai_studio_api_key(aq_key) is True
     assert classify_api_key(aq_key) == "ai_studio"
-    # Key provisioner regex accepts both AQ.... and AIzaSy... keys
+    # Bulk extractor accepts AQ...., AIzaSy..., gsk_..., sk-or-...
     extracted = extract_api_keys_from_text(
         f"Keys: {aq_key} and AIzaSyLegacyKey123456789012345678"
     )
@@ -242,9 +244,10 @@ def test_aq_key_authenticates_via_standard_ai_studio_with_model_fallback() -> No
     # 1. Verify selected model is tested FIRST, then active fallback models
     assert build_connection_test_model_chain("gemini-4-hydrogen") == [
         "gemini-4-hydrogen",
-        "gemini-2.5-flash",
+        "gemini-flash-lite-latest",
         "gemini-2.5-flash-lite",
         "gemini-flash-latest",
+        "gemini-2.5-flash",
         "gemini-3-flash-preview",
     ]
 
@@ -258,7 +261,7 @@ def test_aq_key_authenticates_via_standard_ai_studio_with_model_fallback() -> No
             attempted_models.append(model)
             if model == "gemini-4-hydrogen":
                 raise RuntimeError("403 PERMISSION_DENIED: model not available on project")
-            if model == "gemini-2.5-flash":
+            if model == "gemini-flash-lite-latest":
                 raise RuntimeError("404 NOT_FOUND: model disabled")
             return {"text": '{"ok": true}'}
 
@@ -287,180 +290,11 @@ def test_aq_key_authenticates_via_standard_ai_studio_with_model_fallback() -> No
     assert "vertexai" not in client_inits[0]
     assert client_inits[0]["api_key"] == aq_key
     assert client_inits[0]["http_options"] == {"timeout": 30_000}
-    assert attempted_models == ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    assert attempted_models == [
+        "gemini-4-hydrogen",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+    ]
     assert st.ok is True
     assert st.model == "gemini-2.5-flash-lite"
     assert client.last_used_endpoint_type == "ai_studio"
-
-
-# ---------------------------------------------------------------------------
-# 3. Keep Browser Open on Manual Project Creation & Support Existing Cloud Projects
-# ---------------------------------------------------------------------------
-
-
-def test_key_provisioner_supports_existing_project_fallback(tmp_path: Path) -> None:
-    created_key = "AIzaSyExistingProjKey0123456789ABCDEFGH"
-    clicked_selectors: list[str] = []
-    context_closed = {"closed": False}
-
-    class _FakeLocator:
-        def __init__(self, page: Any, selector: str) -> None:
-            self._page = page
-            self._selector = selector
-            self.first = self
-
-        def click(self, timeout: int = 5000) -> None:
-            clicked_selectors.append(self._selector)
-            low_sel = self._selector.lower()
-            if "new project" in low_sel or "new-project" in low_sel:
-                raise RuntimeError("New project option restricted by Google")
-            if "existing project" in low_sel or "existing-project" in low_sel:
-                self._page.html_body = f"<div>Your key: {created_key}</div>"
-
-        def inner_text(self, timeout: int = 3000) -> str:
-            return self._page.html_body
-
-    class _FakePage:
-        def __init__(self) -> None:
-            self.url = "https://aistudio.google.com/apikey"
-            self.html_body = "<div>API Keys</div>"
-
-        def goto(self, url: str, timeout: int = 5000) -> None:
-            self.url = url
-
-        def locator(self, selector: str) -> _FakeLocator:
-            return _FakeLocator(self, selector)
-
-        def content(self) -> str:
-            return self.html_body
-
-    class _FakeContext:
-        def __init__(self) -> None:
-            self.pages = [_FakePage()]
-
-        def close(self) -> None:
-            context_closed["closed"] = True
-
-    class _FakePlaywright:
-        def __init__(self) -> None:
-            self.chromium = self
-
-        def launch_persistent_context(self, **kwargs: Any) -> _FakeContext:
-            return _FakeContext()
-
-        def __enter__(self) -> _FakePlaywright:
-            return self
-
-        def __exit__(self, *args: Any) -> None:
-            return None
-
-    prov = ApiKeyProvisioner(
-        playwright_factory=lambda: _FakePlaywright(),
-        validator_fn=lambda k: (True, "OK"),
-        sleep_fn=lambda _: None,
-    )
-    res = prov.provision_keys(
-        KeyProvisionConfig(
-            target_count=1,
-            user_data_dir=tmp_path / "prof_existing",
-            prefer_cdp=False,
-            allow_existing_project=True,
-            keep_browser_open_on_error=True,
-        )
-    )
-    assert res.ok is True
-    assert res.used_existing_project is True
-    assert res.added_keys == [created_key]
-    assert res.browser_kept_open is False
-    assert context_closed["closed"] is True
-    assert any("existing project" in s.lower() for s in clicked_selectors)
-
-
-def test_key_provisioner_keeps_browser_open_on_google_cloud_console_error(
-    tmp_path: Path,
-) -> None:
-    app = _get_qapp()
-    context_closed = {"closed": False}
-
-    class _FakeLocator:
-        def __init__(self, page: Any, selector: str) -> None:
-            self._page = page
-            self._selector = selector
-            self.first = self
-
-        def click(self, timeout: int = 5000) -> None:
-            if "Create API key')" in self._selector:
-                self._page.html_body = (
-                    "<div>Unable to create API key. Please open Google Cloud Console "
-                    "to create or select a project.</div>"
-                )
-                return
-            raise RuntimeError("Option not available")
-
-        def inner_text(self, timeout: int = 3000) -> str:
-            return self._page.html_body
-
-    class _FakePage:
-        def __init__(self) -> None:
-            self.url = "https://aistudio.google.com/apikey"
-            self.html_body = "<div>API Keys</div>"
-
-        def goto(self, url: str, timeout: int = 5000) -> None:
-            self.url = url
-
-        def locator(self, selector: str) -> _FakeLocator:
-            return _FakeLocator(self, selector)
-
-        def content(self) -> str:
-            return self.html_body
-
-    class _FakeContext:
-        def __init__(self) -> None:
-            self.pages = [_FakePage()]
-
-        def close(self) -> None:
-            context_closed["closed"] = True
-
-    class _FakePlaywright:
-        def __init__(self) -> None:
-            self.chromium = self
-
-        def launch_persistent_context(self, **kwargs: Any) -> _FakeContext:
-            return _FakeContext()
-
-        def __enter__(self) -> _FakePlaywright:
-            return self
-
-        def __exit__(self, *args: Any) -> None:
-            return None
-
-    prov = ApiKeyProvisioner(
-        playwright_factory=lambda: _FakePlaywright(),
-        validator_fn=lambda k: (True, "OK"),
-        sleep_fn=lambda _: None,
-    )
-    res = prov.provision_keys(
-        KeyProvisionConfig(
-            target_count=1,
-            user_data_dir=tmp_path / "prof_keep_open",
-            prefer_cdp=False,
-            keep_browser_open_on_error=True,
-            manual_wait_seconds=2.0,
-        )
-    )
-    assert res.ok is False
-    assert res.manual_intervention_needed is True
-    assert res.browser_kept_open is True
-    assert context_closed["closed"] is False, "Browser context must stay open for manual Cloud Console action!"
-    joined_logs = "\n".join(res.logs)
-    assert "Google Cloud Console" in joined_logs
-    assert "GIỮ MỞ" in joined_logs
-
-    # Also verify AutoKeyProvisionWizardDialog defaults keep_browser_open_on_error to checked
-    db, cfg = _init_db_and_cfg(tmp_path / "wiz_ctx")
-    wiz = AutoKeyProvisionWizardDialog(SettingsService(db, cfg))
-    assert wiz.chk_keep_browser_open.isChecked() is True
-    wiz._on_finished(res)
-    _process_layout(app)
-    assert "GIỮ MỞ" in wiz.lbl_status.text()
-    assert "Google Cloud Console" in wiz.lbl_status.text()

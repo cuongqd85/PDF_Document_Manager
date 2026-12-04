@@ -112,12 +112,24 @@ class JobRepository:
             ).fetchone()
             return self._row_to_job(row) if row else None
 
-    def list_jobs(self, folder_id: int | None = None, limit: int = 50) -> list[ScanJobRecord]:
+    def list_jobs(
+        self,
+        folder_id: int | None = None,
+        limit: int = 50,
+        *,
+        folder_ids: list[int] | tuple[int, ...] | None = None,
+    ) -> list[ScanJobRecord]:
         with self.db.read_connection() as conn:
-            if folder_id is not None:
+            clean_fids = (
+                [int(fid) for fid in dict.fromkeys(folder_ids) if fid is not None]
+                if folder_ids
+                else ([int(folder_id)] if folder_id is not None else [])
+            )
+            if clean_fids:
+                placeholders = ", ".join("?" for _ in clean_fids)
                 rows = conn.execute(
-                    "SELECT * FROM scan_jobs WHERE folder_id = ? ORDER BY id DESC LIMIT ?",
-                    (folder_id, limit),
+                    f"SELECT * FROM scan_jobs WHERE folder_id IN ({placeholders}) ORDER BY id DESC LIMIT ?",
+                    [*clean_fids, limit],
                 ).fetchall()
             else:
                 rows = conn.execute(

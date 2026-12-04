@@ -1,12 +1,11 @@
-"""Settings screen for OCR, AI Dynamic Model Routing, Automated Multi-Project Key Wizard, Projects & Backup."""
+"""Settings screen for OCR, Universal Multi-Provider AI Hub, Clipboard Bulk Key Import, Projects & Backup."""
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,18 +18,20 @@ from PySide6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -40,6 +41,7 @@ from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.config import (
     DEFAULT_GEMINI_MODEL,
     SUPPORTED_GEMINI_MODELS,
+    AiProviderEntry,
     detect_project_root,
     parse_api_keys,
     read_storage_preference_mode,
@@ -50,29 +52,32 @@ from pdf_doc_manager.core.updater import (
     migrate_user_data_storage,
 )
 from pdf_doc_manager.constants import (
+    AI_STUDIO_APIKEY_URL,
     AUTO_MODEL_ROUTING_LABEL,
     AUTO_MODEL_ROUTING_MODE,
     CUSTOM_SELECTABLE_GEMINI_MODELS,
     DEFAULT_SMART_FILING_CONFIDENCE_THRESHOLD,
+    GROQ_APIKEY_URL,
     MANUAL_MODEL_ROUTING_LABEL,
     MANUAL_MODEL_ROUTING_MODE,
     OFFLINE_POLICY_DEFER_AI,
     OFFLINE_POLICY_IMMEDIATE_OCR,
     OFFLINE_POLICY_LABELS_VI,
+    OPENAI_COMPATIBLE_PRESETS,
+    OPENROUTER_APIKEY_URL,
 )
 from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
+from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
 from pdf_doc_manager.ui.widgets.project_tree_manager import ProjectTreeWizardDialog
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     API_TEST_TIMEOUT_SECONDS,
     GeminiConnectionStatus,
     build_vertex_key_guidance_vi,
-    is_vertex_ai_api_key,
 )
-from pdf_doc_manager.infrastructure.ai.key_provisioner import (
-    AI_STUDIO_APIKEY_URL,
-    ApiKeyProvisioner,
-    KeyProvisionConfig,
-    ProvisionedKeyResult,
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
+    BulkKeyImportResult,
+    ProviderConnectionStatus,
+    make_provider_from_preset,
 )
 from pdf_doc_manager.ui.labels_vi import DOSSIER_GROUPS_VI
 from pdf_doc_manager.ui.theme import apply_app_theme
@@ -86,244 +91,120 @@ from pdf_doc_manager.ui.workers.async_runner import UiTaskSlot
 API_KEY_STUDIO_URL = AI_STUDIO_APIKEY_URL
 
 
-class _KeyProvisionWorker(QThread):
-    """Background worker executing Playwright multi-project API key provisioning."""
-
-    status_changed = Signal(str)
-    log_appended = Signal(str)
-    progress_changed = Signal(int, int)
-    finished_result = Signal(object)
+class ProviderEditorDialog(QDialog):
+    """Dialog to add or edit an OpenAI-Compatible AI Provider (Groq, OpenRouter, Mistral, DeepSeek, Qwen, Ollama, Custom)."""
 
     def __init__(
         self,
-        provisioner: ApiKeyProvisioner,
-        app_config: object,
-        prov_config: KeyProvisionConfig,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._provisioner = provisioner
-        self._app_config = app_config
-        self._prov_config = prov_config
-        self.cancel_event = threading.Event()
-
-    def request_cancel(self) -> None:
-        self.cancel_event.set()
-
-    def run(self) -> None:
-        try:
-            res = self._provisioner.provision_and_save(
-                self._app_config,  # type: ignore[arg-type]
-                self._prov_config,
-                status_cb=self.status_changed.emit,
-                log_cb=self.log_appended.emit,
-                progress_cb=self.progress_changed.emit,
-                cancel_event=self.cancel_event,
-            )
-        except Exception as exc:
-            err_detail = f"{type(exc).__name__}: {exc}"
-            self.log_appended.emit(f"✗ Lỗi không mong đợi trong luồng tạo API Key: {err_detail}")
-            res = ProvisionedKeyResult(
-                ok=False,
-                errors=[err_detail],
-                logs=[err_detail],
-            )
-        self.finished_result.emit(res)
-
-
-class AutoKeyProvisionWizardDialog(QDialog):
-    """Wizard: 'Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng)' using Playwright + live ping."""
-
-    keys_provisioned = Signal(list)
-
-    def __init__(
-        self,
+        entry: AiProviderEntry,
         settings_service: SettingsService,
-        *,
-        provisioner: ApiKeyProvisioner | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings_service = settings_service
-        self.provisioner = provisioner or ApiKeyProvisioner()
-        self._worker: _KeyProvisionWorker | None = None
-        self.last_result: ProvisionedKeyResult | None = None
-
-        self.setWindowTitle("Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng)")
-        self.resize(660, 560)
+        self._original_id = entry.id
+        self._test_slot = UiTaskSlot(self)
+        self.setWindowTitle(f"Cấu hình AI Provider: {entry.name}")
+        self.setMinimumWidth(520)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 14)
         root.setSpacing(10)
 
-        lbl_head = QLabel("Trình tự động tạo Gemini API Key đa Project (Nhân 3–5× hạn mức Free Tier)")
-        lbl_head.setStyleSheet("font-size: 11.5pt; font-weight: 700; color: #1B3A5C;")
-        lbl_head.setWordWrap(True)
-        root.addWidget(lbl_head)
-
-        lbl_desc = QLabel(
-            "Trình duyệt sẽ mở <b>aistudio.google.com/apikey</b> bằng hồ sơ bền vững (Chrome/Edge), "
-            "tự tạm dừng nếu cần bạn đăng nhập Google / xác thực 2FA, sau đó lặp <b>N lần</b> tạo "
-            "<i>Create API key → Create API key in new project</i>, lọc trùng (hỗ trợ cả mã <code>AQ....</code> "
-            "và <code>AIzaSy...</code>), kiểm tra ping live và lưu thẳng vào cấu hình."
-        )
-        lbl_desc.setWordWrap(True)
-        lbl_desc.setTextFormat(Qt.TextFormat.RichText)
-        lbl_desc.setStyleSheet("color: #334155;")
-        root.addWidget(lbl_desc)
-
         form = QFormLayout()
-        self.spin_key_count = QSpinBox()
-        self.spin_key_count.setRange(1, 20)
-        self.spin_key_count.setValue(5)
-        self.spin_key_count.setSuffix(" API Key (Project riêng)")
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.txt_name = QLineEdit(entry.name)
+        self.txt_base_url = QLineEdit(entry.base_url)
+        self.txt_base_url.setPlaceholderText("VD: https://api.groq.com/openai/v1 hoặc http://localhost:11434/v1")
+        self.txt_model = QLineEdit(entry.model)
+        self.txt_model.setPlaceholderText("VD: meta-llama/llama-4-scout-17b-16e-instruct, qwen2.5vl:7b")
+        self.spin_priority = QSpinBox()
+        self.spin_priority.setRange(1, 99)
+        self.spin_priority.setValue(int(entry.priority))
+        self.chk_enabled = QCheckBox("Kích hoạt Provider này trong chuỗi dự phòng (Failover Pool)")
+        self.chk_enabled.setChecked(bool(entry.enabled))
+        self.chk_vision = QCheckBox("Hỗ trợ đọc ảnh tài liệu (Vision / Multimodal)")
+        self.chk_vision.setChecked(bool(entry.supports_vision))
+        self.chk_requires_key = QCheckBox("Yêu cầu API Key (tắt nếu dùng Ollama Local)")
+        self.chk_requires_key.setChecked(bool(entry.requires_api_key))
 
-        self.lbl_key_recommendation = QLabel(
-            "Khuyến nghị tối ưu: Tạo 3–5 API Key / 1 tài khoản Google (mỗi key 1 Project riêng để tránh "
-            "giới hạn tạo Project miễn phí). Để đạt 10–15 Key, hãy chạy từng đợt 3–5 Key trên 2–3 tài khoản "
-            "Google khác nhau — hệ thống sẽ tự động cộng dồn và lọc trùng."
-        )
-        self.lbl_key_recommendation.setWordWrap(True)
-        self.lbl_key_recommendation.setStyleSheet(
-            "color: #475569; font-size: 9pt; padding-bottom: 4px;"
-        )
+        self.txt_keys = QPlainTextEdit("\n".join(entry.api_keys))
+        self.txt_keys.setPlaceholderText("Mỗi dòng 1 API Key (VD: gsk_... / sk-or-... / sk-...)")
+        self.txt_keys.setFixedHeight(78)
 
-        self.cmb_browser_channel = QComboBox()
-        self.cmb_browser_channel.addItem("Tự động (Ưu tiên CDP 9222 nếu đang mở, hoặc Edge / Chrome trên máy)", "auto")
-        self.cmb_browser_channel.addItem("Kết nối Chrome/Edge thật qua CDP (127.0.0.1:9222 — Vượt chặn OAuth)", "cdp")
-        self.cmb_browser_channel.addItem("Microsoft Edge (msedge)", "msedge")
-        self.cmb_browser_channel.addItem("Google Chrome (chrome)", "chrome")
-        self.cmb_browser_channel.addItem("Playwright Chromium", "chromium")
-
-        self.chk_validate_live = QCheckBox("Kiểm tra live API ping trước khi lưu vào cấu hình")
-        self.chk_validate_live.setChecked(True)
-
-        self.chk_logout_before_start = QCheckBox(
-            "Đăng xuất tài khoản Google hiện tại trước khi bắt đầu (xoay tua tài khoản khác)"
-        )
-        self.chk_logout_before_start.setChecked(False)
-
-        self.chk_keep_browser_open = QCheckBox(
-            "Giữ mở trình duyệt nếu Google yêu cầu tạo Project thủ công (Google Cloud Console)"
-        )
-        self.chk_keep_browser_open.setChecked(True)
-
-        form.addRow("Số lượng API Key mục tiêu:", self.spin_key_count)
-        form.addRow("", self.lbl_key_recommendation)
-        form.addRow("Trình duyệt tự động:", self.cmb_browser_channel)
-        form.addRow("", self.chk_validate_live)
-        form.addRow("", self.chk_logout_before_start)
-        form.addRow("", self.chk_keep_browser_open)
+        form.addRow("Tên hiển thị:", self.txt_name)
+        form.addRow("Base URL:", self.txt_base_url)
+        form.addRow("Model ID:", self.txt_model)
+        form.addRow("Thứ tự ưu tiên:", self.spin_priority)
+        form.addRow("API Key(s):", self.txt_keys)
+        form.addRow("", self.chk_enabled)
+        form.addRow("", self.chk_vision)
+        form.addRow("", self.chk_requires_key)
         root.addLayout(form)
 
-        self.lbl_status = QLabel("Sẵn sàng. Chọn số lượng key (1–20) và bấm Bắt đầu.")
-        self.lbl_status.setWordWrap(True)
-        self.lbl_status.setStyleSheet("font-weight: 600; color: #1B5E9E;")
-        root.addWidget(self.lbl_status)
-
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        root.addWidget(self.progress)
-
-        self.txt_logs = QPlainTextEdit()
-        self.txt_logs.setReadOnly(True)
-        self.txt_logs.setPlaceholderText("Nhật ký tiến trình tạo API Key tự động sẽ hiển thị tại đây...")
-        root.addWidget(self.txt_logs, 1)
+        test_row = QHBoxLayout()
+        self.btn_test = QPushButton("Kiểm tra kết nối API")
+        self.lbl_test_status = QLabel("Chưa kiểm tra.")
+        self.lbl_test_status.setWordWrap(True)
+        test_row.addWidget(self.btn_test)
+        test_row.addWidget(self.lbl_test_status, 1)
+        root.addLayout(test_row)
 
         btn_row = QHBoxLayout()
-        self.btn_open_studio = QPushButton("Mở AI Studio thủ công")
-        self.btn_start = QPushButton("⚡ Bắt đầu tạo tự động")
-        self.btn_start.setProperty("primary", True)
-        self.btn_cancel = QPushButton("Đóng")
-        btn_row.addWidget(self.btn_open_studio)
         btn_row.addStretch(1)
-        btn_row.addWidget(self.btn_start)
+        self.btn_save = QPushButton("Lưu Provider")
+        self.btn_save.setProperty("primary", True)
+        self.btn_cancel = QPushButton("Hủy")
+        btn_row.addWidget(self.btn_save)
         btn_row.addWidget(self.btn_cancel)
         root.addLayout(btn_row)
 
-        self.btn_open_studio.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(API_KEY_STUDIO_URL))
+        self.btn_test.clicked.connect(self._on_test_clicked)
+        self.btn_save.clicked.connect(self.accept)
+        self.btn_cancel.clicked.connect(self.reject)
+
+    def build_entry(self) -> AiProviderEntry:
+        return AiProviderEntry(
+            id=self._original_id,
+            name=self.txt_name.text().strip() or self._original_id,
+            provider_type="openai_compatible",
+            enabled=self.chk_enabled.isChecked(),
+            priority=self.spin_priority.value(),
+            base_url=self.txt_base_url.text().strip(),
+            model=self.txt_model.text().strip(),
+            api_keys=parse_api_keys(self.txt_keys.toPlainText()),
+            supports_vision=self.chk_vision.isChecked(),
+            requires_api_key=self.chk_requires_key.isChecked(),
         )
-        self.btn_start.clicked.connect(self.start_provisioning)
-        self.btn_cancel.clicked.connect(self._on_cancel_or_close)
 
-    def start_provisioning(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            return
-        self.txt_logs.clear()
-        self.progress.setValue(0)
-        self.btn_start.setEnabled(False)
-        self.btn_cancel.setText("Dừng / Hủy")
+    def _on_test_clicked(self) -> None:
+        entry = self.build_entry()
+        self.btn_test.setEnabled(False)
+        self.btn_test.setText("Đang kiểm tra...")
+        self.lbl_test_status.setStyleSheet("color: #1B5E9E; font-weight: 600;")
+        self.lbl_test_status.setText(f"Đang kiểm tra kết nối tới {entry.name} ({entry.model})...")
 
-        prov_cfg = KeyProvisionConfig(
-            target_count=self.spin_key_count.value(),
-            browser_channel=str(self.cmb_browser_channel.currentData() or "auto"),
-            validate_live=self.chk_validate_live.isChecked(),
-            logout_before_start=self.chk_logout_before_start.isChecked(),
-            keep_browser_open_on_error=self.chk_keep_browser_open.isChecked(),
-            allow_existing_project=True,
-        )
-        worker = _KeyProvisionWorker(
-            self.provisioner,
-            self.settings_service.get_config(),
-            prov_cfg,
-            parent=self,
-        )
-        worker.status_changed.connect(self.lbl_status.setText)
-        worker.log_appended.connect(self.txt_logs.appendPlainText)
-        worker.progress_changed.connect(self._on_progress)
-        worker.finished_result.connect(self._on_finished)
-        self._worker = worker
-        worker.start()
+        def _work() -> ProviderConnectionStatus:
+            return self.settings_service.check_provider_api(entry, timeout_seconds=15)
 
-    def _on_progress(self, done: int, total: int) -> None:
-        pct = int((done / max(1, total)) * 100)
-        self.progress.setValue(max(0, min(100, pct)))
+        def _on_done(st: ProviderConnectionStatus) -> None:
+            self.btn_test.setEnabled(True)
+            self.btn_test.setText("Kiểm tra kết nối API")
+            color = "#137333" if st.ok else "#C5221F"
+            self.lbl_test_status.setStyleSheet(f"color: {color}; font-weight: 600;")
+            self.lbl_test_status.setText(st.message)
 
-    def _on_finished(self, result: object) -> None:
-        if self._worker is not None:
-            self._worker.wait(3000)
-            self._worker.deleteLater()
-            self._worker = None
-        assert isinstance(result, ProvisionedKeyResult)
-        self.last_result = result
-        self.btn_start.setEnabled(True)
-        self.btn_cancel.setText("Đóng")
+        def _on_err(err: str) -> None:
+            self.btn_test.setEnabled(True)
+            self.btn_test.setText("Kiểm tra kết nối API")
+            self.lbl_test_status.setStyleSheet("color: #C5221F; font-weight: 600;")
+            self.lbl_test_status.setText(f"Lỗi kiểm tra API: {err}")
 
-        if result.ok and result.added_keys:
-            self.progress.setValue(100)
-            self.lbl_status.setStyleSheet("font-weight: 600; color: #137333;")
-            self.lbl_status.setText(
-                f"✓ Đã tạo & lưu thành công {len(result.added_keys)} API Key mới vào cấu hình!"
-            )
-            self.keys_provisioned.emit(list(result.added_keys))
-        elif result.manual_intervention_needed:
-            self.lbl_status.setStyleSheet("font-weight: 600; color: #B06000;")
-            if result.browser_kept_open:
-                self.lbl_status.setText(
-                    "Trình duyệt đã được GIỮ MỞ — hãy bấm 'Google Cloud Console' để tạo Project mới hoặc chọn Project sẵn có rồi tạo API Key."
-                )
-            else:
-                err_tail = result.errors[-1] if result.errors else "Cần tạo Project trên Google Cloud Console."
-                self.lbl_status.setText(f"Cần thao tác thủ công: {err_tail}")
-        elif result.used_fallback:
-            self.lbl_status.setStyleSheet("font-weight: 600; color: #B06000;")
-            self.lbl_status.setText(
-                "Chưa có trình duyệt tự động Playwright — xem hướng dẫn dự phòng bên dưới."
-            )
-            self.txt_logs.appendPlainText("\n--- HƯỚNG DẪN DỰ PHÒNG ---\n" + result.fallback_instructions)
-        else:
-            self.lbl_status.setStyleSheet("font-weight: 600; color: #C5221F;")
-            err_tail = result.errors[-1] if result.errors else "Chưa thu thập được API Key mới."
-            self.lbl_status.setText(f"Không hoàn tất: {err_tail}")
+        self._test_slot.submit(_work, _on_done, _on_err)
 
-    def _on_cancel_or_close(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.request_cancel()
-            self.lbl_status.setText("Đang dừng phiên trình duyệt...")
-        else:
-            self.accept()
+    def done(self, result: int) -> None:
+        self._test_slot.shutdown()
+        super().done(result)
 
 
 class ApiKeyGuideDialog(QDialog):
@@ -359,14 +240,13 @@ class ApiKeyGuideDialog(QDialog):
             "(tạo API Key trong <b>Project mới</b>).<br>"
             "<b>Bước 3 (Mẹo nhân 3–5× hạn mức miễn phí):</b> Hạn mức Free Tier được tính "
             "<b>riêng theo từng Google Cloud Project</b>. Lặp lại thao tác tạo ở <b>3–5 Project khác nhau</b> "
-            "để có 3–5 API Key (<code>AQ....</code> hoặc <code>AIzaSy...</code>) — hoặc dùng nút <b>Tự động tạo nhiều API Key</b> ngay trong tab CÀI ĐẶT.<br>"
-            "<b>Bước 4:</b> Dán toàn bộ các key vào ô <b>Gemini API Key(s)</b> "
-            "(<b>mỗi dòng 1 key</b>) trong tab <b>CÀI ĐẶT</b> → bấm <b>Kiểm tra kết nối API</b> → "
-            "bấm <b>Lưu cài đặt</b>.<br><br>"
-            "<b>Tối ưu AI Hybrid v1.1.0:</b> Tự động điều phối model theo tính chất công việc "
-            "(<code>gemini-3.8-flash</code> cho quét nhanh, <code>gemini-4-hydrogen / gemini-4-neon</code> cho tổng hợp ý chính &amp; chuỗi liên kết), "
-            "xoay vòng Round-Robin song song tới <b>8 luồng AI</b>. Khi chưa nhập key, ứng dụng vẫn chạy "
-            "<b>100% Offline</b> an toàn bằng Windows OCR / Tesseract 5.<br><br>"
+            "để có 3–5 API Key (<code>AQ....</code> hoặc <code>AIzaSy...</code>), hoặc kết hợp thêm Key miễn phí từ "
+            "<b>Groq</b> (<code>gsk_...</code>) / <b>OpenRouter</b> (<code>sk-or-...</code>).<br>"
+            "<b>Bước 4:</b> Copy toàn bộ các key rồi bấm <b>Dán &amp; Kiểm tra hàng loạt từ Clipboard</b> "
+            "trong tab <b>CÀI ĐẶT</b> — phần mềm tự nhận diện loại key, lọc trùng, kiểm tra kết nối live và lưu tự động.<br><br>"
+            "<b>Tối ưu AI Hub v1.3.1:</b> Mặc định dùng <code>gemini-flash-lite-latest</code> (tự dự phòng sang "
+            "<code>gemini-2.5-flash-lite</code> / <code>gemini-flash-latest</code> và chuỗi Provider OpenAI-Compatible khi gặp 429/403/timeout). "
+            "Khi chưa nhập key, ứng dụng vẫn chạy <b>100% Offline</b> an toàn bằng Windows OCR / Tesseract 5.<br><br>"
             "<b>Lưu ý bảo mật:</b> Không chia sẻ API Key công khai; key chỉ lưu cục bộ trên máy của bạn."
         )
         lbl_steps.setWordWrap(True)
@@ -448,6 +328,9 @@ class SettingsView(QWidget):
         self._is_busy_provider = is_busy_provider
         self._ai_check_slot = UiTaskSlot(self)
         self._discover_slot = UiTaskSlot(self)
+        self._bulk_import_slot = UiTaskSlot(self)
+        self._provider_test_slot = UiTaskSlot(self)
+        self._provider_entries: list[AiProviderEntry] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -493,7 +376,7 @@ class SettingsView(QWidget):
         root.addWidget(lbl)
 
         # Group 1: Storage, Safe Data Persistence & Built-in GitHub Updater
-        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn & Cập nhật phần mềm (v1.3.0)")
+        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn & Cập nhật phần mềm (v1.3.1)")
         fs = QFormLayout(gb_sys)
         _configure_form(fs)
         self.lbl_data_dir = QLabel()
@@ -510,7 +393,7 @@ class SettingsView(QWidget):
             "Lưu dữ liệu tại %LOCALAPPDATA%\\PDF_Document_Manager"
         )
         lbl_storage_hint = _make_wrapped_hint(
-            "Tự động di chuyển DB, config.json & playwright_profile — thay thế thư mục app không bao giờ mất dữ liệu."
+            "Tự động di chuyển DB, config.json & cấu hình AI — thay thế thư mục app không bao giờ mất dữ liệu."
         )
         storage_btn_row = QHBoxLayout()
         self.btn_migrate_storage = QPushButton("Áp dụng & Di chuyển dữ liệu")
@@ -594,10 +477,8 @@ class SettingsView(QWidget):
         fo.addRow("Chẩn đoán:", check_row)
         root.addWidget(gb_ocr)
 
-        # Group 2B: Gemini Vision API (Task-Aware Dynamic Router + Offline Deferred Queue + Multi-Key Wizard)
-        gb_ai = QGroupBox(
-            "Cấu hình AI (Gemini Dynamic Router v1.3.0 — Hàng đợi Chờ AI khi mất mạng)"
-        )
+        # Group 2B: Universal Multi-Provider AI Hub (Gemini flash-lite + OpenAI-Compatible Pool + Clipboard Bulk Import)
+        gb_ai = QGroupBox("Cấu hình AI Hub (v1.3.1 — Gemini & OpenAI-Compatible)")
         fa = QFormLayout(gb_ai)
         _configure_form(fa)
         self.chk_ai_enabled = QCheckBox("Bật trích xuất AI thông minh khi có mạng (ưu tiên AI)")
@@ -626,8 +507,8 @@ class SettingsView(QWidget):
         self.cmb_ai_routing_mode.addItem(AUTO_MODEL_ROUTING_LABEL, AUTO_MODEL_ROUTING_MODE)
         self.cmb_ai_routing_mode.addItem(MANUAL_MODEL_ROUTING_LABEL, MANUAL_MODEL_ROUTING_MODE)
         self.cmb_ai_routing_mode.setToolTip(
-            "Chế độ Tự động chọn gemini-3.8-flash / gemini-3.5-flash-lite cho quét nhanh & phân loại, "
-            "và chọn gemini-4-hydrogen / gemini-4-neon (dự phòng gemini-3.8-flash) cho Tổng hợp ý chính & Chuỗi liên kết."
+            "Chế độ Tự động ưu tiên gemini-flash-lite-latest (dự phòng gemini-2.5-flash-lite / gemini-flash-latest) "
+            "và tự chuyển sang Multi-Provider Fallback Pool (Groq / OpenRouter / Mistral / Ollama...) nếu 429/403/timeout."
         )
 
         model_row = QHBoxLayout()
@@ -637,7 +518,7 @@ class SettingsView(QWidget):
         self.cmb_ai_model.addItems(list(CUSTOM_SELECTABLE_GEMINI_MODELS))
         if self.cmb_ai_model.lineEdit() is not None:
             self.cmb_ai_model.lineEdit().setPlaceholderText(
-                "Chọn hoặc tự gõ model (VD: gemini-2.5-flash-lite, flash-lite, gemini-3-flash-preview)"
+                "Chọn hoặc tự gõ model (Mặc định: gemini-flash-lite-latest)"
             )
         self.btn_discover_models = QPushButton("Cập nhật Model (Live)")
         self.btn_discover_models.setToolTip(
@@ -652,45 +533,57 @@ class SettingsView(QWidget):
         self.spin_ai_delay.setDecimals(1)
         self.spin_ai_delay.setSuffix(" giây")
         self.spin_ai_delay.setToolTip(
-            "Giãn cách giữa các lượt gọi Gemini Vision (mặc định 2.0 giây để tránh HTTP 429 Free Tier)."
+            "Giãn cách giữa các lượt gọi AI Vision (mặc định 2.0 giây để tránh HTTP 429 Free Tier)."
         )
         self.txt_ai_keys = QPlainTextEdit()
         self.txt_ai_keys.setMinimumWidth(0)
         self.txt_ai_keys.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.txt_ai_keys.setPlaceholderText(
             "Nhập 1 hoặc nhiều Gemini API Key (hỗ trợ cả AQ.... và AIzaSy... từ aistudio.google.com/apikey), mỗi dòng 1 key.\n"
-            "Hệ thống tự động xoay vòng key nếu gặp giới hạn tốc độ (HTTP 429)."
+            "Hệ thống tự động xoay vòng key và chuyển dự phòng sang Provider ngoài nếu gặp HTTP 429 / 403 / timeout."
         )
-        self.txt_ai_keys.setFixedHeight(78)
+        self.txt_ai_keys.setFixedHeight(74)
 
-        # Stack action buttons cleanly underneath txt_ai_keys in responsive rows so right edge NEVER clips
-        key_btn_row1 = QHBoxLayout()
-        key_btn_row1.setSpacing(8)
-        self.btn_auto_provision_keys = QPushButton(
-            "⚡ Tự động tạo nhiều API Key (Đa Project)"
-        )
-        self.btn_auto_provision_keys.setProperty("primary", True)
-        self.btn_auto_provision_keys.setToolTip(
-            "Mở trình hướng dẫn Playwright tự động tạo 1–20 API Key trong từng Google Cloud Project riêng, "
-            "hỗ trợ xoay tua nhiều tài khoản Google và giữ mở trình duyệt khi cần tạo Project thủ công."
-        )
-        key_btn_row1.addWidget(self.btn_auto_provision_keys, 0)
-        key_btn_row1.addStretch(1)
+        # Clean "Lấy & Nhập nhanh nhiều API Key" workflow (zero Playwright, real browser portals + Clipboard Bulk Import)
+        quick_keys_box = QGroupBox("Lấy & Nhập nhanh nhiều API Key")
+        qk_v = QVBoxLayout(quick_keys_box)
+        qk_v.setContentsMargins(10, 8, 10, 8)
+        qk_v.setSpacing(6)
 
-        key_btn_row2 = QHBoxLayout()
-        key_btn_row2.setSpacing(8)
+        portal_wrap = QWidget()
+        portal_flow = FlowLayout(portal_wrap, margin=0, h_spacing=6, v_spacing=6)
+        self.btn_open_aistudio = QPushButton("🌐 Mở Google AI Studio (Gemini)")
+        self.btn_open_aistudio.setToolTip(f"Mở {AI_STUDIO_APIKEY_URL} trên trình duyệt mặc định")
+        self.btn_open_groq_keys = QPushButton("🌐 Mở Groq Console (gsk_)")
+        self.btn_open_groq_keys.setToolTip(f"Mở {GROQ_APIKEY_URL} trên trình duyệt mặc định")
+        self.btn_open_openrouter_keys = QPushButton("🌐 Mở OpenRouter Keys (sk-or-)")
+        self.btn_open_openrouter_keys.setToolTip(f"Mở {OPENROUTER_APIKEY_URL} trên trình duyệt mặc định")
         self.btn_api_key_guide = QPushButton("Hướng dẫn lấy API Key (Miễn phí)")
-        self.btn_api_key_guide.setToolTip(
-            "Xem hướng dẫn 3 bước lấy Gemini API Key miễn phí tại Google AI Studio và mẹo xoay vòng 3-5 key."
+        for b in (
+            self.btn_open_aistudio,
+            self.btn_open_groq_keys,
+            self.btn_open_openrouter_keys,
+            self.btn_api_key_guide,
+        ):
+            portal_flow.addWidget(b)
+        qk_v.addWidget(portal_wrap)
+
+        bulk_row = QHBoxLayout()
+        bulk_row.setSpacing(8)
+        self.btn_paste_bulk_keys = QPushButton("📋 Dán & Kiểm tra hàng loạt từ Clipboard")
+        self.btn_paste_bulk_keys.setProperty("primary", True)
+        self.btn_paste_bulk_keys.setToolTip(
+            "Tự động tách & lọc trùng toàn bộ API Key (AQ...., AIzaSy..., gsk_..., sk-or-...) trong Clipboard, "
+            "kiểm tra kết nối trực tiếp và lưu ngay các key đang hoạt động."
         )
-        key_btn_row2.addWidget(self.btn_api_key_guide, 0)
-        key_btn_row2.addStretch(1)
+        bulk_row.addWidget(self.btn_paste_bulk_keys, 0)
+        bulk_row.addStretch(1)
+        qk_v.addLayout(bulk_row)
 
         ai_keys_col = QVBoxLayout()
         ai_keys_col.setSpacing(6)
         ai_keys_col.addWidget(self.txt_ai_keys)
-        ai_keys_col.addLayout(key_btn_row1)
-        ai_keys_col.addLayout(key_btn_row2)
+        ai_keys_col.addWidget(quick_keys_box)
 
         ai_check_row = QHBoxLayout()
         self.btn_check_ai = QPushButton("Kiểm tra kết nối API")
@@ -701,15 +594,80 @@ class SettingsView(QWidget):
         ai_check_row.addWidget(self.btn_check_ai)
         ai_check_row.addWidget(self.lbl_ai_status, 1)
 
+        # Multi-Provider Fallback Pool (Groq, OpenRouter, Mistral, DeepSeek, Qwen/DashScope, Ollama Local, Custom)
+        gb_pool = QGroupBox("Chuỗi Dự phòng Đa Nhà cung cấp (Fallback Pool)")
+        vp_pool = QVBoxLayout(gb_pool)
+        vp_pool.setContentsMargins(10, 8, 10, 8)
+        vp_pool.setSpacing(6)
+
+        preset_row = QHBoxLayout()
+        self.cmb_provider_preset = _make_responsive_combo(QComboBox(), 16)
+        for pid, pdata in OPENAI_COMPATIBLE_PRESETS.items():
+            self.cmb_provider_preset.addItem(
+                f"{pdata['name']} ({pdata['model']})",
+                pid,
+            )
+        self.btn_add_provider_preset = QPushButton("+ Thêm Provider (1-click)")
+        self.btn_add_provider_preset.setProperty("primary", True)
+        preset_row.addWidget(self.cmb_provider_preset, 1)
+        preset_row.addWidget(self.btn_add_provider_preset)
+        vp_pool.addLayout(preset_row)
+
+        self.tbl_providers = QTableWidget(0, 6)
+        self.tbl_providers.setMinimumWidth(0)
+        self.tbl_providers.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.tbl_providers.setHorizontalHeaderLabels(
+            ["Ưu tiên", "Nhà cung cấp", "Model", "Base URL", "Số Key", "Trạng thái"]
+        )
+        self.tbl_providers.setAlternatingRowColors(True)
+        self.tbl_providers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_providers.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.tbl_providers.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.tbl_providers.verticalHeader().setVisible(False)
+        self.tbl_providers.setMinimumHeight(115)
+        self.tbl_providers.setMaximumHeight(180)
+        phdr = self.tbl_providers.horizontalHeader()
+        phdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        phdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        phdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        phdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        phdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        phdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.tbl_providers.setColumnWidth(2, 180)
+        vp_pool.addWidget(self.tbl_providers)
+
+        pool_btns_wrap = QWidget()
+        pool_flow = FlowLayout(pool_btns_wrap, margin=0, h_spacing=6, v_spacing=6)
+        self.btn_edit_provider = QPushButton("✏️ Sửa Provider")
+        self.btn_test_selected_provider = QPushButton("🔌 Kiểm tra kết nối API")
+        self.btn_provider_up = QPushButton("⬆ Tăng ưu tiên")
+        self.btn_provider_down = QPushButton("⬇ Giảm ưu tiên")
+        self.btn_delete_provider = QPushButton("Xóa Provider")
+        for b in (
+            self.btn_edit_provider,
+            self.btn_test_selected_provider,
+            self.btn_provider_up,
+            self.btn_provider_down,
+            self.btn_delete_provider,
+        ):
+            pool_flow.addWidget(b)
+        vp_pool.addWidget(pool_btns_wrap)
+
+        self.lbl_provider_status = QLabel("Chọn Provider ngoài để kiểm tra kết nối hoặc thay đổi thứ tự dự phòng.")
+        self.lbl_provider_status.setWordWrap(True)
+        self.lbl_provider_status.setStyleSheet("color: #475569; font-size: 8.5pt;")
+        vp_pool.addWidget(self.lbl_provider_status)
+
         fa.addRow(self.chk_ai_enabled)
         fa.addRow(self.chk_ai_first_bypass)
         fa.addRow("Khi mất mạng / lỗi:", self.cmb_offline_policy)
         fa.addRow("Chế độ chọn Model:", self.cmb_ai_routing_mode)
-        fa.addRow("Model Gemini:", model_row)
+        fa.addRow("Model Gemini chính:", model_row)
         fa.addRow("Giãn cách API:", self.spin_ai_delay)
         fa.addRow("Gemini API Key(s):", ai_keys_col)
-        fa.addRow("Kiểm tra AI:", ai_check_row)
+        fa.addRow("Kiểm tra Gemini:", ai_check_row)
         root.addWidget(gb_ai)
+        root.addWidget(gb_pool)
 
         # Group 3: Logging, Scan & UI Font
         gb_ui = QGroupBox("Giao diện, Nhật ký & Quét thư mục")
@@ -940,10 +898,26 @@ class SettingsView(QWidget):
             self.restart_for_update_requested.emit
         )
         self.btn_check_tess.clicked.connect(self._check_tesseract)
-        self.btn_auto_provision_keys.clicked.connect(self._open_auto_key_wizard)
+        self.btn_open_aistudio.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(AI_STUDIO_APIKEY_URL))
+        )
+        self.btn_open_groq_keys.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(GROQ_APIKEY_URL))
+        )
+        self.btn_open_openrouter_keys.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(OPENROUTER_APIKEY_URL))
+        )
+        self.btn_paste_bulk_keys.clicked.connect(self._paste_and_validate_clipboard_keys)
         self.btn_api_key_guide.clicked.connect(self._show_api_key_guide)
         self.btn_check_ai.clicked.connect(self._check_gemini_api)
         self.btn_discover_models.clicked.connect(self._discover_live_models)
+        self.btn_add_provider_preset.clicked.connect(self._add_provider_from_preset)
+        self.btn_edit_provider.clicked.connect(self._edit_selected_provider)
+        self.tbl_providers.doubleClicked.connect(lambda _idx: self._edit_selected_provider())
+        self.btn_test_selected_provider.clicked.connect(self._test_selected_provider)
+        self.btn_provider_up.clicked.connect(lambda: self._move_selected_provider(-1))
+        self.btn_provider_down.clicked.connect(lambda: self._move_selected_provider(1))
+        self.btn_delete_provider.clicked.connect(self._delete_selected_provider)
         self.cmb_ai_routing_mode.currentIndexChanged.connect(self._sync_model_routing_ui)
         self.btn_browse_inbox.clicked.connect(self._browse_inbox_dir)
         self.btn_open_rename_tab.clicked.connect(self.open_rename_tab_requested.emit)
@@ -1002,6 +976,8 @@ class SettingsView(QWidget):
         self._sync_model_routing_ui()
         self.spin_ai_delay.setValue(float(getattr(cfg.ai, "request_delay_seconds", 2.0)))
         self.txt_ai_keys.setPlainText("\n".join(cfg.ai.api_keys))
+        self._provider_entries = cfg.ai.get_provider_entries()
+        self._reload_providers_table()
 
         self.chk_watch_enabled.setChecked(cfg.automation.watch_enabled)
         self.txt_inbox_dir.setText(cfg.automation.inbox_dir or "")
@@ -1061,7 +1037,7 @@ class SettingsView(QWidget):
         reply = QMessageBox.question(
             self,
             "Xác nhận di chuyển dữ liệu người dùng",
-            f"Sao chép an toàn CSDL SQLite, config.json (API Key) và playwright_profile sang:\n"
+            f"Sao chép an toàn CSDL SQLite và config.json (API Key & cấu hình AI) sang:\n"
             f"{target_label}\n\n"
             "Dữ liệu gốc vẫn được giữ làm dự phòng. Tiếp tục?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1081,28 +1057,170 @@ class SettingsView(QWidget):
             QMessageBox.critical(self, "Lỗi di chuyển dữ liệu", res.message)
 
     def _sync_model_routing_ui(self) -> None:
-        # Keep model combobox enabled & editable so users can always select/type custom models (e.g. Vertex AQ....)
+        # Keep model combobox enabled & editable so users can always select/type custom models
         self.cmb_ai_model.setEnabled(True)
         self.cmb_ai_model.setEditable(True)
 
-    def _open_auto_key_wizard(self) -> None:
-        dlg = AutoKeyProvisionWizardDialog(self.settings_service, parent=self)
-        dlg.keys_provisioned.connect(self._on_wizard_keys_provisioned)
-        dlg.exec()
+    def _reload_providers_table(self) -> None:
+        self._provider_entries.sort(key=lambda e: (e.priority, e.name.lower()))
+        self.tbl_providers.setRowCount(len(self._provider_entries))
+        for r, ent in enumerate(self._provider_entries):
+            key_lbl = f"{len(ent.api_keys)} key" if ent.requires_api_key else "Local (Không cần Key)"
+            status_lbl = "Đang bật" if ent.enabled else "Tạm tắt"
+            vals = [
+                f"#{ent.priority}",
+                ent.name,
+                ent.model,
+                ent.base_url,
+                key_lbl,
+                status_lbl,
+            ]
+            for c, val in enumerate(vals):
+                it = QTableWidgetItem(val)
+                it.setToolTip(val)
+                self.tbl_providers.setItem(r, c, it)
+        if self._provider_entries and self.tbl_providers.currentRow() < 0:
+            self.tbl_providers.selectRow(0)
 
-    def _on_wizard_keys_provisioned(self, new_keys: list[str]) -> None:
+    def _persist_providers_to_config(self) -> None:
         cfg = self.settings_service.get_config()
-        merged = parse_api_keys(
-            [*cfg.ai.api_keys, *parse_api_keys(self.txt_ai_keys.toPlainText()), *new_keys]
-        )
-        cfg.ai.api_keys = merged
+        cfg.ai.set_provider_entries(self._provider_entries)
         self.settings_service.save_config()
-        self.txt_ai_keys.setPlainText("\n".join(merged))
-        self.lbl_ai_status.setStyleSheet("color: #137333; font-weight: 600;")
-        self.lbl_ai_status.setText(
-            f"Đã tự động nạp & xác thực {len(new_keys)} API Key mới (Tổng cộng: {len(merged)} key)."
+
+    def _add_provider_from_preset(self) -> None:
+        preset_id = str(self.cmb_provider_preset.currentData() or "custom")
+        next_prio = max((e.priority for e in self._provider_entries), default=1) + 1
+        existing_ids = {e.id for e in self._provider_entries}
+        entry = make_provider_from_preset(preset_id, priority=next_prio)
+        if entry.id in existing_ids:
+            suffix = 2
+            while f"{preset_id}_{suffix}" in existing_ids:
+                suffix += 1
+            entry.id = f"{preset_id}_{suffix}"
+            entry.name = f"{entry.name} #{suffix}"
+        dlg = ProviderEditorDialog(entry, self.settings_service, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._provider_entries.append(dlg.build_entry())
+            self._persist_providers_to_config()
+            self._reload_providers_table()
+            self.lbl_provider_status.setStyleSheet("color: #137333; font-weight: 600;")
+            self.lbl_provider_status.setText(f"Đã thêm Provider '{entry.name}' vào chuỗi dự phòng.")
+            self.settings_saved.emit()
+
+    def _edit_selected_provider(self) -> None:
+        row = self.tbl_providers.currentRow()
+        if not (0 <= row < len(self._provider_entries)):
+            return
+        entry = self._provider_entries[row]
+        dlg = ProviderEditorDialog(entry, self.settings_service, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._provider_entries[row] = dlg.build_entry()
+            self._persist_providers_to_config()
+            self._reload_providers_table()
+            self.tbl_providers.selectRow(row)
+            self.settings_saved.emit()
+
+    def _move_selected_provider(self, delta: int) -> None:
+        row = self.tbl_providers.currentRow()
+        target = row + delta
+        if not (0 <= row < len(self._provider_entries) and 0 <= target < len(self._provider_entries)):
+            return
+        self._provider_entries[row], self._provider_entries[target] = (
+            self._provider_entries[target],
+            self._provider_entries[row],
         )
+        for idx, ent in enumerate(self._provider_entries, start=2):
+            ent.priority = idx
+        self._persist_providers_to_config()
+        self._reload_providers_table()
+        self.tbl_providers.selectRow(target)
         self.settings_saved.emit()
+
+    def _delete_selected_provider(self) -> None:
+        row = self.tbl_providers.currentRow()
+        if not (0 <= row < len(self._provider_entries)):
+            return
+        removed = self._provider_entries.pop(row)
+        self._persist_providers_to_config()
+        self._reload_providers_table()
+        self.lbl_provider_status.setStyleSheet("color: #475569;")
+        self.lbl_provider_status.setText(f"Đã gỡ Provider '{removed.name}' khỏi chuỗi dự phòng.")
+        self.settings_saved.emit()
+
+    def _test_selected_provider(self) -> None:
+        row = self.tbl_providers.currentRow()
+        if not (0 <= row < len(self._provider_entries)):
+            self.lbl_provider_status.setStyleSheet("color: #B06000; font-weight: 600;")
+            self.lbl_provider_status.setText("Vui lòng chọn 1 Provider trong danh sách để kiểm tra kết nối.")
+            return
+        entry = self._provider_entries[row]
+        self.btn_test_selected_provider.setEnabled(False)
+        self.btn_test_selected_provider.setText("Đang kiểm tra...")
+        self.lbl_provider_status.setStyleSheet("color: #1B5E9E; font-weight: 600;")
+        self.lbl_provider_status.setText(f"Đang kiểm tra kết nối {entry.name} ({entry.model})...")
+
+        def _work() -> ProviderConnectionStatus:
+            return self.settings_service.check_provider_api(entry, timeout_seconds=15)
+
+        def _on_done(st: ProviderConnectionStatus) -> None:
+            self.btn_test_selected_provider.setEnabled(True)
+            self.btn_test_selected_provider.setText("🔌 Kiểm tra kết nối API")
+            color = "#137333" if st.ok else "#C5221F"
+            self.lbl_provider_status.setStyleSheet(f"color: {color}; font-weight: 600;")
+            self.lbl_provider_status.setText(st.message)
+
+        def _on_err(err: str) -> None:
+            self.btn_test_selected_provider.setEnabled(True)
+            self.btn_test_selected_provider.setText("🔌 Kiểm tra kết nối API")
+            self.lbl_provider_status.setStyleSheet("color: #C5221F; font-weight: 600;")
+            self.lbl_provider_status.setText(f"Lỗi kiểm tra Provider: {err}")
+
+        self._provider_test_slot.submit(_work, _on_done, _on_err)
+
+    def _paste_and_validate_clipboard_keys(self) -> None:
+        cb = QApplication.clipboard()
+        raw_text = cb.text() if cb is not None else ""
+        if not raw_text.strip():
+            self.lbl_ai_status.setStyleSheet("color: #B06000; font-weight: 600;")
+            self.lbl_ai_status.setText(
+                "Clipboard đang trống. Hãy sao chép các API Key (AQ...., AIzaSy..., gsk_..., sk-or-...) rồi bấm lại."
+            )
+            return
+        # Sync any unsaved Gemini keys from textbox before importing
+        cfg = self.settings_service.get_config()
+        cfg.ai.api_keys = parse_api_keys([*cfg.ai.api_keys, *parse_api_keys(self.txt_ai_keys.toPlainText())])
+        cfg.ai.set_provider_entries(self._provider_entries)
+
+        self.btn_paste_bulk_keys.setEnabled(False)
+        self.btn_paste_bulk_keys.setText("Đang kiểm tra Clipboard...")
+        self.lbl_ai_status.setStyleSheet("color: #1B5E9E; font-weight: 600;")
+        self.lbl_ai_status.setText("Đang tách key & kiểm tra kết nối trực tiếp từ Clipboard...")
+
+        def _work() -> BulkKeyImportResult:
+            return self.settings_service.bulk_import_clipboard_keys(
+                raw_text, validate_live=True, save=True, timeout_seconds=15
+            )
+
+        def _on_done(res: BulkKeyImportResult) -> None:
+            self.btn_paste_bulk_keys.setEnabled(True)
+            self.btn_paste_bulk_keys.setText("📋 Dán & Kiểm tra hàng loạt từ Clipboard")
+            cfg_now = self.settings_service.get_config()
+            self.txt_ai_keys.setPlainText("\n".join(cfg_now.ai.api_keys))
+            self._provider_entries = cfg_now.ai.get_provider_entries()
+            self._reload_providers_table()
+            color = "#137333" if res.total_added > 0 else "#B06000"
+            self.lbl_ai_status.setStyleSheet(f"color: {color}; font-weight: 600;")
+            self.lbl_ai_status.setText(res.format_summary_vi())
+            if res.total_added > 0:
+                self.settings_saved.emit()
+
+        def _on_err(err: str) -> None:
+            self.btn_paste_bulk_keys.setEnabled(True)
+            self.btn_paste_bulk_keys.setText("📋 Dán & Kiểm tra hàng loạt từ Clipboard")
+            self.lbl_ai_status.setStyleSheet("color: #C5221F; font-weight: 600;")
+            self.lbl_ai_status.setText(f"Lỗi nhập hàng loạt từ Clipboard: {err}")
+
+        self._bulk_import_slot.submit(_work, _on_done, _on_err)
 
     def _discover_live_models(self) -> None:
         keys = parse_api_keys(self.txt_ai_keys.toPlainText())
@@ -1351,11 +1469,18 @@ class SettingsView(QWidget):
             self.lbl_tess_status.setText(st.error_message or "OCR Engine chưa sẵn sàng.")
 
     def is_checking_ai(self) -> bool:
-        return self._ai_check_slot.is_loading() or self._discover_slot.is_loading()
+        return (
+            self._ai_check_slot.is_loading()
+            or self._discover_slot.is_loading()
+            or self._bulk_import_slot.is_loading()
+            or self._provider_test_slot.is_loading()
+        )
 
     def shutdown_async(self) -> None:
         self._ai_check_slot.shutdown()
         self._discover_slot.shutdown()
+        self._bulk_import_slot.shutdown()
+        self._provider_test_slot.shutdown()
 
     def _show_api_key_guide(self) -> None:
         dlg = ApiKeyGuideDialog(self)
@@ -1442,6 +1567,7 @@ class SettingsView(QWidget):
         cfg.ai.model = self.cmb_ai_model.currentText().strip() or DEFAULT_GEMINI_MODEL
         cfg.ai.request_delay_seconds = float(self.spin_ai_delay.value())
         cfg.ai.api_keys = parse_api_keys(self.txt_ai_keys.toPlainText())
+        cfg.ai.set_provider_entries(self._provider_entries)
         cfg.automation.watch_enabled = self.chk_watch_enabled.isChecked()
         cfg.automation.inbox_dir = self.txt_inbox_dir.text().strip() or None
         cfg.automation.project_dirs = [

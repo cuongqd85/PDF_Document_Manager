@@ -111,11 +111,11 @@ DEFAULT_PER_KEY_MIN_INTERVAL = 0.8
 OVERLOAD_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
 GEMINI_FALLBACK_MODELS: tuple[str, ...] = FAST_SCAN_GEMINI_MODELS
 PREFERRED_PING_MODELS: tuple[str, ...] = (
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash-lite",
     "gemini-flash-latest",
+    "gemini-2.5-flash",
     "gemini-3-flash-preview",
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
 )
 
 
@@ -344,7 +344,7 @@ def build_model_fallback_chain(
     *,
     task_type: str | TaskType = TaskType.FAST_SCAN,
 ) -> list[str]:
-    """Build ordered non-deprecated fallback model chain (never includes deprecated `gemini-2.5-*`)."""
+    """Build ordered non-deprecated fallback model chain (defaulting to gemini-flash-lite-latest -> gemini-2.5-flash-lite -> gemini-flash-latest)."""
     is_reasoning = str(task_type.value if isinstance(task_type, TaskType) else task_type).lower() in (
         TaskType.EXECUTIVE_SUMMARY.value,
         TaskType.REFERENCE_CHAIN_ANALYSIS.value,

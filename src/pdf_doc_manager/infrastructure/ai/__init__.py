@@ -1,5 +1,11 @@
-"""AI infrastructure modules: Gemini Vision client, Task-Aware Model Router, and Key Provisioner."""
+"""AI infrastructure modules: Universal Multi-Provider AI Hub, Gemini Vision client & Task-Aware Model Router."""
 
+from pdf_doc_manager.constants import (
+    AI_STUDIO_APIKEY_URL,
+    GROQ_APIKEY_URL,
+    OPENAI_COMPATIBLE_PRESETS,
+    OPENROUTER_APIKEY_URL,
+)
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     API_TEST_TIMEOUT_SECONDS,
     GEMINI_FALLBACK_MODELS,
@@ -14,20 +20,6 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     build_header_footer_composite_jpeg,
     build_model_fallback_chain,
 )
-from pdf_doc_manager.infrastructure.ai.key_provisioner import (
-    AI_STUDIO_APIKEY_URL,
-    API_KEY_PATTERN,
-    ApiKeyProvisioner,
-    AutoKeyProvisioner,
-    KeyProvisionConfig,
-    ProvisionedKeyResult,
-    build_manual_fallback_instructions,
-    detect_local_browser_channels,
-    detect_local_browser_executable,
-    extract_api_keys_from_text,
-    is_playwright_available,
-    resolve_default_playwright_profile_dir,
-)
 from pdf_doc_manager.infrastructure.ai.model_router import (
     DiscoveredModel,
     DynamicModelRouter,
@@ -37,15 +29,31 @@ from pdf_doc_manager.infrastructure.ai.model_router import (
     is_deprecated_gemini_model,
     normalize_model_id,
 )
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
+    API_KEY_PATTERN,
+    PROVIDER_KEY_PORTAL_URLS,
+    BulkKeyImportResult,
+    MultiProviderAiClient,
+    OpenAICompatibleClient,
+    ProviderConnectionStatus,
+    bulk_import_keys_from_text,
+    extract_api_keys_from_text,
+    extract_multi_provider_keys,
+    make_provider_from_preset,
+    mask_api_key,
+)
 
 __all__ = [
     "AI_STUDIO_APIKEY_URL",
     "API_KEY_PATTERN",
     "API_TEST_TIMEOUT_SECONDS",
     "GEMINI_FALLBACK_MODELS",
-    "ApiKeyProvisioner",
-    "AutoKeyProvisioner",
+    "GROQ_APIKEY_URL",
+    "OPENAI_COMPATIBLE_PRESETS",
+    "OPENROUTER_APIKEY_URL",
+    "PROVIDER_KEY_PORTAL_URLS",
     "ApiKeyRotator",
+    "BulkKeyImportResult",
     "DiscoveredModel",
     "DynamicModelRouter",
     "GeminiApiError",
@@ -53,21 +61,21 @@ __all__ = [
     "GeminiRateLimitError",
     "GeminiUnavailableError",
     "GeminiVisionClient",
-    "KeyProvisionConfig",
-    "ProvisionedKeyResult",
+    "MultiProviderAiClient",
+    "OpenAICompatibleClient",
+    "ProviderConnectionStatus",
     "TaskType",
     "build_drawing_title_block_jpeg",
     "build_extraction_result_from_ai_payload",
     "build_header_footer_composite_jpeg",
-    "build_manual_fallback_instructions",
     "build_model_fallback_chain",
     "build_task_model_chain",
-    "detect_local_browser_channels",
-    "detect_local_browser_executable",
+    "bulk_import_keys_from_text",
     "extract_api_keys_from_text",
+    "extract_multi_provider_keys",
     "filter_usable_gemini_models",
     "is_deprecated_gemini_model",
-    "is_playwright_available",
+    "make_provider_from_preset",
+    "mask_api_key",
     "normalize_model_id",
-    "resolve_default_playwright_profile_dir",
 ]

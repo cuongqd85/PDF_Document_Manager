@@ -37,6 +37,7 @@ from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
 from pdf_doc_manager.domain.enums import FileSyncState, ReviewStatus, TextSource
 from pdf_doc_manager.domain.models import ExtractionResult, PageContent
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import GeminiVisionClient
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import MultiProviderAiClient
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import (
     DocumentRepository,
@@ -674,7 +675,7 @@ class FolderWatcherService:
         ext_svc = ExtractionService(self.db)
         active_ai = (
             self.config.ai
-            if (self.config.ai.enabled and self.config.ai.api_keys)
+            if self.config.ai.has_any_active_provider()
             else None
         )
         ai_client = None
@@ -682,7 +683,7 @@ class FolderWatcherService:
             ai_client = (
                 self._ai_client_factory(active_ai)
                 if self._ai_client_factory is not None
-                else GeminiVisionClient(active_ai)
+                else MultiProviderAiClient(active_ai)
             )
         res, _ = ext_svc.extract_document_with_main_doc_ocr(
             doc.id,

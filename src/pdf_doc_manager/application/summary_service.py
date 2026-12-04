@@ -25,6 +25,9 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     GeminiApiError,
     GeminiVisionClient,
 )
+from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
+    MultiProviderAiClient,
+)
 from pdf_doc_manager.infrastructure.ai.model_router import TaskType
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import DocumentRepository
@@ -319,11 +322,11 @@ class ExecutiveSummaryService:
         self.ai_config = ai_config
         self._ai_client = ai_client
 
-    def _get_ai_client(self) -> GeminiVisionClient | None:
+    def _get_ai_client(self) -> Any:
         if self._ai_client is not None:
             return self._ai_client if self._ai_client.is_configured() else None
-        if self.ai_config is not None and self.ai_config.enabled and self.ai_config.api_keys:
-            self._ai_client = GeminiVisionClient(self.ai_config)
+        if self.ai_config is not None and self.ai_config.has_any_active_provider():
+            self._ai_client = MultiProviderAiClient(self.ai_config)
             return self._ai_client
         return None
 
