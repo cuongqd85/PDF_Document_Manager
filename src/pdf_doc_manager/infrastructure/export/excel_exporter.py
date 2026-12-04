@@ -7,10 +7,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
-
 from pdf_doc_manager.application.summary_service import format_list_for_display
 from pdf_doc_manager.domain.enums import PdfType, ReviewStatus
 from pdf_doc_manager.domain.models import DocumentRecord, ExportOptions
@@ -141,6 +137,10 @@ class OpenPyxlExcelExporter:
             specs = list(DEFAULT_EXPORT_COLUMNS)
         if not specs:
             raise ExcelExportError("Vui lòng chọn ít nhất một cột để xuất Excel.")
+
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
 
         wb = Workbook()
         ws = wb.active

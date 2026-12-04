@@ -244,6 +244,9 @@ class BackgroundJobWorker(QThread):
                         ocr_engine=ocr_svc.ocr_engine,
                         force_reextract=True,
                         cancellation_token=self.cancellation_token,
+                        auto_link_references=bool(
+                            getattr(self.config, "auto_link_references_on_scan", False)
+                        ),
                     )
                 else:
                     assert req.file_path is not None
@@ -261,6 +264,9 @@ class BackgroundJobWorker(QThread):
                             ocr_engine=ocr_svc.ocr_engine,
                             force_reextract=True,
                             cancellation_token=self.cancellation_token,
+                            auto_link_references=bool(
+                                getattr(self.config, "auto_link_references_on_scan", False)
+                            ),
                         )
                 snap.completed = 1
                 snap.succeeded = 1 if not self.cancellation_token.is_cancelled() else 0
@@ -283,7 +289,8 @@ class BackgroundJobWorker(QThread):
                         res = summary_svc.summarize_document(
                             doc_id, cancellation_token=self.cancellation_token
                         )
-                        linker.index_document_references(doc_id)
+                        if bool(getattr(self.config, "auto_link_references_on_scan", False)):
+                            linker.index_document_references(doc_id)
                         snap.succeeded += 1
                         self.log_message.emit(
                             f"✨ {snap.current_file}: [{res.urgency_level} | {res.direction}] ({res.model_used})"
@@ -335,6 +342,9 @@ class BackgroundJobWorker(QThread):
                                 ocr_config=self.config.ocr,
                                 ocr_engine=ocr_svc.ocr_engine,
                                 cancellation_token=self.cancellation_token,
+                                auto_link_references=bool(
+                                    getattr(self.config, "auto_link_references_on_scan", False)
+                                ),
                             )
                             return target_id, fname, True, None
                         except Exception as exc:
@@ -406,6 +416,9 @@ class BackgroundJobWorker(QThread):
                                 ocr_config=self.config.ocr,
                                 ocr_engine=ocr_svc.ocr_engine,
                                 cancellation_token=self.cancellation_token,
+                                auto_link_references=bool(
+                                    getattr(self.config, "auto_link_references_on_scan", False)
+                                ),
                             )
                         elif req.job_type == JobType.OCR_BATCH:
                             ocr_svc.process_document_by_id(
@@ -423,6 +436,9 @@ class BackgroundJobWorker(QThread):
                                     ocr_engine=ocr_svc.ocr_engine,
                                     force_reextract=True,
                                     cancellation_token=self.cancellation_token,
+                                    auto_link_references=bool(
+                                        getattr(self.config, "auto_link_references_on_scan", False)
+                                    ),
                                 )
                         elif req.auto_ocr_main:
                             ext_svc.extract_document_with_main_doc_ocr(
@@ -436,6 +452,9 @@ class BackgroundJobWorker(QThread):
                                 cancellation_token=self.cancellation_token,
                                 progress_callback=on_ocr_event,
                                 force_reextract=True,
+                                auto_link_references=bool(
+                                    getattr(self.config, "auto_link_references_on_scan", False)
+                                ),
                             )
                         else:
                             ext_svc.extract_document(
@@ -446,6 +465,9 @@ class BackgroundJobWorker(QThread):
                                 ocr_engine=ocr_svc.ocr_engine,
                                 force_reextract=True,
                                 cancellation_token=self.cancellation_token,
+                                auto_link_references=bool(
+                                    getattr(self.config, "auto_link_references_on_scan", False)
+                                ),
                             )
 
                         if self.cancellation_token.is_cancelled():
@@ -557,6 +579,9 @@ class BackgroundJobWorker(QThread):
                             cancellation_token=self.cancellation_token,
                             progress_callback=on_ocr_event,
                             force_reextract=force_reextract,
+                            auto_link_references=bool(
+                                getattr(self.config, "auto_link_references_on_scan", False)
+                            ),
                             _preloaded_context=preloaded_ctx,
                         )
                         return target_doc.file_name, res.doc_number, res.review_status.value, None
@@ -648,6 +673,9 @@ class BackgroundJobWorker(QThread):
                             cancellation_token=self.cancellation_token,
                             progress_callback=on_ocr_event,
                             force_reextract=force_reextract,
+                            auto_link_references=bool(
+                                getattr(self.config, "auto_link_references_on_scan", False)
+                            ),
                             _preloaded_context=preloaded_ctx,
                         )
                     else:
@@ -661,6 +689,9 @@ class BackgroundJobWorker(QThread):
                             ocr_engine=ocr_engine,
                             force_reextract=force_reextract,
                             cancellation_token=self.cancellation_token,
+                            auto_link_references=bool(
+                                getattr(self.config, "auto_link_references_on_scan", False)
+                            ),
                             _preloaded_context=preloaded_ctx,
                         )
 

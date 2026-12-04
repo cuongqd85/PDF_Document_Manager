@@ -40,6 +40,7 @@ from pdf_doc_manager.application.backup_service import BackupError, BackupServic
 from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.config import (
     DEFAULT_GEMINI_MODEL,
+    DEFAULT_POLLING_FALLBACK_SECONDS,
     SUPPORTED_GEMINI_MODELS,
     AiProviderEntry,
     detect_project_root,
@@ -67,8 +68,10 @@ from pdf_doc_manager.constants import (
     OPENROUTER_APIKEY_URL,
 )
 from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
+from pdf_doc_manager.ui.widgets.collapsible_box import CollapsibleBox
 from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
 from pdf_doc_manager.ui.widgets.project_tree_manager import ProjectTreeWizardDialog
+from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     API_TEST_TIMEOUT_SECONDS,
     GeminiConnectionStatus,
@@ -79,12 +82,26 @@ from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
     ProviderConnectionStatus,
     make_provider_from_preset,
 )
+from pdf_doc_manager.infrastructure.ai.quota_tracker import (
+    STATUS_CHECKING,
+    STATUS_ERROR,
+    STATUS_RATE_LIMITED,
+    STATUS_READY,
+    KeyQuotaEntry,
+    get_quota_tracker,
+)
 from pdf_doc_manager.ui.labels_vi import DOSSIER_GROUPS_VI
 from pdf_doc_manager.ui.theme import apply_app_theme
 from pdf_doc_manager.ui.views.about_view import (
     AboutDonateWidget,
     AppUpdateDialog,
     create_about_donate_widget,
+)
+from pdf_doc_manager.ui.workers.api_key_check_worker import (
+    ApiKeyCheckWorker,
+    KeyCheckFn,
+    KeyCheckOutcome,
+    build_key_check_targets,
 )
 from pdf_doc_manager.ui.workers.async_runner import UiTaskSlot
 
@@ -162,6 +179,7 @@ class ProviderEditorDialog(QDialog):
         self.btn_test.clicked.connect(self._on_test_clicked)
         self.btn_save.clicked.connect(self.accept)
         self.btn_cancel.clicked.connect(self.reject)
+        install_wheel_guard(self)
 
     def build_entry(self) -> AiProviderEntry:
         return AiProviderEntry(
@@ -310,6 +328,7 @@ class SettingsView(QWidget):
     projects_changed = Signal()
     database_restored = Signal()
     ai_check_finished = Signal(object)
+    all_keys_checked = Signal(list)
     open_rename_tab_requested = Signal()
     restart_for_update_requested = Signal()
 
@@ -330,6 +349,7 @@ class SettingsView(QWidget):
         self._discover_slot = UiTaskSlot(self)
         self._bulk_import_slot = UiTaskSlot(self)
         self._provider_test_slot = UiTaskSlot(self)
+        self._key_check_worker: ApiKeyCheckWorker | None = None
         self._provider_entries: list[AiProviderEntry] = []
 
         outer = QVBoxLayout(self)
@@ -467,14 +487,24 @@ class SettingsView(QWidget):
         check_row.addWidget(self.lbl_tess_status, 1)
 
         fo.addRow("Engine OCR:", self.cmb_ocr_engine)
-        fo.addRow("Đường dẫn tesseract.exe:", self.txt_tess_cmd)
-        fo.addRow("Thư mục tessdata:", self.txt_tessdata)
         fo.addRow("Ngôn ngữ OCR:", self.cmb_ocr_lang)
         fo.addRow("Số luồng OCR:", self.spin_ocr_workers)
         fo.addRow("DPI mặc định:", self.spin_ocr_dpi)
         fo.addRow(self.chk_red_stamp)
         fo.addRow(self.chk_smart_early_stop)
-        fo.addRow("Chẩn đoán:", check_row)
+
+        # Collapsible secondary OCR Diagnostics & Paths panel (collapsed by default)
+        self.box_ocr_diagnostics = CollapsibleBox(
+            "Chẩn đoán OCR & Đường dẫn nâng cao (Tesseract / Tessdata)",
+            collapsed=True,
+        )
+        ocr_diag_form = QFormLayout()
+        _configure_form(ocr_diag_form)
+        ocr_diag_form.addRow("Đường dẫn tesseract.exe:", self.txt_tess_cmd)
+        ocr_diag_form.addRow("Thư mục tessdata:", self.txt_tessdata)
+        ocr_diag_form.addRow("Chẩn đoán:", check_row)
+        self.box_ocr_diagnostics.set_content_layout(ocr_diag_form)
+        fo.addRow(self.box_ocr_diagnostics)
         root.addWidget(gb_ocr)
 
         # Group 2B: Universal Multi-Provider AI Hub (Gemini flash-lite + OpenAI-Compatible Pool + Clipboard Bulk Import)
@@ -594,6 +624,58 @@ class SettingsView(QWidget):
         ai_check_row.addWidget(self.btn_check_ai)
         ai_check_row.addWidget(self.lbl_ai_status, 1)
 
+        # Dedicated Per-Key Quota & Status Monitor Table directly below API Keys box
+        gb_quota = QGroupBox("Bảng theo dõi Quota & Trạng thái từng API Key")
+        vq = QVBoxLayout(gb_quota)
+        vq.setContentsMargins(10, 8, 10, 8)
+        vq.setSpacing(6)
+
+        quota_bar_wrap = QWidget()
+        quota_flow = FlowLayout(quota_bar_wrap, margin=0, h_spacing=8, v_spacing=6)
+        self.btn_check_all_keys = QPushButton("🔍 Kiểm tra toàn bộ Key")
+        self.btn_check_all_keys.setProperty("primary", True)
+        self.btn_check_all_keys.setToolTip(
+            "Kiểm tra không chặn 100% toàn bộ API Key đã dán (chạy nền 4 luồng, không đơ giao diện)"
+        )
+        self.btn_reset_quota = QPushButton("↺ Đặt lại bộ đếm Quota")
+        self.btn_reset_quota.setToolTip(
+            "Đặt lại bộ đếm lượt gọi hôm nay và xóa cờ lỗi 429 cho toàn bộ API Key"
+        )
+        self.lbl_quota_progress = QLabel("Sẵn sàng theo dõi từng API Key.")
+        self.lbl_quota_progress.setStyleSheet("color: #475569; font-size: 8.5pt; font-weight: 600;")
+        quota_flow.addWidget(self.btn_check_all_keys)
+        quota_flow.addWidget(self.btn_reset_quota)
+        quota_flow.addWidget(self.lbl_quota_progress)
+        vq.addWidget(quota_bar_wrap)
+
+        self.tbl_key_quota = QTableWidget(0, 6)
+        self.tbl_key_quota.setMinimumWidth(0)
+        self.tbl_key_quota.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.tbl_key_quota.setHorizontalHeaderLabels(
+            [
+                "STT / Key (ẩn bớt)",
+                "Nhà cung cấp",
+                "Trạng thái",
+                "Đã gọi hôm nay",
+                "Quota còn lại / Giới hạn",
+                "Lần lỗi gần nhất",
+            ]
+        )
+        self.tbl_key_quota.setAlternatingRowColors(True)
+        self.tbl_key_quota.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_key_quota.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.tbl_key_quota.verticalHeader().setVisible(False)
+        self.tbl_key_quota.setMinimumHeight(130)
+        self.tbl_key_quota.setMaximumHeight(220)
+        qhdr = self.tbl_key_quota.horizontalHeader()
+        qhdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        qhdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        qhdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        qhdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        qhdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        qhdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        vq.addWidget(self.tbl_key_quota)
+
         # Multi-Provider Fallback Pool (Groq, OpenRouter, Mistral, DeepSeek, Qwen/DashScope, Ollama Local, Custom)
         gb_pool = QGroupBox("Chuỗi Dự phòng Đa Nhà cung cấp (Fallback Pool)")
         vp_pool = QVBoxLayout(gb_pool)
@@ -667,33 +749,57 @@ class SettingsView(QWidget):
         fa.addRow("Gemini API Key(s):", ai_keys_col)
         fa.addRow("Kiểm tra Gemini:", ai_check_row)
         root.addWidget(gb_ai)
+        root.addWidget(gb_quota)
         root.addWidget(gb_pool)
 
         # Group 3: Logging, Scan & UI Font
-        gb_ui = QGroupBox("Giao diện, Nhật ký & Quét thư mục")
+        gb_ui = QGroupBox("Giao diện, Quét thư mục & Liên kết văn bản")
         fu = QFormLayout(gb_ui)
         _configure_form(fu)
         self.cmb_log_level = _make_responsive_combo(QComboBox(), 8)
         self.cmb_log_level.addItems(["INFO", "DEBUG", "WARNING", "ERROR"])
         self.spin_font_size = QSpinBox()
         self.spin_font_size.setRange(8, 14)
+        self.chk_auto_link_references = QCheckBox(
+            "Tự động liên kết chuỗi văn bản ngay khi quét"
+        )
+        self.chk_auto_link_references.setToolTip(
+            "Mặc định TẮT để tiết kiệm thời gian & quota AI khi quét lần đầu. "
+            "Bạn luôn có thể bấm 'Quét & Liên kết chuỗi VB' trong tab Review & Liên kết VB theo nhu cầu."
+        )
         self.chk_skip_online_only = QCheckBox(
             "Bỏ qua file Google Drive ONLINE_ONLY (không tải hàng loạt)"
         )
-        fu.addRow("Mức log:", self.cmb_log_level)
         fu.addRow("Cỡ chữ giao diện (pt):", self.spin_font_size)
+        fu.addRow(self.chk_auto_link_references)
         fu.addRow(self.chk_skip_online_only)
+
+        # Collapsible Log Level secondary panel (collapsed by default)
+        self.box_log_level = CollapsibleBox("Mức ghi nhật ký hệ thống (Log Level)", collapsed=True)
+        log_form = QFormLayout()
+        _configure_form(log_form)
+        log_form.addRow("Mức log:", self.cmb_log_level)
+        self.box_log_level.set_content_layout(log_form)
+        fu.addRow(self.box_log_level)
         root.addWidget(gb_ui)
 
-        # Group 3B: Watchdog + 30s Polling Folder Automation & System Tray
-        gb_auto = QGroupBox("Tự động Giám sát Thư mục (Watchdog + Quét nền 30s) & Khay hệ thống")
+        # Group 3B: Watchdog + 180s Fallback Polling Folder Automation & System Tray
+        gb_auto = QGroupBox("Tự động Giám sát Thư mục (Watchdog + Dự phòng 180s) & Khay hệ thống")
         fw = QFormLayout(gb_auto)
         _configure_form(fw)
         self.chk_watch_enabled = QCheckBox(
-            "Bật giám sát thư mục nền (Watchdog + quét 30s)"
+            "Bật giám sát thư mục nền (OS Watchdog + quét dự phòng nhẹ)"
         )
         self.chk_watch_enabled.setToolTip(
-            "Theo dõi thư mục Local, Google Drive Stream và ổ đĩa ánh xạ subst mỗi 30 giây."
+            "Ưu tiên sự kiện hệ điều hành (OS filesystem events) kết hợp chu kỳ quét dự phòng nhẹ (mặc định 180 giây)."
+        )
+        self.spin_watch_poll_seconds = QSpinBox()
+        self.spin_watch_poll_seconds.setRange(15, 3600)
+        self.spin_watch_poll_seconds.setSingleStep(30)
+        self.spin_watch_poll_seconds.setSuffix(" giây")
+        self.spin_watch_poll_seconds.setValue(int(DEFAULT_POLLING_FALLBACK_SECONDS))
+        self.spin_watch_poll_seconds.setToolTip(
+            "Chu kỳ quét dự phòng cho Google Drive Stream / ổ subst khi OS event bị bỏ sót (mặc định 180s)."
         )
         inbox_row = QHBoxLayout()
         self.txt_inbox_dir = QLineEdit()
@@ -736,6 +842,7 @@ class SettingsView(QWidget):
             "Phát âm báo nhẹ khi hoàn tất quét / xử lý văn bản mới"
         )
         fw.addRow(self.chk_watch_enabled)
+        fw.addRow("Chu kỳ quét dự phòng:", self.spin_watch_poll_seconds)
         fw.addRow("Hộp thư đến (Downloads):", inbox_row)
         fw.addRow("Thư mục dự án giám sát:", self.txt_project_dirs)
         fw.addRow("Đổi tên & Lưu trữ:", rename_note_row)
@@ -770,9 +877,14 @@ class SettingsView(QWidget):
         fw.addRow("Cây Thư mục & Phân loại:", smart_col)
         root.addWidget(gb_auto)
 
-        # Group 3C: Custom Engineering Document Classification Rules (2 compact responsive rows)
-        gb_rules = QGroupBox("Quy tắc phân loại hồ sơ kỹ thuật tùy chỉnh (Custom Rules)")
+        # Group 3C: Custom Engineering Document Classification Rules (folded in CollapsibleBox by default)
+        self.box_custom_rules = CollapsibleBox(
+            "Quy tắc phân loại hồ sơ kỹ thuật tùy chỉnh (Custom Rules)",
+            collapsed=True,
+        )
+        gb_rules = QWidget()
         vr = QVBoxLayout(gb_rules)
+        vr.setContentsMargins(0, 0, 0, 0)
         rule_row1 = QHBoxLayout()
         self.txt_rule_code = QLineEdit()
         self.txt_rule_code.setPlaceholderText("Mã (VD: HSNL)")
@@ -801,7 +913,8 @@ class SettingsView(QWidget):
         self.list_custom_rules = QListWidget()
         self.list_custom_rules.setMaximumHeight(95)
         vr.addWidget(self.list_custom_rules)
-        root.addWidget(gb_rules)
+        self.box_custom_rules.set_content_widget(gb_rules)
+        root.addWidget(self.box_custom_rules)
 
         save_row = QHBoxLayout()
         save_row.addStretch(1)
@@ -910,6 +1023,9 @@ class SettingsView(QWidget):
         self.btn_paste_bulk_keys.clicked.connect(self._paste_and_validate_clipboard_keys)
         self.btn_api_key_guide.clicked.connect(self._show_api_key_guide)
         self.btn_check_ai.clicked.connect(self._check_gemini_api)
+        self.btn_check_all_keys.clicked.connect(lambda: self.start_check_all_keys())
+        self.btn_reset_quota.clicked.connect(self._reset_quota_counters)
+        self.txt_ai_keys.textChanged.connect(self._refresh_key_quota_table)
         self.btn_discover_models.clicked.connect(self._discover_live_models)
         self.btn_add_provider_preset.clicked.connect(self._add_provider_from_preset)
         self.btn_edit_provider.clicked.connect(self._edit_selected_provider)
@@ -936,6 +1052,7 @@ class SettingsView(QWidget):
         self.btn_verify_backup.clicked.connect(self._verify_backup)
         self.btn_restore_backup.clicked.connect(self._restore_backup)
 
+        install_wheel_guard(self)
         self.reload()
 
     def reload(self) -> None:
@@ -975,11 +1092,17 @@ class SettingsView(QWidget):
         self.cmb_ai_model.setCurrentText(cfg.ai.model or DEFAULT_GEMINI_MODEL)
         self._sync_model_routing_ui()
         self.spin_ai_delay.setValue(float(getattr(cfg.ai, "request_delay_seconds", 2.0)))
+        self.txt_ai_keys.blockSignals(True)
         self.txt_ai_keys.setPlainText("\n".join(cfg.ai.api_keys))
+        self.txt_ai_keys.blockSignals(False)
         self._provider_entries = cfg.ai.get_provider_entries()
         self._reload_providers_table()
+        self._refresh_key_quota_table()
 
         self.chk_watch_enabled.setChecked(cfg.automation.watch_enabled)
+        self.spin_watch_poll_seconds.setValue(
+            max(15, int(round(float(cfg.automation.polling_interval_seconds or DEFAULT_POLLING_FALLBACK_SECONDS))))
+        )
         self.txt_inbox_dir.setText(cfg.automation.inbox_dir or "")
         self.txt_project_dirs.setPlainText("\n".join(cfg.automation.project_dirs))
         self.chk_minimize_to_tray.setChecked(cfg.tray.minimize_to_tray)
@@ -1002,6 +1125,9 @@ class SettingsView(QWidget):
         self.cmb_log_level.setCurrentIndex(max(0, idx_lvl))
         font_pt = int(self.settings_service.get_ui_setting("font_size_pt", 10) or 10)
         self.spin_font_size.setValue(font_pt)
+        self.chk_auto_link_references.setChecked(
+            bool(getattr(cfg, "auto_link_references_on_scan", False))
+        )
         self.chk_skip_online_only.setChecked(cfg.watcher.skip_online_only_files)
 
         self._reload_custom_rules()
@@ -1081,6 +1207,8 @@ class SettingsView(QWidget):
                 self.tbl_providers.setItem(r, c, it)
         if self._provider_entries and self.tbl_providers.currentRow() < 0:
             self.tbl_providers.selectRow(0)
+        if hasattr(self, "tbl_key_quota"):
+            self._refresh_key_quota_table()
 
     def _persist_providers_to_config(self) -> None:
         cfg = self.settings_service.get_config()
@@ -1424,6 +1552,7 @@ class SettingsView(QWidget):
             QMessageBox.critical(self, "Lỗi khôi phục dữ liệu", str(exc))
             return
 
+        install_wheel_guard(self)
         self.reload()
         self.database_restored.emit()
         QMessageBox.information(
@@ -1469,18 +1598,183 @@ class SettingsView(QWidget):
             self.lbl_tess_status.setText(st.error_message or "OCR Engine chưa sẵn sàng.")
 
     def is_checking_ai(self) -> bool:
+        worker_running = self._key_check_worker is not None and self._key_check_worker.isRunning()
         return (
-            self._ai_check_slot.is_loading()
+            worker_running
+            or self._ai_check_slot.is_loading()
             or self._discover_slot.is_loading()
             or self._bulk_import_slot.is_loading()
             or self._provider_test_slot.is_loading()
         )
 
     def shutdown_async(self) -> None:
+        if self._key_check_worker is not None:
+            self._key_check_worker.request_cancel()
+            if self._key_check_worker.isRunning():
+                self._key_check_worker.wait(3000)
+            self._key_check_worker = None
         self._ai_check_slot.shutdown()
         self._discover_slot.shutdown()
         self._bulk_import_slot.shutdown()
         self._provider_test_slot.shutdown()
+
+    def _refresh_key_quota_table(self) -> None:
+        """Populate Per-Key Quota & Status table for 100% of pasted Gemini keys + configured external provider keys."""
+        tracker = get_quota_tracker()
+        gemini_keys = parse_api_keys(self.txt_ai_keys.toPlainText())
+        cfg_preview = self.settings_service.get_config().ai
+        entries: list[KeyQuotaEntry] = []
+        for k in gemini_keys:
+            entries.append(tracker.get_snapshot("gemini", "Google Gemini", k))
+        for p_ent in self._provider_entries:
+            if not p_ent.requires_api_key and not p_ent.api_keys:
+                entries.append(tracker.get_snapshot(p_ent.id, p_ent.name, ""))
+            else:
+                for k in parse_api_keys(p_ent.api_keys):
+                    entries.append(tracker.get_snapshot(p_ent.id, p_ent.name, k))
+        del cfg_preview
+
+        self.tbl_key_quota.setRowCount(len(entries))
+        for r, ent in enumerate(entries):
+            self._set_quota_table_row(r, ent)
+
+    def _set_quota_table_row(self, row: int, ent: KeyQuotaEntry) -> None:
+        if row < 0 or row >= self.tbl_key_quota.rowCount():
+            return
+        vals = [
+            f"#{row + 1} | {ent.masked_key}",
+            ent.provider_name,
+            ent.status,
+            str(ent.calls_today),
+            ent.format_quota_remaining(),
+            ent.last_error or "—",
+        ]
+        for c, val in enumerate(vals):
+            it = QTableWidgetItem(val)
+            it.setToolTip(val)
+            if c == 2:
+                if ent.status == STATUS_READY:
+                    it.setForeground(Qt.GlobalColor.darkGreen)
+                elif ent.status == STATUS_RATE_LIMITED:
+                    it.setForeground(Qt.GlobalColor.darkYellow)
+                elif ent.status == STATUS_ERROR:
+                    it.setForeground(Qt.GlobalColor.red)
+            self.tbl_key_quota.setItem(row, c, it)
+
+    def _reset_quota_counters(self) -> None:
+        get_quota_tracker().reset_daily_counters()
+        self._refresh_key_quota_table()
+        self.lbl_quota_progress.setStyleSheet("color: #137333; font-size: 8.5pt; font-weight: 600;")
+        self.lbl_quota_progress.setText("Đã đặt lại bộ đếm Quota & trạng thái lỗi về 0.")
+
+    def start_check_all_keys(
+        self,
+        *,
+        check_fn: KeyCheckFn | None = None,
+        timeout_seconds: int = API_TEST_TIMEOUT_SECONDS,
+    ) -> ApiKeyCheckWorker | None:
+        """Validate 100% of pasted Gemini & external provider keys in background QThread (4 workers, non-blocking)."""
+        if self._key_check_worker is not None and self._key_check_worker.isRunning():
+            self._key_check_worker.request_cancel()
+            self._key_check_worker.wait(2000)
+
+        targets = build_key_check_targets(
+            self.txt_ai_keys.toPlainText(),
+            self._provider_entries,
+        )
+        self._refresh_key_quota_table()
+        if not targets:
+            self.lbl_quota_progress.setStyleSheet("color: #B06000; font-size: 8.5pt; font-weight: 600;")
+            self.lbl_quota_progress.setText("Chưa có API Key nào để kiểm tra.")
+            self.lbl_ai_status.setStyleSheet("color: #C5221F; font-weight: 600;")
+            self.lbl_ai_status.setText("Chưa nhập API Key nào.")
+            return None
+
+        total = len(targets)
+        for r in range(min(total, self.tbl_key_quota.rowCount())):
+            st_item = self.tbl_key_quota.item(r, 2)
+            if st_item is not None:
+                st_item.setText(STATUS_CHECKING)
+
+        self.btn_check_all_keys.setEnabled(False)
+        self.btn_check_all_keys.setText(f"Đang kiểm tra 0/{total}...")
+        self.btn_check_ai.setEnabled(False)
+        self.lbl_quota_progress.setStyleSheet("color: #1B5E9E; font-size: 8.5pt; font-weight: 600;")
+        self.lbl_quota_progress.setText(f"Đang kiểm tra song song {total} API Key (4 luồng nền)...")
+
+        model = self.cmb_ai_model.currentText().strip() or DEFAULT_GEMINI_MODEL
+        routing_mode = str(self.cmb_ai_routing_mode.currentData() or AUTO_MODEL_ROUTING_MODE)
+        worker = ApiKeyCheckWorker(
+            targets,
+            gemini_model=model,
+            model_routing_mode=routing_mode,
+            timeout_seconds=timeout_seconds,
+            max_workers=4,
+            check_fn=check_fn,
+            parent=self,
+        )
+        self._key_check_worker = worker
+        done_counter = {"n": 0, "ok": 0}
+
+        def _on_key_checked(outcome: KeyCheckOutcome) -> None:
+            done_counter["n"] += 1
+            if outcome.ok:
+                done_counter["ok"] += 1
+            ent = get_quota_tracker().get_snapshot(
+                outcome.provider_id, outcome.provider_name, outcome.api_key
+            )
+            self._set_quota_table_row(outcome.row_index, ent)
+            self.btn_check_all_keys.setText(f"Đang kiểm tra {done_counter['n']}/{total}...")
+            self.lbl_quota_progress.setText(
+                f"Đã kiểm tra {done_counter['n']}/{total} key ({done_counter['ok']} sẵn sàng)..."
+            )
+
+        def _on_summary(outcomes: list[KeyCheckOutcome]) -> None:
+            self.btn_check_all_keys.setEnabled(True)
+            self.btn_check_all_keys.setText("🔍 Kiểm tra toàn bộ Key")
+            self.btn_check_ai.setEnabled(True)
+            self.btn_check_ai.setText("Kiểm tra kết nối API")
+            ok_cnt = sum(1 for o in outcomes if o.ok)
+            rl_cnt = sum(1 for o in outcomes if o.status_label == STATUS_RATE_LIMITED)
+            err_cnt = len(outcomes) - ok_cnt - rl_cnt
+            color = "#137333" if ok_cnt > 0 else "#C5221F"
+            self.lbl_quota_progress.setStyleSheet(f"color: {color}; font-size: 8.5pt; font-weight: 600;")
+            self.lbl_quota_progress.setText(
+                f"Hoàn tất {len(outcomes)} key: {ok_cnt} Sẵn sàng | {rl_cnt} Hết quota (429) | {err_cnt} Lỗi."
+            )
+            first_ok = next((o for o in outcomes if o.ok), None)
+            if first_ok is not None:
+                self.lbl_ai_status.setStyleSheet("color: #137333; font-weight: 600;")
+                self.lbl_ai_status.setText(
+                    f"Sẵn sàng {ok_cnt}/{len(outcomes)} API Key ({first_ok.provider_name} — {first_ok.model or model})."
+                )
+                self.ai_check_finished.emit(
+                    GeminiConnectionStatus(
+                        ok=True,
+                        message=first_ok.message,
+                        model=first_ok.model or model,
+                        keys_tested=len(outcomes),
+                        working_key_index=first_ok.row_index + 1,
+                    )
+                )
+            else:
+                first_err = outcomes[0].message if outcomes else "Không kết nối được API Key nào."
+                self.lbl_ai_status.setStyleSheet("color: #C5221F; font-weight: 600;")
+                self.lbl_ai_status.setText(first_err)
+                self.ai_check_finished.emit(
+                    GeminiConnectionStatus(
+                        ok=False,
+                        message=first_err,
+                        model=model,
+                        keys_tested=len(outcomes),
+                    )
+                )
+            self.all_keys_checked.emit(outcomes)
+
+        worker.key_checked.connect(_on_key_checked)
+        worker.summary_ready.connect(_on_summary)
+        worker.start()
+        return worker
 
     def _show_api_key_guide(self) -> None:
         dlg = ApiKeyGuideDialog(self)
@@ -1569,6 +1863,7 @@ class SettingsView(QWidget):
         cfg.ai.api_keys = parse_api_keys(self.txt_ai_keys.toPlainText())
         cfg.ai.set_provider_entries(self._provider_entries)
         cfg.automation.watch_enabled = self.chk_watch_enabled.isChecked()
+        cfg.automation.polling_interval_seconds = float(self.spin_watch_poll_seconds.value())
         cfg.automation.inbox_dir = self.txt_inbox_dir.text().strip() or None
         cfg.automation.project_dirs = [
             ln.strip() for ln in self.txt_project_dirs.toPlainText().splitlines() if ln.strip()
@@ -1581,8 +1876,10 @@ class SettingsView(QWidget):
             self.slider_smart_confidence.value() / 100.0, 2
         )
         cfg.logging.level = self.cmb_log_level.currentText()
+        cfg.auto_link_references_on_scan = self.chk_auto_link_references.isChecked()
         cfg.watcher.skip_online_only_files = self.chk_skip_online_only.isChecked()
         self.settings_service.save_config()
+        self._refresh_key_quota_table()
 
         font_pt = self.spin_font_size.value()
         self.settings_service.set_ui_setting("font_size_pt", font_pt)

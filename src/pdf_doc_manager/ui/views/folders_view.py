@@ -42,6 +42,7 @@ from pdf_doc_manager.domain.models import (
     format_scan_timestamp,
 )
 from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
+from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.ui.workers.async_runner import (
     MAX_UI_BATCH_ROWS,
     UiTaskSlot,
@@ -155,6 +156,7 @@ class FolderProjectConfigDialog(QDialog):
         self.btn_save.clicked.connect(self.accept)
         self.btn_cancel.clicked.connect(self.reject)
         self._sync_project_mode()
+        install_wheel_guard(self)
 
     def _sync_project_mode(self) -> None:
         use_existing = self.rad_existing_project.isChecked() and self.cmb_existing_project.count() > 0
@@ -402,6 +404,7 @@ class FoldersView(QWidget):
         self.btn_scan_full.clicked.connect(lambda: self._emit_scan(True))
         self.btn_extract_ocr.clicked.connect(self._emit_extract_ocr)
         self.btn_retry_err.clicked.connect(self._emit_retry_failed)
+        install_wheel_guard(self)
 
     def is_loading(self) -> bool:
         return self._task_slot.is_loading()

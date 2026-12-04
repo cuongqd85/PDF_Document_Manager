@@ -38,6 +38,7 @@ reports/
 build/
 dist/
 release/
+_qa_audit/
 *.zip
 *.spec.bak
 *.exe

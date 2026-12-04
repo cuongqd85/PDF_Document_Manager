@@ -1,4 +1,4 @@
-# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.3.1
+﻿# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.3.1
 # Builds Slim PyInstaller --onedir Portable distribution (zero Playwright) + bundled Tesseract 5 + release_manifest.json + ZIP.
 # Compatible with Windows PowerShell 5.1.
 
@@ -14,7 +14,17 @@ if (-not (Test-Path $VenvPython)) {
     throw "Khong tim thay Python venv tai $VenvPython"
 }
 
-Write-Host "[1/6] Kiem tra PyInstaller..." -ForegroundColor Cyan
+Write-Host "[0/7] Chay cong kiem dinh QA Preflight truoc khi dong goi..." -ForegroundColor Cyan
+$QaAuditScript = Join-Path $ProjectRoot "scripts\qa_preflight_audit.py"
+if (-not (Test-Path $QaAuditScript)) {
+    throw "Khong tim thay script kiem dinh bat buoc: $QaAuditScript"
+}
+& $VenvPython $QaAuditScript
+if ($LASTEXITCODE -ne 0) {
+    throw "QA Preflight Audit that bai ($LASTEXITCODE) — DUNG DONG GOI!"
+}
+
+Write-Host "[1/7] Kiem tra PyInstaller..." -ForegroundColor Cyan
 & $VenvPython -m PyInstaller --version
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller chua duoc cai dat trong .venv."

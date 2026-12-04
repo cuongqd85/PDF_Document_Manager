@@ -74,20 +74,7 @@ from pdf_doc_manager.constants import (
 )
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
-from pdf_doc_manager.ui.views.about_view import create_about_donate_widget
 from pdf_doc_manager.ui.views.dashboard_view import DashboardView
-from pdf_doc_manager.ui.views.document_detail_dialog import DocumentDetailDialog
-from pdf_doc_manager.ui.views.documents_view import DocumentsView, RenamePreviewDialog
-from pdf_doc_manager.ui.views.export_excel_dialog import ExcelExportDialog
-from pdf_doc_manager.ui.views.folders_view import FoldersView
-from pdf_doc_manager.ui.views.rename_view import RenameView
-from pdf_doc_manager.ui.views.review_view import ReviewView
-from pdf_doc_manager.ui.views.search_view import SearchView
-from pdf_doc_manager.ui.views.settings_view import (
-    MultiKeyOnboardingDialog,
-    SettingsView,
-)
-from pdf_doc_manager.ui.views.statistics_view import StatisticsView
 from pdf_doc_manager.ui.widgets.job_progress_panel import JobProgressPanel
 from pdf_doc_manager.ui.widgets.notification_drawer import (
     ProjectNotificationCenterDrawer,
@@ -96,6 +83,7 @@ from pdf_doc_manager.ui.widgets.pdf_viewer import (
     MAX_PDF_PAGE_CACHE_SIZE,
     LruPdfPageImageCache,
 )
+from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.ui.workers.async_runner import (
     UiTaskSlot,
     wait_ui_thread_pool_done,
@@ -141,12 +129,12 @@ class MainWindow(QMainWindow):
 
     IDX_DASHBOARD = 0
     IDX_DOCUMENTS = 1
-    IDX_SEARCH = 2
-    IDX_REVIEW = 3
-    IDX_RENAME = 4
-    IDX_FOLDERS = 5
-    IDX_STATS = 6
-    IDX_SETTINGS = 7
+    IDX_SEARCH = 1  # Merged into Danh mục văn bản (unified FTS5 + metadata filter bar)
+    IDX_REVIEW = 2
+    IDX_RENAME = 3
+    IDX_FOLDERS = 4
+    IDX_STATS = 5
+    IDX_SETTINGS = 6
 
     def __init__(
         self,
@@ -399,7 +387,6 @@ class MainWindow(QMainWindow):
         nav_defs = [
             (self.IDX_DASHBOARD, "DASHBOARD"),
             (self.IDX_DOCUMENTS, "DANH MỤC VĂN BẢN"),
-            (self.IDX_SEARCH, "TÌM KIẾM"),
             (self.IDX_REVIEW, "REVIEW & LIÊN KẾT VB"),
             (self.IDX_RENAME, "ĐỔI TÊN & LƯU TRỮ"),
             (self.IDX_FOLDERS, "THƯ MỤC QUÉT"),
@@ -421,41 +408,25 @@ class MainWindow(QMainWindow):
         sl.addWidget(self.btn_about)
         body.addWidget(sidebar)
 
+        # Lazy View Instantiation: construct ONLY DashboardView at startup; build other tabs on first click!
         self.stack = QStackedWidget()
         self.dashboard_view = DashboardView(self.stats_service)
-        self.documents_view = DocumentsView(self.doc_service)
-        self.search_view = SearchView(self.search_service)
-        self.review_view = ReviewView(
-            self.doc_service,
-            self.review_service,
-            self.settings_service.list_projects,
-            page_cache=self.pdf_page_cache,
-            reference_linker=self.reference_linker,
-        )
-        self.rename_view = RenameView(
-            self.doc_service,
-            self.settings_service,
-            suppress_cb=self.folder_watcher._suppress_path,
-        )
-        self.folders_view = FoldersView(self.folder_service)
-        self.statistics_view = StatisticsView(self.stats_service)
-        self.settings_view = SettingsView(
-            self.settings_service,
-            backup_service=self.backup_service,
-            is_busy_provider=self.job_manager.is_busy,
-        )
-
-        for view in (
-            self.dashboard_view,
-            self.documents_view,
-            self.search_view,
-            self.review_view,
-            self.rename_view,
-            self.folders_view,
-            self.statistics_view,
-            self.settings_view,
+        self._instantiated_views: dict[int, QWidget] = {
+            self.IDX_DASHBOARD: self.dashboard_view,
+        }
+        self._lazy_placeholders: dict[int, QWidget] = {}
+        self.stack.addWidget(self.dashboard_view)
+        for lazy_idx in (
+            self.IDX_DOCUMENTS,
+            self.IDX_REVIEW,
+            self.IDX_RENAME,
+            self.IDX_FOLDERS,
+            self.IDX_STATS,
+            self.IDX_SETTINGS,
         ):
-            self.stack.addWidget(view)
+            ph = QWidget()
+            self._lazy_placeholders[lazy_idx] = ph
+            self.stack.addWidget(ph)
 
         body.addWidget(self.stack, 1)
 
@@ -482,6 +453,7 @@ class MainWindow(QMainWindow):
 
         self._init_system_tray()
         self._wire_signals()
+        install_wheel_guard(self)
         self.refresh_project_scope_options()
         self._load_persisted_notifications()
         self.apply_ai_queue_status(self.network_watcher.get_status_snapshot())
@@ -492,20 +464,158 @@ class MainWindow(QMainWindow):
             self.folder_watcher.start()
         self.network_watcher.start()
 
+    def _replace_stack_placeholder(self, index: int, widget: QWidget) -> None:
+        old = self.stack.widget(index)
+        if old is not None:
+            self.stack.removeWidget(old)
+            old.deleteLater()
+        self.stack.insertWidget(index, widget)
+        self._lazy_placeholders.pop(index, None)
+        self._instantiated_views[index] = widget
+
+    def _ensure_view(self, index: int) -> QWidget:
+        """Lazily instantiate a tab view on first navigation or property access."""
+        existing = self._instantiated_views.get(index)
+        if existing is not None:
+            return existing
+
+        scope_fids = list(self._active_folder_scope_ids) or None
+        if index == self.IDX_DOCUMENTS:
+            from pdf_doc_manager.ui.views.documents_view import DocumentsView
+
+            view = DocumentsView(self.doc_service, page_cache=self.pdf_page_cache)
+            view.document_activated.connect(lambda did: self.open_document_detail(did, 1))
+            view.ocr_requested.connect(self._enqueue_ocr_batch)
+            view.extract_requested.connect(self._enqueue_extract_batch)
+            view.delete_requested.connect(self._delete_documents)
+            view.rename_requested.connect(self._on_rename_documents_requested)
+            view.summarize_requested.connect(self._enqueue_summarize_batch)
+            view.requeue_ai_requested.connect(self._on_requeue_documents_for_ai)
+            view.open_rename_recommendation_requested.connect(
+                self.open_rename_recommendation_dialog
+            )
+            view.dismiss_rename_recommendation_requested.connect(
+                self.dismiss_rename_recommendations
+            )
+            view.export_excel_requested.connect(self._open_export_excel_dialog)
+            view.set_scope_folder_ids(scope_fids)
+            if self._pending_rename_recommendations:
+                view.set_rename_recommendations(self._pending_rename_recommendations)
+            self._replace_stack_placeholder(index, view)
+            return view
+
+        if index == self.IDX_REVIEW:
+            from pdf_doc_manager.ui.views.review_view import ReviewView
+
+            view = ReviewView(
+                self.doc_service,
+                self.review_service,
+                self.settings_service.list_projects,
+                page_cache=self.pdf_page_cache,
+                reference_linker=self.reference_linker,
+            )
+            view.review_updated.connect(self._on_data_mutated)
+            view.extract_requested.connect(lambda did: self._enqueue_extract_batch([did]))
+            view.ai_extract_requested.connect(self._enqueue_ai_extract_batch)
+            view.summarize_requested.connect(self._enqueue_summarize_batch)
+            view.set_scope_folder_ids(scope_fids)
+            self._replace_stack_placeholder(index, view)
+            return view
+
+        if index == self.IDX_RENAME:
+            from pdf_doc_manager.ui.views.rename_view import RenameView
+
+            view = RenameView(
+                self.doc_service,
+                self.settings_service,
+                suppress_cb=self.folder_watcher._suppress_path,
+            )
+            view.files_updated.connect(self._on_data_mutated)
+            view.set_scope_folder_ids(scope_fids)
+            self._replace_stack_placeholder(index, view)
+            return view
+
+        if index == self.IDX_FOLDERS:
+            from pdf_doc_manager.ui.views.folders_view import FoldersView
+
+            view = FoldersView(self.folder_service)
+            view.scan_folder_requested.connect(self._enqueue_scan_folder)
+            view.extract_folder_requested.connect(self._enqueue_extract_folder)
+            view.retry_failed_requested.connect(self._enqueue_retry_failed)
+            view.folders_changed.connect(self._on_data_mutated)
+            self._replace_stack_placeholder(index, view)
+            return view
+
+        if index == self.IDX_STATS:
+            from pdf_doc_manager.ui.views.statistics_view import StatisticsView
+
+            view = StatisticsView(self.stats_service)
+            view.stats_loaded.connect(self._apply_status_bar_stats)
+            view.drill_down_requested.connect(self._open_catalog_with_preset)
+            view.set_scope_folder_ids(scope_fids)
+            self._replace_stack_placeholder(index, view)
+            return view
+
+        if index == self.IDX_SETTINGS:
+            from pdf_doc_manager.ui.views.settings_view import SettingsView
+
+            view = SettingsView(
+                self.settings_service,
+                backup_service=self.backup_service,
+                is_busy_provider=self.job_manager.is_busy,
+            )
+            view.settings_saved.connect(self._on_settings_saved)
+            view.projects_changed.connect(self._on_data_mutated)
+            view.database_restored.connect(self._on_database_restored)
+            view.open_rename_tab_requested.connect(
+                lambda: self.navigate_to(self.IDX_RENAME)
+            )
+            view.restart_for_update_requested.connect(self.quit_application)
+            self._replace_stack_placeholder(index, view)
+            return view
+
+        return self.dashboard_view
+
+    @property
+    def documents_view(self):  # type: ignore[no-untyped-def]
+        return self._ensure_view(self.IDX_DOCUMENTS)
+
+    @property
+    def search_view(self):  # type: ignore[no-untyped-def]
+        """Backward-compatible alias pointing to unified Danh mục văn bản (FTS5 + metadata)."""
+        return self._ensure_view(self.IDX_DOCUMENTS)
+
+    @property
+    def review_view(self):  # type: ignore[no-untyped-def]
+        return self._ensure_view(self.IDX_REVIEW)
+
+    @property
+    def rename_view(self):  # type: ignore[no-untyped-def]
+        return self._ensure_view(self.IDX_RENAME)
+
+    @property
+    def folders_view(self):  # type: ignore[no-untyped-def]
+        return self._ensure_view(self.IDX_FOLDERS)
+
+    @property
+    def statistics_view(self):  # type: ignore[no-untyped-def]
+        return self._ensure_view(self.IDX_STATS)
+
+    @property
+    def settings_view(self):  # type: ignore[no-untyped-def]
+        return self._ensure_view(self.IDX_SETTINGS)
+
     def is_ui_loading(self) -> bool:
-        """Return True while any QThreadPool tab query, API check, or PDF page render is in flight."""
-        return (
-            self._kpi_slot.is_loading()
-            or self._ai_drain_slot.is_loading()
-            or self.dashboard_view.is_loading()
-            or self.documents_view.is_loading()
-            or self.search_view.is_loading()
-            or self.review_view.is_loading()
-            or self.rename_view.is_loading()
-            or self.folders_view.is_loading()
-            or self.statistics_view.is_loading()
-            or self.settings_view.is_checking_ai()
-        )
+        """Return True while any instantiated QThreadPool tab query, API check, or PDF render is in flight."""
+        if self._kpi_slot.is_loading() or self._ai_drain_slot.is_loading():
+            return True
+        for idx, view in self._instantiated_views.items():
+            if idx == self.IDX_SETTINGS:
+                if getattr(view, "is_checking_ai", lambda: False)():
+                    return True
+            elif getattr(view, "is_loading", lambda: False)():
+                return True
+        return False
 
     def _wire_signals(self) -> None:
         self.nav_group.idClicked.connect(self.navigate_to)
@@ -519,15 +629,12 @@ class MainWindow(QMainWindow):
         self.notification_drawer.mark_all_read_requested.connect(self.mark_all_project_notifications_read)
         self.notification_drawer.scan_sla_requested.connect(self.scan_and_notify_overdue_sla)
 
-        # Dashboard & Statistics share KPI sync with status bar
+        # Dashboard KPI sync & quick actions (DashboardView is the only eager view at startup)
         self.dashboard_view.stats_loaded.connect(self._apply_status_bar_stats)
-        self.statistics_view.stats_loaded.connect(self._apply_status_bar_stats)
-
-        # Dashboard quick actions
         self.dashboard_view.add_folder_requested.connect(self._quick_add_folder)
         self.dashboard_view.scan_requested.connect(self._quick_scan_first_or_prompt)
         self.dashboard_view.open_search_requested.connect(
-            lambda: self.navigate_to(self.IDX_SEARCH)
+            lambda: self.navigate_to(self.IDX_DOCUMENTS)
         )
         self.dashboard_view.open_review_requested.connect(
             lambda: self.navigate_to(self.IDX_REVIEW)
@@ -537,25 +644,10 @@ class MainWindow(QMainWindow):
             lambda did: self.open_document_detail(did, 1)
         )
 
-        # Catalog & Search
-        self.documents_view.document_activated.connect(
-            lambda did: self.open_document_detail(did, 1)
-        )
-        self.documents_view.ocr_requested.connect(self._enqueue_ocr_batch)
-        self.documents_view.extract_requested.connect(self._enqueue_extract_batch)
-        self.documents_view.delete_requested.connect(self._delete_documents)
-        self.documents_view.rename_requested.connect(self._on_rename_documents_requested)
-        self.documents_view.summarize_requested.connect(self._enqueue_summarize_batch)
-        self.documents_view.requeue_ai_requested.connect(self._on_requeue_documents_for_ai)
+        # Header banners & AI deferred queue
         self.btn_drain_ai_queue.clicked.connect(self.trigger_drain_ai_queue_async)
         self._ai_queue_status_signal.connect(self.apply_ai_queue_status)
         self._ai_queue_drained_signal.connect(self._on_ai_queue_drained)
-        self.documents_view.open_rename_recommendation_requested.connect(
-            self.open_rename_recommendation_dialog
-        )
-        self.documents_view.dismiss_rename_recommendation_requested.connect(
-            self.dismiss_rename_recommendations
-        )
         self.btn_open_rename_recommend.clicked.connect(
             self.open_rename_recommendation_dialog
         )
@@ -569,33 +661,7 @@ class MainWindow(QMainWindow):
         self.btn_dismiss_quota_alert.clicked.connect(
             lambda: self.quota_alert_banner.setVisible(False)
         )
-        self.documents_view.export_excel_requested.connect(self._open_export_excel_dialog)
-        self.search_view.document_activated.connect(self.open_document_detail)
 
-        # Review & Rename
-        self.review_view.review_updated.connect(self._on_data_mutated)
-        self.review_view.extract_requested.connect(
-            lambda did: self._enqueue_extract_batch([did])
-        )
-        self.review_view.ai_extract_requested.connect(self._enqueue_ai_extract_batch)
-        self.review_view.summarize_requested.connect(self._enqueue_summarize_batch)
-        self.rename_view.files_updated.connect(self._on_data_mutated)
-
-        # Folders & Background jobs
-        self.folders_view.scan_folder_requested.connect(self._enqueue_scan_folder)
-        self.folders_view.extract_folder_requested.connect(self._enqueue_extract_folder)
-        self.folders_view.retry_failed_requested.connect(self._enqueue_retry_failed)
-        self.folders_view.folders_changed.connect(self._on_data_mutated)
-
-        # Statistics drill-down & Settings
-        self.statistics_view.drill_down_requested.connect(self._open_catalog_with_preset)
-        self.settings_view.settings_saved.connect(self._on_settings_saved)
-        self.settings_view.projects_changed.connect(self._on_data_mutated)
-        self.settings_view.database_restored.connect(self._on_database_restored)
-        self.settings_view.open_rename_tab_requested.connect(
-            lambda: self.navigate_to(self.IDX_RENAME)
-        )
-        self.settings_view.restart_for_update_requested.connect(self.quit_application)
         self._watched_file_signal.connect(self._on_watched_file_processed)
         self.watcher_batch_completed.connect(self._on_watcher_batch_completed)
         self._completion_alert_signal.connect(self._on_completion_notified)
@@ -627,22 +693,24 @@ class MainWindow(QMainWindow):
 
     def _reload_tab_async(self, index: int) -> None:
         self._dirty_tabs.discard(index)
+        view = self._ensure_view(index)
         if index == self.IDX_DASHBOARD:
-            self.dashboard_view.refresh()
+            view.refresh()  # type: ignore[attr-defined]
         elif index == self.IDX_DOCUMENTS:
-            self.documents_view.reload()
+            view.reload()  # type: ignore[attr-defined]
         elif index == self.IDX_REVIEW:
-            self.review_view.reload()
+            view.reload()  # type: ignore[attr-defined]
         elif index == self.IDX_RENAME:
-            self.rename_view.reload()
+            view.reload()  # type: ignore[attr-defined]
         elif index == self.IDX_FOLDERS:
-            self.folders_view.reload()
+            view.reload()  # type: ignore[attr-defined]
         elif index == self.IDX_STATS:
-            self.statistics_view.refresh()
+            view.refresh()  # type: ignore[attr-defined]
         elif index == self.IDX_SETTINGS:
-            self.settings_view.reload()
+            view.reload()  # type: ignore[attr-defined]
 
     def navigate_to(self, index: int) -> None:
+        self._ensure_view(index)
         self.stack.setCurrentIndex(index)
         btn = self.nav_buttons.get(index)
         if btn:
@@ -761,10 +829,10 @@ class MainWindow(QMainWindow):
         self._active_project_scope_label = project_label
 
         self.dashboard_view.set_scope_folder_ids(clean_fids or None, project_label=project_label)
-        self.documents_view.set_scope_folder_ids(clean_fids or None)
-        self.review_view.set_scope_folder_ids(clean_fids or None)
-        self.rename_view.set_scope_folder_ids(clean_fids or None)
-        self.statistics_view.set_scope_folder_ids(clean_fids or None)
+        for idx_sc in (self.IDX_DOCUMENTS, self.IDX_REVIEW, self.IDX_RENAME, self.IDX_STATS):
+            v_sc = self._instantiated_views.get(idx_sc)
+            if v_sc is not None:
+                v_sc.set_scope_folder_ids(clean_fids or None)  # type: ignore[attr-defined]
 
         self._dirty_tabs.update(
             {
@@ -862,12 +930,13 @@ class MainWindow(QMainWindow):
             preset["folder_id"] = eff_fids[0]
         if item.overdue_count > 0 and item.new_docs_count == 0:
             # Open Review & Correspondence view filtered directly to this project's overdue docs
+            rv = self._ensure_view(self.IDX_REVIEW)
             self.stack.setCurrentIndex(self.IDX_REVIEW)
             btn = self.nav_buttons.get(self.IDX_REVIEW)
             if btn:
                 btn.setChecked(True)
             self._dirty_tabs.discard(self.IDX_REVIEW)
-            self.review_view.apply_notification_filter(
+            rv.apply_notification_filter(  # type: ignore[attr-defined]
                 folder_id=item.folder_id,
                 folder_ids=eff_fids or None,
                 reply_status=REPLY_STATUS_OVERDUE,
@@ -882,7 +951,8 @@ class MainWindow(QMainWindow):
     def refresh_all_data(self) -> None:
         """Mark background tabs dirty and reload only the active tab + KPI summary on QThreadPool."""
         self.refresh_project_scope_options()
-        self.documents_view.mark_filter_options_dirty()
+        if self.IDX_DOCUMENTS in self._instantiated_views:
+            self._instantiated_views[self.IDX_DOCUMENTS].mark_filter_options_dirty()  # type: ignore[attr-defined]
         self._dirty_tabs.update(
             {
                 self.IDX_DASHBOARD,
@@ -906,7 +976,8 @@ class MainWindow(QMainWindow):
 
     def _on_data_mutated(self) -> None:
         self.refresh_project_scope_options()
-        self.documents_view.mark_filter_options_dirty()
+        if self.IDX_DOCUMENTS in self._instantiated_views:
+            self._instantiated_views[self.IDX_DOCUMENTS].mark_filter_options_dirty()  # type: ignore[attr-defined]
         self._dirty_tabs.update(
             {
                 self.IDX_DASHBOARD,
@@ -930,24 +1001,32 @@ class MainWindow(QMainWindow):
 
     def _on_database_restored(self) -> None:
         self.pdf_page_cache.clear()
-        self.settings_view.reload()
+        if self.IDX_SETTINGS in self._instantiated_views:
+            self._instantiated_views[self.IDX_SETTINGS].reload()  # type: ignore[attr-defined]
         self.refresh_all_data()
 
     def _on_global_search(self) -> None:
         q = self.txt_global_search.text().strip()
-        self.navigate_to(self.IDX_SEARCH)
-        if q:
-            self.search_view.run_query(q)
-
-    def _open_catalog_with_preset(self, preset: dict[str, object]) -> None:
+        dv = self._ensure_view(self.IDX_DOCUMENTS)
         self.stack.setCurrentIndex(self.IDX_DOCUMENTS)
         btn = self.nav_buttons.get(self.IDX_DOCUMENTS)
         if btn:
             btn.setChecked(True)
         self._dirty_tabs.discard(self.IDX_DOCUMENTS)
-        self.documents_view.apply_preset_filter(preset)
+        dv.run_fts_query(q)  # type: ignore[attr-defined]
+
+    def _open_catalog_with_preset(self, preset: dict[str, object]) -> None:
+        dv = self._ensure_view(self.IDX_DOCUMENTS)
+        self.stack.setCurrentIndex(self.IDX_DOCUMENTS)
+        btn = self.nav_buttons.get(self.IDX_DOCUMENTS)
+        if btn:
+            btn.setChecked(True)
+        self._dirty_tabs.discard(self.IDX_DOCUMENTS)
+        dv.apply_preset_filter(preset)  # type: ignore[attr-defined]
 
     def open_document_detail(self, document_id: int, page: int = 1) -> None:
+        from pdf_doc_manager.ui.views.document_detail_dialog import DocumentDetailDialog
+
         dlg = DocumentDetailDialog(
             self.doc_service,
             document_id,
@@ -961,6 +1040,8 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _open_export_excel_dialog(self) -> None:
+        from pdf_doc_manager.ui.views.export_excel_dialog import ExcelExportDialog
+
         sort_by, sort_desc = self.documents_view.current_sort()
         dlg = ExcelExportDialog(
             self.excel_export_service,
@@ -1125,7 +1206,8 @@ class MainWindow(QMainWindow):
                 return
             self.config.auto_rename.set_mode(RENAME_MODE_MANUAL)
             self.settings_service.save_config()
-            self.settings_view.reload()
+            if self.IDX_SETTINGS in self._instantiated_views:
+                self._instantiated_views[self.IDX_SETTINGS].reload()  # type: ignore[attr-defined]
 
         previews = self.doc_service.preview_standardized_renames(
             unique_ids,
@@ -1133,6 +1215,8 @@ class MainWindow(QMainWindow):
         )
         if not previews:
             return
+        from pdf_doc_manager.ui.views.documents_view import RenamePreviewDialog
+
         dlg = RenamePreviewDialog(previews, parent=self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1296,6 +1380,8 @@ class MainWindow(QMainWindow):
 
     def build_about_dialog(self) -> QDialog:
         """Create the About & Copyright modal dialog with embedded donation QR."""
+        from pdf_doc_manager.ui.views.about_view import create_about_donate_widget
+
         dlg = QDialog(self)
         dlg.setWindowTitle(f"Giới thiệu & Bản quyền — {APP_NAME} v{APP_VERSION}")
         dlg.setMinimumWidth(620)
@@ -1396,8 +1482,10 @@ class MainWindow(QMainWindow):
             and not self._multi_key_onboarding_shown
         )
 
-    def build_multi_key_onboarding_dialog(self) -> MultiKeyOnboardingDialog:
+    def build_multi_key_onboarding_dialog(self) -> object:
         """Create the Multi-Key onboarding dialog with 3-5 Project API Key instructions."""
+        from pdf_doc_manager.ui.views.settings_view import MultiKeyOnboardingDialog
+
         return MultiKeyOnboardingDialog(self)
 
     def show_multi_key_onboarding_dialog(self, *, force: bool = False) -> bool:
@@ -1463,7 +1551,8 @@ class MainWindow(QMainWindow):
     def _sync_rename_recommendation_banners(self) -> None:
         actionable = [it for it in self._pending_rename_recommendations if it.will_rename]
         self._pending_rename_recommendations = actionable
-        self.documents_view.set_rename_recommendations(actionable)
+        if self.IDX_DOCUMENTS in self._instantiated_views:
+            self._instantiated_views[self.IDX_DOCUMENTS].set_rename_recommendations(actionable)  # type: ignore[attr-defined]
         if not actionable:
             self.watcher_recommend_banner.setVisible(False)
             self.lbl_watcher_recommend.clear()
@@ -1505,6 +1594,8 @@ class MainWindow(QMainWindow):
         self._pending_rename_recommendations = fresh_recs
         self._sync_rename_recommendation_banners()
 
+        from pdf_doc_manager.ui.views.documents_view import RenamePreviewDialog
+
         dlg = RenamePreviewDialog(fresh_recs, parent=self, is_recommendation=True)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             self.dismiss_rename_recommendations()
@@ -1517,8 +1608,9 @@ class MainWindow(QMainWindow):
             suppress_cb=self.folder_watcher._suppress_path,
         )
         self.dismiss_rename_recommendations()
-        self.documents_view.mark_filter_options_dirty()
-        self.documents_view.reload(refresh_filters=True)
+        if self.IDX_DOCUMENTS in self._instantiated_views:
+            self._instantiated_views[self.IDX_DOCUMENTS].mark_filter_options_dirty()  # type: ignore[attr-defined]
+            self._instantiated_views[self.IDX_DOCUMENTS].reload(refresh_filters=True)  # type: ignore[attr-defined]
         self.refresh_all_data()
         summary_msg = (
             f"Đã duyệt đổi tên chuẩn {renamed_cnt} tệp (bỏ qua an toàn: {skipped_cnt} tệp)."
@@ -1570,11 +1662,14 @@ class MainWindow(QMainWindow):
         if not unique_ids:
             return
 
-        # Immediately refresh DocumentsView & active tabs without requiring manual "Làm mới"
+        # Immediately refresh active tabs & instantiated DocumentsView without requiring manual "Làm mới"
         self.refresh_all_data()
-        if self.stack.currentIndex() != self.IDX_DOCUMENTS:
+        if (
+            self.stack.currentIndex() != self.IDX_DOCUMENTS
+            and self.IDX_DOCUMENTS in self._instantiated_views
+        ):
             self._dirty_tabs.discard(self.IDX_DOCUMENTS)
-            self.documents_view.reload(refresh_filters=True)
+            self._instantiated_views[self.IDX_DOCUMENTS].reload(refresh_filters=True)  # type: ignore[attr-defined]
 
         new_recs: list[RenamePreviewItem] = []
         if (
@@ -1683,14 +1778,10 @@ class MainWindow(QMainWindow):
         self.network_watcher.queue_drained.disconnect(self._ai_queue_drained_signal.emit)
         self._ai_drain_slot.shutdown()
         self._kpi_slot.shutdown()
-        self.dashboard_view.shutdown_async()
-        self.documents_view.shutdown_async()
-        self.search_view.shutdown_async()
-        self.review_view.shutdown_async()
-        self.rename_view.shutdown_async()
-        self.folders_view.shutdown_async()
-        self.statistics_view.shutdown_async()
-        self.settings_view.shutdown_async()
+        for view in list(self._instantiated_views.values()):
+            shutdown_fn = getattr(view, "shutdown_async", None)
+            if callable(shutdown_fn):
+                shutdown_fn()
         self.network_watcher.stop()
         self.folder_watcher.stop()
         self.tray_icon.hide()

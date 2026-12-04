@@ -489,15 +489,36 @@ class ReferenceLinker:
 
         return citations
 
-    def relink_all_documents(self, *, today: date | None = None) -> dict[str, int]:
-        """Re-index citations for all indexed documents and refresh all links & reply statuses."""
-        with self.db.read_connection() as conn:
-            doc_ids = [
-                int(r["id"])
-                for r in conn.execute("SELECT id FROM documents ORDER BY id ASC").fetchall()
-            ]
+    def relink_documents(
+        self,
+        doc_ids: list[int] | None = None,
+        *,
+        folder_ids: list[int] | None = None,
+        today: date | None = None,
+    ) -> dict[str, int]:
+        """Re-index citations for selected `doc_ids`, a scoped project's `folder_ids`, or all indexed documents."""
+        if doc_ids is not None:
+            target_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
+        elif folder_ids:
+            clean_fids = [int(fid) for fid in dict.fromkeys(folder_ids) if fid is not None]
+            placeholders = ",".join("?" for _ in clean_fids)
+            with self.db.read_connection() as conn:
+                target_ids = [
+                    int(r["id"])
+                    for r in conn.execute(
+                        f"SELECT id FROM documents WHERE folder_id IN ({placeholders}) ORDER BY id ASC",
+                        tuple(clean_fids),
+                    ).fetchall()
+                ]
+        else:
+            with self.db.read_connection() as conn:
+                target_ids = [
+                    int(r["id"])
+                    for r in conn.execute("SELECT id FROM documents ORDER BY id ASC").fetchall()
+                ]
+
         total_citations = 0
-        for did in doc_ids:
+        for did in target_ids:
             cits = self.index_document_references(did, today=today, refresh_statuses=False)
             total_citations += len(cits)
         with self.db.transaction() as conn:
@@ -508,11 +529,20 @@ class ReferenceLinker:
                 ).fetchone()[0]
             )
         return {
-            "documents_scanned": len(doc_ids),
+            "documents_scanned": len(target_ids),
             "citations_extracted": total_citations,
             "links_resolved": resolved_cnt,
             **status_stats,
         }
+
+    def relink_all_documents(
+        self,
+        *,
+        folder_ids: list[int] | None = None,
+        today: date | None = None,
+    ) -> dict[str, int]:
+        """Re-index citations for all indexed documents (or scoped `folder_ids`) and refresh links & reply statuses."""
+        return self.relink_documents(None, folder_ids=folder_ids, today=today)
 
     def get_reference_chain(self, document_id: int) -> ReferenceChainSummary:
         """Load both outgoing citations (parents) and incoming replies/citations (children) for `document_id`."""

@@ -9,7 +9,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-import cv2
 import numpy as np
 
 from pdf_doc_manager.config import OcrConfig
@@ -395,6 +394,8 @@ class WinRtOcrEngine:
                     f"Windows OCR thiếu gói ngôn ngữ: {', '.join(missing) or language}."
                 ),
             )
+
+        import cv2
 
         arr = np.frombuffer(image_bytes, dtype=np.uint8)
         decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -48,13 +49,165 @@ from pdf_doc_manager.constants import (
 from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
 from pdf_doc_manager.domain.enums import AuditActionType, FileSyncState
 from pdf_doc_manager.domain.models import AuditLogEntry, DocumentRecord
+from pdf_doc_manager.ui.widgets.collapsible_box import CollapsibleBox
 from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
 from pdf_doc_manager.ui.widgets.project_tree_manager import SmartProjectFilingPanel
+from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.ui.workers.async_runner import (
     MAX_UI_BATCH_ROWS,
     UiTaskSlot,
     suspend_widget_updates,
 )
+
+
+class RenameFullScreenDialog(QDialog):
+    """Full-screen pop-out dialog showing the complete editable file rename preview table."""
+
+    def __init__(
+        self,
+        source_table: QTableWidget,
+        *,
+        show_archive_col: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._source_table = source_table
+        self.setWindowTitle("Xem toàn bộ danh sách Đổi tên & Lưu trữ (Toàn màn hình)")
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowMinimizeButtonHint
+        )
+        self.resize(1240, 720)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(8)
+
+        top = QHBoxLayout()
+        lbl = QLabel("Danh sách đầy đủ Đổi tên chuẩn (Nhấp đúp cột Tên đích để chỉnh sửa)")
+        lbl.setStyleSheet("font-size: 13pt; font-weight: 700; color: #1B3A5C;")
+        self.txt_filter = QLineEdit()
+        self.txt_filter.setPlaceholderText("Lọc nhanh tên file gốc / tên đích...")
+        self.txt_filter.setMinimumWidth(240)
+        self.btn_sel_all = QPushButton("Chọn tất cả [✓]")
+        self.btn_sel_none = QPushButton("Bỏ chọn")
+        top.addWidget(lbl)
+        top.addStretch(1)
+        top.addWidget(self.txt_filter)
+        top.addWidget(self.btn_sel_all)
+        top.addWidget(self.btn_sel_none)
+        root.addLayout(top)
+
+        self.tbl_full = QTableWidget(source_table.rowCount(), 5)
+        self.tbl_full.setHorizontalHeaderLabels(
+            [
+                "Chọn",
+                "Tên file gốc (Hiện tại)",
+                "Tên file đích (Nhấp đúp để chỉnh sửa)",
+                "Thư mục lưu trữ Ban QLDA",
+                "Trạng thái",
+            ]
+        )
+        self.tbl_full.setAlternatingRowColors(True)
+        self.tbl_full.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_full.verticalHeader().setVisible(False)
+        hdr = self.tbl_full.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.tbl_full.setColumnHidden(3, not show_archive_col)
+
+        for r in range(source_table.rowCount()):
+            src_chk = source_table.item(r, 0)
+            chk = QTableWidgetItem()
+            chk.setFlags(
+                Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsUserCheckable
+                | Qt.ItemFlag.ItemIsSelectable
+            )
+            chk.setCheckState(
+                src_chk.checkState() if src_chk is not None else Qt.CheckState.Unchecked
+            )
+            chk.setData(Qt.ItemDataRole.UserRole, r)
+            self.tbl_full.setItem(r, 0, chk)
+
+            src_orig = source_table.item(r, 1)
+            it_orig = QTableWidgetItem(src_orig.text() if src_orig else "")
+            it_orig.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self.tbl_full.setItem(r, 1, it_orig)
+
+            src_tgt = source_table.item(r, 2)
+            it_tgt = QTableWidgetItem(src_tgt.text() if src_tgt else "")
+            it_tgt.setFlags(
+                Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+                | Qt.ItemFlag.ItemIsEditable
+            )
+            self.tbl_full.setItem(r, 2, it_tgt)
+
+            src_cmb = source_table.cellWidget(r, 3)
+            sub_txt = src_cmb.currentText() if isinstance(src_cmb, QComboBox) else ""
+            it_sub = QTableWidgetItem(sub_txt)
+            it_sub.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self.tbl_full.setItem(r, 3, it_sub)
+
+            src_st = source_table.item(r, 4)
+            it_st = QTableWidgetItem(src_st.text() if src_st else "")
+            it_st.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self.tbl_full.setItem(r, 4, it_st)
+
+        root.addWidget(self.tbl_full, 1)
+
+        footer = QHBoxLayout()
+        self.lbl_count = QLabel(f"Tổng: {source_table.rowCount()} tệp")
+        self.btn_apply = QPushButton("✓ Áp dụng thay đổi & Đóng")
+        self.btn_apply.setProperty("primary", True)
+        self.btn_close = QPushButton("Đóng")
+        footer.addWidget(self.lbl_count)
+        footer.addStretch(1)
+        footer.addWidget(self.btn_apply)
+        footer.addWidget(self.btn_close)
+        root.addLayout(footer)
+
+        self.txt_filter.textChanged.connect(self._apply_filter)
+        self.btn_sel_all.clicked.connect(lambda: self._set_visible_checked(True))
+        self.btn_sel_none.clicked.connect(lambda: self._set_visible_checked(False))
+        self.btn_apply.clicked.connect(self.apply_back_and_accept)
+        self.btn_close.clicked.connect(self.reject)
+        install_wheel_guard(self)
+
+    def _apply_filter(self, text: str) -> None:
+        q = (text or "").strip().lower()
+        for r in range(self.tbl_full.rowCount()):
+            o = (self.tbl_full.item(r, 1).text() if self.tbl_full.item(r, 1) else "").lower()
+            t = (self.tbl_full.item(r, 2).text() if self.tbl_full.item(r, 2) else "").lower()
+            self.tbl_full.setRowHidden(r, bool(q) and (q not in o and q not in t))
+
+    def _set_visible_checked(self, checked: bool) -> None:
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        for r in range(self.tbl_full.rowCount()):
+            if not self.tbl_full.isRowHidden(r):
+                it = self.tbl_full.item(r, 0)
+                if it is not None:
+                    it.setCheckState(state)
+
+    def apply_back_and_accept(self) -> None:
+        """Sync edited target filenames and checkbox states back to RenameView's main table."""
+        self._source_table.blockSignals(True)
+        for r in range(min(self.tbl_full.rowCount(), self._source_table.rowCount())):
+            f_chk = self.tbl_full.item(r, 0)
+            s_chk = self._source_table.item(r, 0)
+            if f_chk is not None and s_chk is not None:
+                s_chk.setCheckState(f_chk.checkState())
+            f_tgt = self.tbl_full.item(r, 2)
+            s_tgt = self._source_table.item(r, 2)
+            if f_tgt is not None and s_tgt is not None:
+                s_tgt.setText(f_tgt.text())
+        self._source_table.blockSignals(False)
+        self.accept()
 
 
 class RenameView(QWidget):
@@ -89,13 +242,13 @@ class RenameView(QWidget):
         self._custom_targets: dict[int, str] = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(12, 8, 12, 8)
+        root.setSpacing(6)
 
         # Header
         hdr = QHBoxLayout()
         lbl_title = QLabel("Đổi tên chuẩn & Lưu trữ hồ sơ Ban QLDA")
-        lbl_title.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
+        lbl_title.setStyleSheet("font-size: 13.5pt; font-weight: 700; color: #1B3A5C;")
         hdr.addWidget(lbl_title)
         hdr.addStretch(1)
         self.chk_only_unstandardized = QCheckBox("Chỉ hiện file chưa đúng chuẩn")
@@ -104,11 +257,17 @@ class RenameView(QWidget):
         hdr.addWidget(self.btn_refresh)
         root.addLayout(hdr)
 
+        # Compact side-by-side row for Naming Tokens & Save Modes (keeps tbl_files >= 260px even at 1280x720!)
+        top_cfg_row = QHBoxLayout()
+        top_cfg_row.setSpacing(8)
+
         # 1. Naming Token Builder (FlowLayout prevents button clipping at 1280px)
-        gb_tokens = QGroupBox("1. Quy ước thành phần tên file (tùy chọn tích chọn)")
+        gb_tokens = QGroupBox("1. Thành phần tên file")
         vt = QVBoxLayout(gb_tokens)
+        vt.setContentsMargins(8, 6, 8, 6)
+        vt.setSpacing(4)
         tok_wrap = QWidget()
-        tok_flow = FlowLayout(tok_wrap, margin=0, h_spacing=8, v_spacing=6)
+        tok_flow = FlowLayout(tok_wrap, margin=0, h_spacing=6, v_spacing=4)
         self.chk_tok_date = QCheckBox("[Ngày]")
         self.chk_tok_type = QCheckBox("[Loại VB]")
         self.chk_tok_number = QCheckBox("[Số hiệu]")
@@ -124,33 +283,28 @@ class RenameView(QWidget):
         ]
         for _, cb in self._token_checkboxes:
             tok_flow.addWidget(cb)
-        self.btn_rebuild_names = QPushButton("Áp dụng lại mẫu tên")
+        self.btn_rebuild_names = QPushButton("Áp dụng mẫu tên")
         tok_flow.addWidget(self.btn_rebuild_names)
         vt.addWidget(tok_wrap)
 
         self.lbl_pattern_preview = QLabel("")
         self.lbl_pattern_preview.setWordWrap(True)
         self.lbl_pattern_preview.setStyleSheet(
-            "color: #0F4C75; background-color: #EFF6FF; padding: 5px 8px; "
-            "border-radius: 4px; font-family: Consolas, monospace;"
+            "color: #0F4C75; background-color: #EFF6FF; padding: 4px 6px; "
+            "border-radius: 4px; font-family: Consolas, monospace; font-size: 8.5pt;"
         )
         vt.addWidget(self.lbl_pattern_preview)
-        root.addWidget(gb_tokens)
+        top_cfg_row.addWidget(gb_tokens, 4)
 
         # 2. Save Modes & Ban QLDA Archive Filing
-        gb_mode = QGroupBox("2. Chế độ lưu trữ & Phân loại cây thư mục chuẩn Ban QLDA")
+        gb_mode = QGroupBox("2. Chế độ lưu trữ & Kho Ban QLDA")
         vm = QVBoxLayout(gb_mode)
+        vm.setContentsMargins(8, 6, 8, 6)
+        vm.setSpacing(3)
         self.mode_group = QButtonGroup(self)
-        self.rad_in_place = QRadioButton(
-            "Chế độ 1: Đổi tên trực tiếp tại thư mục gốc (In-place)"
-        )
-        self.rad_copy_folder = QRadioButton(
-            "Chế độ 2: Sao chép & đổi tên sang thư mục đích (Giữ nguyên file gốc)"
-        )
-        self.rad_archive_qlda = QRadioButton(
-            "Chế độ 3: Lưu trữ theo cây thư mục chuẩn Ban QLDA "
-            "(01_Phap_ly → 06_GPMB)"
-        )
+        self.rad_in_place = QRadioButton("Chế độ 1: Đổi tên trực tiếp (In-place)")
+        self.rad_copy_folder = QRadioButton("Chế độ 2: Sao chép & đổi tên sang thư mục đích")
+        self.rad_archive_qlda = QRadioButton("Chế độ 3: Lưu trữ cây Ban QLDA (01_Phap_ly → 06_GPMB)")
         self.mode_group.addButton(self.rad_in_place, 0)
         self.mode_group.addButton(self.rad_copy_folder, 1)
         self.mode_group.addButton(self.rad_archive_qlda, 2)
@@ -159,34 +313,36 @@ class RenameView(QWidget):
         vm.addWidget(self.rad_archive_qlda)
 
         target_row = QHBoxLayout()
-        target_row.addWidget(QLabel("Thư mục đích:"))
+        target_row.setSpacing(4)
         self.txt_target_dir = QLineEdit()
-        self.txt_target_dir.setMinimumWidth(140)
-        self.txt_target_dir.setPlaceholderText(
-            "Chọn thư mục đích cho Chế độ 2 hoặc thư mục gốc kho lưu trữ Ban QLDA cho Chế độ 3..."
-        )
-        self.btn_browse_target = QPushButton("Chọn thư mục...")
+        self.txt_target_dir.setMinimumWidth(100)
+        self.txt_target_dir.setPlaceholderText("Thư mục đích (Chế độ 2 / 3)...")
+        self.btn_browse_target = QPushButton("Chọn...")
         self.cmb_archive_action = QComboBox()
         self.cmb_archive_action.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
-        self.cmb_archive_action.setMinimumContentsLength(14)
-        self.cmb_archive_action.addItem("Sao chép (Copy — An toàn)", "COPY")
+        self.cmb_archive_action.setMinimumContentsLength(10)
+        self.cmb_archive_action.addItem("Sao chép (Copy)", "COPY")
         self.cmb_archive_action.addItem("Di chuyển (Move)", "MOVE")
         target_row.addWidget(self.txt_target_dir, 1)
         target_row.addWidget(self.btn_browse_target)
-        target_row.addWidget(QLabel("Thao tác Chế độ 3:"))
         target_row.addWidget(self.cmb_archive_action)
         vm.addLayout(target_row)
-        root.addWidget(gb_mode)
+        top_cfg_row.addWidget(gb_mode, 6)
+        root.addLayout(top_cfg_row)
 
-        # 3. Editable Preview Table with responsive FlowLayout action toolbar
+        # 3. Editable Preview Table with responsive FlowLayout action toolbar + Fullscreen pop-out
         bar_wrap = QWidget()
         self.bar_sel_layout = FlowLayout(bar_wrap, margin=0, h_spacing=8, v_spacing=6)
         self.btn_select_all = QPushButton("Chọn tất cả [✓]")
         self.btn_select_none = QPushButton("Bỏ chọn tất cả")
         self.lbl_summary = QLabel("0 tệp sẵn sàng")
         self.lbl_summary.setStyleSheet("font-weight: 600; color: #1B3A5C; padding: 0 6px;")
+        self.btn_open_fullscreen = QPushButton("🖥️ Mở cửa sổ xem toàn bộ văn bản (Toàn màn hình)")
+        self.btn_open_fullscreen.setToolTip(
+            "Mở bảng xem trước đổi tên trong cửa sổ riêng rộng toàn màn hình để dễ rà soát & chỉnh sửa"
+        )
         self.btn_smart_file_selected = QPushButton("🗂️ Xếp thư mục Dự án thông minh")
         self.btn_smart_file_selected.setToolTip(
             "Tự động đổi tên & xếp các tệp đã tích chọn vào 9 thư mục chuẩn của Dự án (có thể Hoàn tác)"
@@ -197,6 +353,7 @@ class RenameView(QWidget):
             self.btn_select_all,
             self.btn_select_none,
             self.lbl_summary,
+            self.btn_open_fullscreen,
             self.btn_smart_file_selected,
             self.btn_execute,
         ):
@@ -204,6 +361,7 @@ class RenameView(QWidget):
         root.addWidget(bar_wrap)
 
         self.tbl_files = QTableWidget(0, 5)
+        self.tbl_files.setMinimumHeight(260)
         self.tbl_files.setHorizontalHeaderLabels(
             [
                 "Chọn",
@@ -225,7 +383,11 @@ class RenameView(QWidget):
         hdr_tbl.setSectionResizeMode(self.COL_STATUS, QHeaderView.ResizeMode.ResizeToContents)
         root.addWidget(self.tbl_files, 1)
 
-        # 4. v1.3.0 Smart Project Folder Tree & Auto-Filing + Undo Move Panel
+        # 4. Collapsible bottom Smart Project Filing & Undo History section (collapsed by default to preserve table space)
+        self.smart_filing_collapsible = CollapsibleBox(
+            "Cây Thư mục Dự án Chuẩn (Smart Project Filing) & Lịch sử Hoàn tác",
+            collapsed=True,
+        )
         self.smart_filing_panel = SmartProjectFilingPanel(
             self.project_organizer,
             self.settings_service,
@@ -233,7 +395,8 @@ class RenameView(QWidget):
             parent=self,
         )
         self.smart_filing_panel.files_changed.connect(self._on_smart_filing_files_changed)
-        root.addWidget(self.smart_filing_panel)
+        self.smart_filing_collapsible.set_content_widget(self.smart_filing_panel)
+        root.addWidget(self.smart_filing_collapsible)
 
         # Signals
         for _, cb in self._token_checkboxes:
@@ -245,6 +408,7 @@ class RenameView(QWidget):
         self.btn_browse_target.clicked.connect(self._browse_target_dir)
         self.btn_select_all.clicked.connect(lambda: self._set_all_checked(True))
         self.btn_select_none.clicked.connect(lambda: self._set_all_checked(False))
+        self.btn_open_fullscreen.clicked.connect(self.open_fullscreen_dialog)
         self.btn_refresh.clicked.connect(self.reload)
         self.chk_only_unstandardized.toggled.connect(self.reload)
         self.btn_smart_file_selected.clicked.connect(self.smart_file_selected)
@@ -252,6 +416,31 @@ class RenameView(QWidget):
         self.tbl_files.itemChanged.connect(self._on_table_item_changed)
 
         self._load_config_into_controls()
+        install_wheel_guard(self)
+
+    def build_fullscreen_dialog(self) -> RenameFullScreenDialog:
+        """Create the pop-out full-screen Rename preview dialog."""
+        return RenameFullScreenDialog(
+            self.tbl_files,
+            show_archive_col=(self.current_save_mode() == SAVE_MODE_ARCHIVE_BAN_QLDA),
+            parent=self,
+        )
+
+    def open_fullscreen_dialog(self) -> bool:
+        """Open `RenameFullScreenDialog` maximized and sync any edits/selections back."""
+        dlg = self.build_fullscreen_dialog()
+        dlg.showMaximized()
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        if accepted:
+            for r in range(self.tbl_files.rowCount()):
+                chk = self.tbl_files.item(r, self.COL_CHECK)
+                tgt = self.tbl_files.item(r, self.COL_TARGET)
+                if chk is not None and tgt is not None:
+                    doc_id = chk.data(Qt.ItemDataRole.UserRole)
+                    if isinstance(doc_id, int):
+                        self._custom_targets[doc_id] = tgt.text().strip()
+            self._update_selected_counter()
+        return accepted
 
     def is_loading(self) -> bool:
         return self._task_slot.is_loading()
@@ -447,6 +636,7 @@ class RenameView(QWidget):
                 self.tbl_files.setItem(r, self.COL_STATUS, st_item)
 
         self.tbl_files.blockSignals(False)
+        install_wheel_guard(self.tbl_files)
         self._sync_mode_controls()
         self._update_selected_counter()
 

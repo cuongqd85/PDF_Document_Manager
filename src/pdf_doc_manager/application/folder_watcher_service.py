@@ -12,9 +12,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-import openpyxl
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
 from watchdog.events import FileMovedEvent, FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
@@ -186,6 +183,10 @@ def default_excel_row_writer(excel_path: Path, payload: dict[str, Any]) -> bool:
     """
     excel_path.parent.mkdir(parents=True, exist_ok=True)
     doc_path_str = str(payload.get("document_path") or "")
+
+    import openpyxl
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
 
     if excel_path.is_file():
         wb = openpyxl.load_workbook(excel_path)
@@ -401,7 +402,7 @@ class _WatchdogBridgeHandler(FileSystemEventHandler):
 
 
 class PollingFallbackTimer:
-    """Periodic 30-second fallback scanner for Google Drive Stream (`G:\\My Drive\\...`) and `subst` virtual drives."""
+    """Periodic low-overhead fallback scanner (default 180s) for Google Drive Stream and `subst` virtual drives."""
 
     def __init__(
         self,
@@ -443,7 +444,7 @@ class PollingFallbackTimer:
 
 
 class FolderWatcherService:
-    """Monitors Inbox (`Downloads`) and Project folders with `watchdog` + 30s `PollingFallbackTimer`."""
+    """Monitors Inbox (`Downloads`) and Project folders with `watchdog` OS events + configurable 180s fallback poll."""
 
     def __init__(
         self,
@@ -690,6 +691,9 @@ class FolderWatcherService:
             ocr_config=self.config.ocr,
             ai_config=active_ai,
             ai_client=ai_client,
+            auto_link_references=bool(
+                getattr(self.config, "auto_link_references_on_scan", False)
+            ),
         )
         pages = self.doc_repo.get_pages(doc.id)
         full_txt = "\n".join(p.raw_text or "" for p in pages)

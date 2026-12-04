@@ -102,11 +102,13 @@ def test_mainwindow_navigation_catalog_search_detail_review_and_folders(
     win.documents_view.clear_filters()
     qtbot.waitUntil(lambda: not win.is_ui_loading(), timeout=5000)
 
-    # 4. Search FTS5 Vietnamese (without accents) finds result
+    # 4. Unified Search FTS5 Vietnamese (without accents) inside Danh mục văn bản finds result
     win.navigate_to(MainWindow.IDX_SEARCH)
-    win.search_view.run_query("phe duyet ho so thiet ke")
+    win.documents_view.run_fts_query("phe duyet ho so thiet ke")
     qtbot.waitUntil(lambda: not win.is_ui_loading(), timeout=5000)
-    assert win.search_view.table.rowCount() == 1
+    assert win.documents_view.model.rowCount() == 1
+    win.documents_view.clear_filters()
+    qtbot.waitUntil(lambda: not win.is_ui_loading(), timeout=5000)
 
     # 5. Document Detail Dialog opens 4 tabs & renders read-only PDF page
     dlg = DocumentDetailDialog(win.doc_service, doc.id, initial_page=1, parent=win)

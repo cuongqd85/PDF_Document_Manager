@@ -46,6 +46,7 @@ class DatabaseManager:
         synchronous = (self.config.synchronous or "NORMAL").strip() or "NORMAL"
         conn.execute(f"PRAGMA journal_mode = {journal_mode};")
         conn.execute(f"PRAGMA synchronous = {synchronous};")
+        conn.execute("PRAGMA cache_size = -32000;")
         conn.execute("PRAGMA temp_store = MEMORY;")
 
     def _get_writer_connection(self) -> sqlite3.Connection:
@@ -76,6 +77,14 @@ class DatabaseManager:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_documents_updated_at ON documents(updated_at DESC, id DESC);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_documents_project_status_date "
+                "ON documents(project_id, review_status, issue_date);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_documents_folder_status_date "
+                "ON documents(folder_id, review_status, issue_date);"
             )
         if "ocr_cache" in tables:
             conn.execute(
@@ -123,8 +132,11 @@ class DatabaseManager:
         conn.execute(f"PRAGMA busy_timeout = {busy_ms};")
         fk_value = "ON" if self.config.foreign_keys else "OFF"
         conn.execute(f"PRAGMA foreign_keys = {fk_value};")
+        journal_mode = (self.config.journal_mode or "WAL").strip() or "WAL"
         synchronous = (self.config.synchronous or "NORMAL").strip() or "NORMAL"
+        conn.execute(f"PRAGMA journal_mode = {journal_mode};")
         conn.execute(f"PRAGMA synchronous = {synchronous};")
+        conn.execute("PRAGMA cache_size = -32000;")
         conn.execute("PRAGMA temp_store = MEMORY;")
         return conn
 
@@ -171,11 +183,15 @@ class DatabaseManager:
             synchronous = conn.execute("PRAGMA synchronous;").fetchone()[0]
             foreign_keys = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
             busy_timeout = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+            cache_size = conn.execute("PRAGMA cache_size;").fetchone()[0]
+            temp_store = conn.execute("PRAGMA temp_store;").fetchone()[0]
             return {
                 "journal_mode": str(journal_mode).lower(),
                 "synchronous": int(synchronous),
                 "foreign_keys": int(foreign_keys),
                 "busy_timeout": int(busy_timeout),
+                "cache_size": int(cache_size),
+                "temp_store": int(temp_store),
             }
 
     def list_tables(self) -> list[str]:

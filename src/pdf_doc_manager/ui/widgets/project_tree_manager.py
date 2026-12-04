@@ -41,6 +41,8 @@ from pdf_doc_manager.core.project_organizer import (
     parse_comma_or_newline_tokens,
 )
 from pdf_doc_manager.domain.models import Project
+from pdf_doc_manager.ui.widgets.collapsible_box import CollapsibleBox
+from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 
 
 class ProjectTreeWizardDialog(QDialog):
@@ -176,6 +178,7 @@ class ProjectTreeWizardDialog(QDialog):
                 self.cmb_existing_project.setCurrentIndex(idx)
         else:
             self._populate_rules_table(self.organizer.list_routing_rules(None))
+        install_wheel_guard(self)
 
     def _reload_existing_projects(self) -> None:
         self.cmb_existing_project.blockSignals(True)
@@ -427,7 +430,11 @@ class SmartProjectFilingPanel(QGroupBox):
         lv.addWidget(self.tbl_folder_tree)
         splitter.addWidget(left_w)
 
-        # Right side: Undo Move history log
+        # Right side: Undo Move history log folded in CollapsibleBox (collapsed by default)
+        self.undo_history_collapsible = CollapsibleBox(
+            "Lịch sử Tự động Phân loại & Hoàn tác (Undo History)",
+            collapsed=True,
+        )
         right_w = QWidget()
         rv = QVBoxLayout(right_w)
         rv.setContentsMargins(0, 0, 0, 0)
@@ -457,7 +464,8 @@ class SmartProjectFilingPanel(QGroupBox):
         h_right.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         h_right.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         rv.addWidget(self.tbl_history)
-        splitter.addWidget(right_w)
+        self.undo_history_collapsible.set_content_widget(right_w)
+        splitter.addWidget(self.undo_history_collapsible)
 
         splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 5)
@@ -472,6 +480,7 @@ class SmartProjectFilingPanel(QGroupBox):
         self.tbl_history.itemSelectionChanged.connect(self._sync_undo_button)
         self.btn_undo_move.clicked.connect(self.undo_selected_move)
 
+        install_wheel_guard(self)
         self.reload()
 
     def _on_auto_filing_toggled(self, checked: bool) -> None:

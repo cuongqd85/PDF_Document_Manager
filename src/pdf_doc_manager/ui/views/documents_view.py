@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSplitter,
     QTableView,
     QTableWidget,
     QTableWidgetItem,
@@ -40,7 +41,10 @@ from pdf_doc_manager.ui.labels_vi import (
     SYNC_STATE_LABELS,
 )
 from pdf_doc_manager.ui.models.document_table_model import DocumentTableModel
+from pdf_doc_manager.ui.widgets.collapsible_box import CollapsibleBox
 from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
+from pdf_doc_manager.ui.widgets.pdf_viewer import LruPdfPageImageCache, PdfViewerWidget
+from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.ui.workers.async_runner import (
     MAX_UI_BATCH_ROWS,
     UiTaskSlot,
@@ -158,6 +162,8 @@ class DocumentsView(QWidget):
         self,
         doc_service: DocumentService,
         parent: QWidget | None = None,
+        *,
+        page_cache: LruPdfPageImageCache | None = None,
     ) -> None:
         super().__init__(parent)
         self.doc_service = doc_service
@@ -173,19 +179,23 @@ class DocumentsView(QWidget):
         self._scope_folder_ids: list[int] = []
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
 
-        # Header + 2-row responsive toolbar (prevents crowding at 1280px width)
+        # Header + Unified FTS5 Full-Text & Metadata Search Bar
         hdr = QHBoxLayout()
-        lbl_title = QLabel("Danh mục văn bản")
-        lbl_title.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
+        lbl_title = QLabel("Danh mục & Tìm kiếm FTS5")
+        lbl_title.setStyleSheet("font-size: 13.5pt; font-weight: 700; color: #1B3A5C;")
         hdr.addWidget(lbl_title)
-        hdr.addStretch(1)
+        hdr.addSpacing(8)
 
         self.txt_quick = QLineEdit()
-        self.txt_quick.setPlaceholderText("Tìm nhanh số VB, trích yếu, kính gửi, file...")
-        self.txt_quick.setMinimumWidth(180)
+        self.txt_quick.setPlaceholderText(
+            "Tìm toàn văn FTS5 không dấu (số VB, trích yếu, nội dung PDF, kính gửi, file)..."
+        )
+        self.txt_quick.setMinimumWidth(200)
+        self.btn_search_fts = QPushButton("🔍 Tìm FTS5")
+        self.btn_search_fts.setProperty("primary", True)
 
         self.btn_columns = QToolButton()
         self.btn_columns.setText("Ẩn/hiện cột")
@@ -195,7 +205,8 @@ class DocumentsView(QWidget):
 
         self.btn_refresh = QPushButton("Làm mới")
 
-        hdr.addWidget(self.txt_quick)
+        hdr.addWidget(self.txt_quick, 1)
+        hdr.addWidget(self.btn_search_fts)
         hdr.addWidget(self.btn_columns)
         hdr.addWidget(self.btn_refresh)
         root.addLayout(hdr)
@@ -260,9 +271,14 @@ class DocumentsView(QWidget):
             self.dismiss_rename_recommendation_requested.emit
         )
 
-        # Multi-criteria Filter Box
-        self.filter_box = QGroupBox("Bộ lọc nâng cao")
+        # Multi-criteria Filter Box folded inside a CollapsibleBox (collapsed by default to maximize PDF preview + table height)
+        self.filter_collapsible = CollapsibleBox(
+            "Bộ lọc nâng cao (Dự án, Loại VB, Cơ quan, Người ký, Nhóm hồ sơ, Ngày, OCR/Drive)",
+            collapsed=True,
+        )
+        self.filter_box = QWidget()
         fg = QGridLayout(self.filter_box)
+        fg.setContentsMargins(0, 0, 0, 0)
         fg.setSpacing(6)
 
         self.cmb_project = QComboBox()
@@ -335,9 +351,17 @@ class DocumentsView(QWidget):
         btn_box.addWidget(self.btn_apply_filter)
         btn_box.addWidget(self.btn_clear_filter)
         fg.addLayout(btn_box, 3, 0, 1, 8)
-        root.addWidget(self.filter_box)
+        self.filter_collapsible.set_content_widget(self.filter_box)
+        root.addWidget(self.filter_collapsible)
 
-        # Table View (13 columns)
+        # Balanced Horizontal QSplitter: Left (Catalog Table + 100-row Pagination) | Right (Generous PDF Preview >= 340px, >= 45% share)
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
+        left_pane = QWidget()
+        left_v = QVBoxLayout(left_pane)
+        left_v.setContentsMargins(0, 0, 0, 0)
+        left_v.setSpacing(6)
+
+        # Table View (17 columns)
         self.model = DocumentTableModel(self)
         self.table = QTableView()
         self.table.setModel(self.model)
@@ -348,6 +372,7 @@ class DocumentsView(QWidget):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(False)
+        self.table.setMinimumHeight(260)
 
         header = self.table.horizontalHeader()
         header.setSectionsClickable(True)
@@ -377,35 +402,48 @@ class DocumentsView(QWidget):
             self.table.setColumnWidth(col, w)
 
         self._init_column_menu()
-        root.addWidget(self.table, 1)
+        left_v.addWidget(self.table, 1)
 
         # Pagination bar (capped at 100 rows per batch to prevent UI stutter)
-        pag = QHBoxLayout()
+        pag_wrap = QWidget()
+        pag = FlowLayout(pag_wrap, margin=0, h_spacing=6, v_spacing=4)
         self.btn_check_all = QPushButton("Chọn tất cả [✓]")
         self.btn_uncheck_all = QPushButton("Bỏ chọn")
         self.lbl_count = QLabel("Tổng: 0 văn bản")
-        pag.addWidget(self.btn_check_all)
-        pag.addWidget(self.btn_uncheck_all)
-        pag.addSpacing(8)
-        pag.addWidget(self.lbl_count)
-        pag.addStretch(1)
-
-        pag.addWidget(QLabel("Số dòng/trang:"))
         self.cmb_page_size = QComboBox()
         for sz in (50, 100):
             self.cmb_page_size.addItem(str(sz), sz)
         self.cmb_page_size.setCurrentIndex(1)
-        pag.addWidget(self.cmb_page_size)
-
-        self.btn_prev_page = QPushButton("◀ Trang trước")
+        self.btn_prev_page = QPushButton("◀ Trước")
         self.lbl_page = QLabel("Trang 1 / 1")
-        self.btn_next_page = QPushButton("Trang sau ▶")
-        pag.addWidget(self.btn_prev_page)
-        pag.addWidget(self.lbl_page)
-        pag.addWidget(self.btn_next_page)
-        root.addLayout(pag)
+        self.btn_next_page = QPushButton("Sau ▶")
+        for w in (
+            self.btn_check_all,
+            self.btn_uncheck_all,
+            self.lbl_count,
+            QLabel("Dòng/trang:"),
+            self.cmb_page_size,
+            self.btn_prev_page,
+            self.lbl_page,
+            self.btn_next_page,
+        ):
+            pag.addWidget(w)
+        left_v.addWidget(pag_wrap)
+
+        self.content_splitter.addWidget(left_pane)
+
+        # Right Pane: Generous Embedded PDF Preview (minimumHeight >= 340px, >= 45% splitter share)
+        self.pdf_viewer = PdfViewerWidget(self.doc_service, page_cache=page_cache)
+        self.pdf_viewer.setMinimumHeight(340)
+        self.pdf_viewer.setMinimumWidth(340)
+        self.content_splitter.addWidget(self.pdf_viewer)
+        self.content_splitter.setStretchFactor(0, 52)
+        self.content_splitter.setStretchFactor(1, 48)
+        self.content_splitter.setSizes([560, 510])
+        root.addWidget(self.content_splitter, 1)
 
         # Connect signals
+        self.btn_search_fts.clicked.connect(self._on_apply_filters)
         self.btn_summarize_ai.clicked.connect(self._on_summarize_ai_clicked)
         self.btn_requeue_ai.clicked.connect(self._on_requeue_ai_clicked)
         self.btn_check_all.clicked.connect(lambda: self.model.set_all_checked(True))
@@ -422,12 +460,29 @@ class DocumentsView(QWidget):
         self.btn_prev_page.clicked.connect(self._prev_page)
         self.btn_next_page.clicked.connect(self._next_page)
         self.table.doubleClicked.connect(self._on_double_click)
+        self.table.clicked.connect(self._on_row_clicked)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
 
         self._populate_static_combos()
+        install_wheel_guard(self)
 
     def is_loading(self) -> bool:
-        return self._task_slot.is_loading()
+        return self._task_slot.is_loading() or self.pdf_viewer.is_rendering()
+
+    def run_query(self, query: str) -> None:
+        """Execute a unified FTS5 full-text + metadata search directly inside Danh mục văn bản."""
+        self.txt_quick.setText((query or "").strip())
+        self._pending_preset = None
+        self._page = 1
+        self.reload(refresh_filters=False)
+
+    run_fts_query = run_query
+
+    def _on_row_clicked(self, index: object) -> None:
+        row = getattr(index, "row", lambda: -1)()
+        doc = self.model.document_at(row)
+        if doc is not None and doc.id is not None:
+            self.pdf_viewer.load_document(doc.id, doc.file_path, doc.page_count, page=1)
 
     def mark_filter_options_dirty(self) -> None:
         self._filter_options_dirty = True
@@ -476,6 +531,7 @@ class DocumentsView(QWidget):
 
     def shutdown_async(self) -> None:
         self._task_slot.shutdown()
+        self.pdf_viewer.shutdown_async()
 
     def _init_column_menu(self) -> None:
         self.col_menu.clear()

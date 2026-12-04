@@ -18,9 +18,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-import cv2
-import numpy as np
-
 from pdf_doc_manager.application.notification_service import (
     NotificationService,
     get_default_notification_service,
@@ -44,6 +41,7 @@ from pdf_doc_manager.infrastructure.ai.model_router import (
     is_deprecated_gemini_model,
     normalize_model_id,
 )
+from pdf_doc_manager.infrastructure.ai.quota_tracker import get_quota_tracker
 from pdf_doc_manager.domain.enums import (
     ExtractionMethod,
     ReviewStatus,
@@ -81,15 +79,13 @@ from pdf_doc_manager.infrastructure.extraction.project_matcher import match_proj
 from pdf_doc_manager.infrastructure.extraction.summary_parser import (
     clean_summary_ocr_artifacts,
 )
-from pdf_doc_manager.infrastructure.ocr.image_preprocessor import (
-    DEFAULT_AI_FOOTER_RATIO,
-    DEFAULT_AI_HEADER_RATIO,
-    DEFAULT_AI_JPEG_QUALITY,
-    DEFAULT_AI_MAX_WIDTH_PX,
-    DEFAULT_AI_RENDER_DPI,
-    compose_header_footer_jpeg,
-)
 from pdf_doc_manager.logging_setup import get_logger
+
+DEFAULT_AI_RENDER_DPI = 140
+DEFAULT_AI_HEADER_RATIO = 0.35
+DEFAULT_AI_FOOTER_RATIO = 0.28
+DEFAULT_AI_MAX_WIDTH_PX = 1280
+DEFAULT_AI_JPEG_QUALITY = 78
 
 logger = get_logger("infrastructure.ai.gemini")
 
@@ -664,6 +660,10 @@ def build_drawing_title_block_jpeg(
     jpeg_quality: int = DEFAULT_AI_JPEG_QUALITY,
 ) -> bytes:
     """Crop bottom-right title block + bottom strip of landscape engineering drawing sheets."""
+    from pdf_doc_manager.infrastructure.ocr.image_preprocessor import (
+        compose_header_footer_jpeg,
+    )
+
     p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
     h, w = p1_bgr.shape[:2]
     # Bottom-right title block (right 48%, bottom 38%) + full lower strip for drawing number/title context
@@ -687,12 +687,15 @@ class _ModelsNamespace:
         return self._client.list_models(timeout_seconds=timeout_seconds)
 
 
-def _render_page_bgr(pdf_engine: IPdfEngine, file_path: Path, page_number: int, dpi: int) -> np.ndarray:
+def _render_page_bgr(pdf_engine: IPdfEngine, file_path: Path, page_number: int, dpi: int) -> Any:
     render_bgr = getattr(pdf_engine, "render_page_bgr", None)
     if callable(render_bgr):
         bgr = render_bgr(file_path, page_number, dpi=dpi)
         if bgr is not None:
             return bgr
+    import cv2
+    import numpy as np
+
     png_bytes = pdf_engine.render_page_image(file_path, page_number, dpi=dpi)
     buf = np.frombuffer(png_bytes, dtype=np.uint8)
     bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
@@ -735,6 +738,8 @@ def _detect_scanned_signature_page_by_red_seal(
     """Fast 72-DPI scan on pages 2..5 to locate the signature stamp page on scanned multi-page PDFs."""
     if not candidate_pages or not Path(file_path).is_file():
         return None
+    import numpy as np
+
     best_page: int | None = None
     best_ratio = 0.0
     for pno in candidate_pages:
@@ -858,6 +863,9 @@ def build_header_footer_composite_jpeg(
     y_start = max(0, min(hn - 20, int(round(hn * (1.0 - f_ratio)))))
     y_end = hn
     if target_footer_page > 1 and hn > 40:
+        import cv2
+        import numpy as np
+
         gray_last = cv2.cvtColor(last_bgr, cv2.COLOR_BGR2GRAY)
         ink_rows = np.where(np.mean(gray_last < 235, axis=1) > 0.002)[0]
         if len(ink_rows) > 0:
@@ -865,6 +873,10 @@ def build_header_footer_composite_jpeg(
             crop_h = max(20, int(round(hn * f_ratio)))
             y_start = max(0, y_end - crop_h)
     footer_crop = last_bgr[y_start:y_end, :]
+
+    from pdf_doc_manager.infrastructure.ocr.image_preprocessor import (
+        compose_header_footer_jpeg,
+    )
 
     return compose_header_footer_jpeg(
         header_crop,
@@ -1163,11 +1175,15 @@ class GeminiVisionClient:
                         self.last_used_model = active_model
                         self.last_used_endpoint_type = key_kind
                         self._register_success()
+                        get_quota_tracker().record_success("gemini", "Google Gemini", api_key)
                         return idx_1based, parsed
 
                     if status_code == 429:
                         self.rotator.mark_rate_limited(api_key)
                         self._register_rate_limit()
+                        get_quota_tracker().record_rate_limit(
+                            "gemini", "Google Gemini", api_key, f"HTTP 429 ({active_model})"
+                        )
                         if cand_pos + 1 < len(candidates):
                             next_key_idx = candidates[cand_pos + 1][0]
                             self.notification_service.notify_key_rotated(
@@ -1245,6 +1261,9 @@ class GeminiVisionClient:
                         continue
 
                     if status_code in (401, 403):
+                        get_quota_tracker().record_error(
+                            "gemini", "Google Gemini", api_key, f"HTTP {status_code}"
+                        )
                         last_error = GeminiApiError(
                             f"API Key #{idx_1based} không hợp lệ hoặc bị từ chối (HTTP {status_code})."
                         )

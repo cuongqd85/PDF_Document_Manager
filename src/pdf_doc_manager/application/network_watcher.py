@@ -567,11 +567,15 @@ class NetworkRecoveryWatcher:
                             ai_config=self.config.ai,
                             ai_client=ai_client,
                             ocr_config=self.config.ocr,
+                            auto_link_references=bool(
+                                getattr(self.config, "auto_link_references_on_scan", False)
+                            ),
                         )
-                        try:
-                            ref_linker.index_document_references(item.document_id)
-                        except Exception as exc:
-                            logger.debug("Bỏ qua lỗi liên kết văn bản sau AI bù #%d: %s", item.document_id, exc)
+                        if bool(getattr(self.config, "auto_link_references_on_scan", False)):
+                            try:
+                                ref_linker.index_document_references(item.document_id)
+                            except Exception as exc:
+                                logger.debug("Bỏ qua lỗi liên kết văn bản sau AI bù #%d: %s", item.document_id, exc)
 
                         if self._enable_executive_summary:
                             try:

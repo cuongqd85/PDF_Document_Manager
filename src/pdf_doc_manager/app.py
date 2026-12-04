@@ -10,18 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from pdf_doc_manager.application.backup_service import BackupService
-from pdf_doc_manager.application.excel_export_service import (
-    ExcelExportRequest,
-    ExcelExportService,
-)
-from pdf_doc_manager.application.extraction_service import ExtractionService
-from pdf_doc_manager.application.ocr_service import OcrService
-from pdf_doc_manager.application.ocr_validation import (
-    OcrValidationRunner,
-    format_validation_markdown,
-)
-from pdf_doc_manager.application.scan_service import ScanService
 from pdf_doc_manager.config import AppConfig, parse_api_keys
 from pdf_doc_manager.constants import APP_NAME, APP_VERSION
 from pdf_doc_manager.domain.enums import OcrMode
@@ -247,6 +235,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"FTS5 ready : {ctx.db.check_fts5_support()}")
 
         if args.check_ocr:
+            from pdf_doc_manager.application.ocr_service import OcrService
+
             ocr_svc = OcrService(ctx.db, ocr_config=ctx.config.ocr)
             st = ocr_svc.check_engine_status()
             print(f"OCR Engine : {st.engine_name}")
@@ -262,6 +252,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(st.install_guidance)
 
         if args.scan_folder is not None:
+            from pdf_doc_manager.application.scan_service import ScanService
+
             pdf_engine = create_pdf_engine(ctx.config.pdf_engine.preferred_engine)
             scan_service = ScanService(ctx.db, pdf_engine=pdf_engine)
             job = scan_service.scan_folder_path(
@@ -279,6 +271,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         if args.ocr_file is not None:
+            from pdf_doc_manager.application.ocr_service import OcrService
+
             pdf_engine = create_pdf_engine(ctx.config.pdf_engine.preferred_engine)
             ocr_svc = OcrService(
                 ctx.db,
@@ -299,6 +293,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Message    : {run.error_message}")
 
         if args.validate_ocr is not None:
+            from pdf_doc_manager.application.ocr_validation import (
+                OcrValidationRunner,
+                format_validation_markdown,
+            )
+
             runner = OcrValidationRunner(ctx.db, ctx.config)
             summary = runner.validate(
                 args.validate_ocr,
@@ -312,6 +311,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Saved report: {report_path}")
 
         if args.extract_doc_id is not None:
+            from pdf_doc_manager.application.extraction_service import ExtractionService
+
             ext_svc = ExtractionService(ctx.db)
             active_ai = ctx.config.ai if (args.enable_ai or ctx.config.ai.enabled) and ctx.config.ai.api_keys else None
             if args.auto_ocr_main:
@@ -340,6 +341,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         if args.extract_folder is not None:
+            from pdf_doc_manager.application.extraction_service import ExtractionService
             from pdf_doc_manager.infrastructure.db.repositories import FolderRepository
 
             folder_repo = FolderRepository(ctx.db)
@@ -379,6 +381,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
 
         if args.export_excel is not None:
+            from pdf_doc_manager.application.excel_export_service import (
+                ExcelExportRequest,
+                ExcelExportService,
+            )
+
             exp_svc = ExcelExportService(ctx.db)
             exp_res = exp_svc.export(
                 ExcelExportRequest(
@@ -391,6 +398,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Export Excel OK: {exp_res.exported_count} rows -> {exp_res.output_path}")
 
         if args.backup is not None:
+            from pdf_doc_manager.application.backup_service import BackupService
+
             bkp_svc = BackupService(ctx.db, ctx.config)
             res = bkp_svc.create_backup(args.backup)
             print(
@@ -400,6 +409,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         if args.verify_backup is not None:
+            from pdf_doc_manager.application.backup_service import BackupService
+
             bkp_svc = BackupService(ctx.db, ctx.config)
             ver = bkp_svc.verify_backup(args.verify_backup)
             print(f"Verify ZIP : {ver.zip_path} -> valid={ver.is_valid}")
@@ -414,6 +425,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
 
         if args.restore is not None:
+            from pdf_doc_manager.application.backup_service import BackupService
+
             bkp_svc = BackupService(ctx.db, ctx.config)
             rres = bkp_svc.restore_backup(args.restore)
             print(

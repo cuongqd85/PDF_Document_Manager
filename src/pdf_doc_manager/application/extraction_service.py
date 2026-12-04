@@ -95,13 +95,9 @@ from pdf_doc_manager.infrastructure.extraction.signer_parser import (
 )
 from pdf_doc_manager.infrastructure.ocr.cache import deserialize_blocks
 from pdf_doc_manager.infrastructure.ocr.factory import OcrEngineFactory
-from pdf_doc_manager.infrastructure.ocr.header_ocr_analyzer import HeaderOcrAnalyzer
 from pdf_doc_manager.infrastructure.ocr.pipeline import (
     CancellationToken,
     ProgressCallback,
-)
-from pdf_doc_manager.infrastructure.ocr.signer_red_stamp_recovery import (
-    recover_signer_under_red_stamp,
 )
 from pdf_doc_manager.infrastructure.pdf.factory import create_pdf_engine
 from pdf_doc_manager.infrastructure.pdf.text_quality import TextQualityChecker
@@ -327,6 +323,7 @@ class ExtractionService:
         doc: DocumentRecord,
         *,
         ai_requested: bool = False,
+        auto_link_references: bool = False,
     ) -> ExtractionResult | None:
         """Inherit already-extracted metadata from a SHA-256 identical sibling while respecting locks."""
         if not doc.sha256 or doc.id is None:
@@ -408,7 +405,7 @@ class ExtractionService:
             sync_fts=True,
             audit_entry=audit_entry,
         )
-        if doc.id is not None:
+        if auto_link_references and doc.id is not None:
             try:
                 ReferenceLinker(self.db).index_document_references(doc.id)
             except Exception as exc:
@@ -488,6 +485,7 @@ class ExtractionService:
         pre_rendered_page1_bgr: Any | None = None,
         cancellation_token: CancellationToken | None = None,
         allow_non_admin_fast_skip: bool = True,
+        auto_link_references: bool = False,
         _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
     ) -> ExtractionResult:
         """Run Phase 3 extraction on the first main document while honoring Field Locking."""
@@ -516,7 +514,11 @@ class ExtractionService:
             return self._build_cached_result_from_doc(doc)
 
         if not force_reextract:
-            inherited = self._try_inherit_from_sha256_donor(doc, ai_requested=False)
+            inherited = self._try_inherit_from_sha256_donor(
+                doc,
+                ai_requested=False,
+                auto_link_references=auto_link_references,
+            )
             if inherited is not None:
                 return inherited
 
@@ -624,6 +626,10 @@ class ExtractionService:
                 or int(annot_info.get("header_annot_count", 0) or 0) > 0
                 or int(annot_info.get("annot_count", 0) or 0) > 0
             )
+            from pdf_doc_manager.infrastructure.ocr.header_ocr_analyzer import (
+                HeaderOcrAnalyzer,
+            )
+
             should_header, _ = HeaderOcrAnalyzer.should_run_header_ocr(
                 pages[0],
                 result,
@@ -677,6 +683,10 @@ class ExtractionService:
                             if last_main_page.page_number == 1
                             else None
                         )
+                        from pdf_doc_manager.infrastructure.ocr.signer_red_stamp_recovery import (
+                            recover_signer_under_red_stamp,
+                        )
+
                         result = recover_signer_under_red_stamp(
                             Path(doc.file_path),
                             last_main_page,
@@ -747,7 +757,7 @@ class ExtractionService:
             sync_fts=True,
             audit_entry=audit_entry,
         )
-        if doc.id is not None:
+        if auto_link_references and doc.id is not None:
             try:
                 ReferenceLinker(self.db).index_document_references(doc.id)
             except Exception as exc:
@@ -819,6 +829,7 @@ class ExtractionService:
         ocr_engine: IOcrEngine | None = None,
         cancellation_token: CancellationToken | None,
         audit_reason: str,
+        auto_link_references: bool = False,
         _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
     ) -> ExtractionResult:
         """Execute Gemini Vision Header+Footer extraction and persist respecting LOCKED fields."""
@@ -902,6 +913,10 @@ class ExtractionService:
                             text_source=TextSource.AI_VISION,
                         ),
                     )
+                    from pdf_doc_manager.infrastructure.ocr.signer_red_stamp_recovery import (
+                        recover_signer_under_red_stamp,
+                    )
+
                     result = recover_signer_under_red_stamp(
                         file_path,
                         footer_page,
@@ -969,7 +984,7 @@ class ExtractionService:
             sync_fts=True,
             audit_entry=audit_entry,
         )
-        if doc.id is not None:
+        if auto_link_references and doc.id is not None:
             try:
                 ReferenceLinker(self.db).index_document_references(doc.id)
             except Exception as exc:
@@ -994,6 +1009,7 @@ class ExtractionService:
         ocr_config: OcrConfig | None = None,
         ocr_engine: IOcrEngine | None = None,
         cancellation_token: CancellationToken | None = None,
+        auto_link_references: bool = False,
         _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
     ) -> ExtractionResult:
         """Tier 3: Explicitly re-extract a document using Gemini Vision AI while honoring Field Locking."""
@@ -1011,7 +1027,11 @@ class ExtractionService:
         if not Path(doc.file_path).is_file():
             raise FileNotFoundError(f"Không tìm thấy tệp PDF gốc: {doc.file_path}")
 
-        inherited = self._try_inherit_from_sha256_donor(doc, ai_requested=True)
+        inherited = self._try_inherit_from_sha256_donor(
+            doc,
+            ai_requested=True,
+            auto_link_references=auto_link_references,
+        )
         if inherited is not None:
             return inherited
 
@@ -1030,6 +1050,7 @@ class ExtractionService:
             ocr_engine=ocr_engine,
             cancellation_token=cancellation_token,
             audit_reason=f"Tier 3 manual Gemini Vision AI extraction ({ai_config.model})",
+            auto_link_references=auto_link_references,
             _preloaded_context=_preloaded_context,
         )
 
@@ -1049,6 +1070,7 @@ class ExtractionService:
         smart_early_stop: bool | None = None,
         allow_non_admin_fast_skip: bool | None = None,
         offline_policy: str | None = None,
+        auto_link_references: bool = False,
         _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
     ) -> tuple[ExtractionResult, OcrRunRecord | None]:
         """Smart 3-Tier router: Tier 1 Clean Fast Path -> Tier 2 Gemini Vision (if enabled) -> Offline Tesseract."""
@@ -1080,7 +1102,11 @@ class ExtractionService:
             or (active_client is not None and active_client.is_configured())
         )
         if not force_reextract and ocr_mode != OcrMode.FORCE_ALL:
-            inherited = self._try_inherit_from_sha256_donor(doc, ai_requested=ai_enabled)
+            inherited = self._try_inherit_from_sha256_donor(
+                doc,
+                ai_requested=ai_enabled,
+                auto_link_references=auto_link_references,
+            )
             if inherited is not None:
                 return inherited, None
         ai_failed_for_ocr_fallback = False
@@ -1104,6 +1130,7 @@ class ExtractionService:
                         ocr_engine=ocr_engine,
                         cancellation_token=cancellation_token,
                         audit_reason=f"Tier 2 smart Gemini Vision AI extraction ({eff_ai_cfg.model})",
+                        auto_link_references=auto_link_references,
                         _preloaded_context=_preloaded_context,
                     )
                     return ai_result, None
@@ -1201,6 +1228,7 @@ class ExtractionService:
                     pre_rendered_page1_bgr=p1_bgr,
                     cancellation_token=cancellation_token,
                     allow_non_admin_fast_skip=effective_fast_skip,
+                    auto_link_references=auto_link_references,
                     _preloaded_context=_preloaded_context,
                 )
             except Exception:
@@ -1227,6 +1255,7 @@ class ExtractionService:
         force_reextract: bool = False,
         max_workers: int | None = None,
         cancellation_token: CancellationToken | None = None,
+        auto_link_references: bool = False,
     ) -> list[tuple[int, ExtractionResult]]:
         """Run extraction for all READY non-error documents in a watched folder (parallel when configured)."""
         docs = [
@@ -1282,6 +1311,7 @@ class ExtractionService:
                             ocr_mode=ocr_mode,
                             cancellation_token=cancellation_token,
                             force_reextract=force_reextract,
+                            auto_link_references=auto_link_references,
                             _preloaded_context=preloaded_ctx,
                         )
                         return doc_item.id, res
@@ -1314,6 +1344,7 @@ class ExtractionService:
                                 ocr_mode=ocr_mode,
                                 cancellation_token=cancellation_token,
                                 force_reextract=force_reextract,
+                                auto_link_references=auto_link_references,
                                 _preloaded_context=preloaded_ctx,
                             )
                             outcomes.append((doc.id, res))
@@ -1329,6 +1360,7 @@ class ExtractionService:
                                         ocr_engine=shared_ocr,
                                         force_reextract=force_reextract,
                                         cancellation_token=cancellation_token,
+                                        auto_link_references=auto_link_references,
                                         _preloaded_context=preloaded_ctx,
                                     ),
                                 )

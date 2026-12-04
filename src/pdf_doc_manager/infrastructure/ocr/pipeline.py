@@ -31,7 +31,6 @@ from pdf_doc_manager.domain.models import (
     TextQualityReport,
 )
 from pdf_doc_manager.infrastructure.ocr.cache import OcrCacheManager, deserialize_blocks
-from pdf_doc_manager.infrastructure.ocr.preprocessor import ImagePreprocessor
 from pdf_doc_manager.infrastructure.ocr.quality_checker import OcrQualityChecker
 from pdf_doc_manager.infrastructure.ocr.winrt_engine import is_likely_english_text
 from pdf_doc_manager.infrastructure.pdf.text_quality import TextQualityChecker
@@ -160,7 +159,7 @@ class PdfOcrPipeline:
         ocr_config: OcrConfig | None = None,
         text_quality_checker: TextQualityChecker | None = None,
         ocr_quality_checker: OcrQualityChecker | None = None,
-        preprocessor: ImagePreprocessor | None = None,
+        preprocessor: Any | None = None,
         cache_manager: OcrCacheManager | None = None,
     ) -> None:
         self.pdf_engine = pdf_engine
@@ -168,10 +167,14 @@ class PdfOcrPipeline:
         self.config = ocr_config or OcrConfig()
         self.text_quality = text_quality_checker or TextQualityChecker()
         self.ocr_quality = ocr_quality_checker or OcrQualityChecker()
-        self.preprocessor = preprocessor or ImagePreprocessor(
-            max_image_pixels=self.config.max_image_pixels,
-            enable_red_stamp_suppression=self.config.enable_red_stamp_suppression,
-        )
+        if preprocessor is None:
+            from pdf_doc_manager.infrastructure.ocr.preprocessor import ImagePreprocessor
+
+            preprocessor = ImagePreprocessor(
+                max_image_pixels=self.config.max_image_pixels,
+                enable_red_stamp_suppression=self.config.enable_red_stamp_suppression,
+            )
+        self.preprocessor = preprocessor
         self.cache_manager = cache_manager
 
     @staticmethod

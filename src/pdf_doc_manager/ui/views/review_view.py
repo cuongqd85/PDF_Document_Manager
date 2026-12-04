@@ -65,6 +65,7 @@ from pdf_doc_manager.ui.labels_vi import (
     label_warning,
 )
 from pdf_doc_manager.ui.widgets.pdf_viewer import LruPdfPageImageCache, PdfViewerWidget
+from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.ui.workers.async_runner import (
     MAX_UI_BATCH_ROWS,
     UiTaskSlot,
@@ -111,6 +112,9 @@ class ReviewView(QWidget):
         self._detail_slot = UiTaskSlot(self)
         self._scope_folder_id: int | None = None
         self._scope_folder_ids: list[int] = []
+        self._page = 1
+        self._page_size = self.MAX_QUEUE_BATCH
+        self._total = 0
         self._queue: list[DocumentRecord] = []
         self._cached_projects: list[Project] = []
         self._current_doc: DocumentRecord | None = None
@@ -192,15 +196,34 @@ class ReviewView(QWidget):
         left_l.addWidget(self.cmb_warning_filter)
         left_l.addWidget(self.lbl_queue_count)
         left_l.addWidget(self.list_queue, 1)
+
+        # Fast 100 items/page pagination bar for Review queue
+        qpag = QHBoxLayout()
+        qpag.setContentsMargins(0, 0, 0, 0)
+        qpag.setSpacing(4)
+        self.btn_prev_page = QPushButton("◀")
+        self.btn_prev_page.setFixedWidth(34)
+        self.btn_prev_page.setToolTip("Trang trước (100 hồ sơ/trang)")
+        self.lbl_page = QLabel("Trang 1 / 1")
+        self.lbl_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.btn_next_page = QPushButton("▶")
+        self.btn_next_page.setFixedWidth(34)
+        self.btn_next_page.setToolTip("Trang sau (100 hồ sơ/trang)")
+        qpag.addWidget(self.btn_prev_page)
+        qpag.addWidget(self.lbl_page, 1)
+        qpag.addWidget(self.btn_next_page)
+        left_l.addLayout(qpag)
+
         left_l.addWidget(self.btn_ai_reextract_batch)
         splitter.addWidget(left_w)
 
         # ------------------------------------------------------------------
-        # CENTER PANE: High-res PDF Viewer + Editable Metadata & Executive Summary Card
+        # CENTER PANE: Generous High-res PDF Viewer (>= 340px) + Editable Metadata & Executive Summary Card
         # ------------------------------------------------------------------
-        center_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.center_splitter = QSplitter(Qt.Orientation.Vertical)
         self.pdf_viewer = PdfViewerWidget(self.doc_service, page_cache=page_cache)
-        center_splitter.addWidget(self.pdf_viewer)
+        self.pdf_viewer.setMinimumHeight(340)
+        self.center_splitter.addWidget(self.pdf_viewer)
 
         # Editable metadata + Executive summary tabs beneath PDF viewer
         self.center_editor_pane = QWidget()
@@ -290,28 +313,32 @@ class ReviewView(QWidget):
 
         ce_l.addWidget(self.center_tabs, 1)
 
-        # Compact action buttons grid directly inside center_editor_pane (keeps QA grid check intact!)
+        # Compact 2-row action buttons grid directly inside center_editor_pane (keeps PDF viewer >= 340px at 1280x720!)
         act_bar = QGridLayout()
-        act_bar.setSpacing(6)
+        act_bar.setContentsMargins(0, 0, 0, 0)
+        act_bar.setSpacing(4)
         self.btn_save = QPushButton("Lưu chỉnh sửa")
         self.btn_verify = QPushButton("✓ Duyệt đạt")
         self.btn_verify.setProperty("primary", True)
         self.btn_needs_review = QPushButton("Rà soát tiếp")
         self.btn_reextract = QPushButton("Trích xuất lại")
-        self.btn_ai_reextract = QPushButton("Trích xuất lại bằng AI")
+        self.btn_ai_reextract = QPushButton("Trích xuất AI")
         self.btn_ai_reextract.setToolTip(
             "Gửi vùng Header Trang 1 + Chữ ký Trang cuối tới Gemini Vision AI (giữ nguyên các trường đã khóa LOCK)"
         )
         act_bar.addWidget(self.btn_save, 0, 0)
         act_bar.addWidget(self.btn_verify, 0, 1)
-        act_bar.addWidget(self.btn_needs_review, 1, 0)
-        act_bar.addWidget(self.btn_reextract, 1, 1)
-        act_bar.addWidget(self.btn_ai_reextract, 2, 0, 1, 2)
+        act_bar.addWidget(self.btn_needs_review, 0, 2)
+        act_bar.addWidget(self.btn_reextract, 1, 0)
+        act_bar.addWidget(self.btn_ai_reextract, 1, 1, 1, 2)
         ce_l.addLayout(act_bar)
 
-        center_splitter.addWidget(self.center_editor_pane)
-        center_splitter.setSizes([380, 310])
-        splitter.addWidget(center_splitter)
+        self.center_editor_pane.setMinimumHeight(140)
+        self.center_splitter.addWidget(self.center_editor_pane)
+        self.center_splitter.setStretchFactor(0, 62)
+        self.center_splitter.setStretchFactor(1, 38)
+        self.center_splitter.setSizes([360, 200])
+        splitter.addWidget(self.center_splitter)
 
         # ------------------------------------------------------------------
         # RIGHT PANE: Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)
@@ -375,15 +402,20 @@ class ReviewView(QWidget):
         right_l.addWidget(self.list_unresolved_refs)
 
         splitter.addWidget(self.right_pane)
-        splitter.setSizes([250, 560, 340])
+        splitter.setStretchFactor(0, 22)
+        splitter.setStretchFactor(1, 52)
+        splitter.setStretchFactor(2, 26)
+        splitter.setSizes([230, 560, 270])
 
         # Signals
         self.btn_refresh.clicked.connect(self.reload)
         self.btn_relink_all.clicked.connect(self._relink_all_chains)
-        self.txt_queue_search.returnPressed.connect(self.reload)
-        self.cmb_status_filter.currentIndexChanged.connect(self.reload)
-        self.cmb_reply_filter.currentIndexChanged.connect(self.reload)
-        self.cmb_warning_filter.currentIndexChanged.connect(self.reload)
+        self.btn_prev_page.clicked.connect(self._prev_page)
+        self.btn_next_page.clicked.connect(self._next_page)
+        self.txt_queue_search.returnPressed.connect(self._reset_page_and_reload)
+        self.cmb_status_filter.currentIndexChanged.connect(self._reset_page_and_reload)
+        self.cmb_reply_filter.currentIndexChanged.connect(self._reset_page_and_reload)
+        self.cmb_warning_filter.currentIndexChanged.connect(self._reset_page_and_reload)
         self.list_queue.currentRowChanged.connect(self._on_queue_row_changed)
         self.btn_save.clicked.connect(self._save_edits)
         self.btn_verify.clicked.connect(self._mark_verified)
@@ -397,6 +429,7 @@ class ReviewView(QWidget):
         self.list_child_replies.itemClicked.connect(self._on_reference_item_clicked)
 
         self._set_editor_enabled(False)
+        install_wheel_guard(self)
 
     def is_loading(self) -> bool:
         return (
@@ -572,11 +605,38 @@ class ReviewView(QWidget):
         projects: list[Project] = self.projects_provider()  # type: ignore[operator]
         self._apply_project_combo(projects)
 
+    def _reset_page_and_reload(self) -> None:
+        self._page = 1
+        self.reload()
+
+    def _prev_page(self) -> None:
+        if self._page > 1:
+            self._page -= 1
+            self.reload()
+
+    def _next_page(self) -> None:
+        total_pages = max(1, (self._total + self._page_size - 1) // self._page_size)
+        if self._page < total_pages:
+            self._page += 1
+            self.reload()
+
+    def checked_document_ids(self) -> list[int]:
+        """Return document IDs explicitly checked `[✓]` in the left Review queue."""
+        ids: list[int] = []
+        for i in range(self.list_queue.count()):
+            it = self.list_queue.item(i)
+            if it is not None and it.checkState() == Qt.CheckState.Checked:
+                did = it.data(Qt.ItemDataRole.UserRole)
+                if isinstance(did, int):
+                    ids.append(did)
+        return ids
+
     def set_scope_folder_ids(self, folder_ids: list[int] | tuple[int, ...] | None) -> None:
         """Scope Review & Reference Chain queue to multiple consolidated project folders (or all when empty)."""
         clean = [int(fid) for fid in dict.fromkeys(folder_ids or []) if fid is not None]
         self._scope_folder_ids = clean
         self._scope_folder_id = clean[0] if len(clean) == 1 else None
+        self._page = 1
 
     def set_scope_folder_id(self, folder_id: int | None) -> None:
         """Scope Review & Reference Chain queue strictly to `folder_id` (or all when None)."""
@@ -622,11 +682,14 @@ class ReviewView(QWidget):
         qtxt = self.txt_queue_search.text().strip() or None
         scope_fid = self._scope_folder_id
         scope_fids = list(self._scope_folder_ids)
+        req_page = max(1, int(self._page))
+        page_size = max(1, min(self.MAX_QUEUE_BATCH, int(self._page_size or self.MAX_QUEUE_BATCH)))
         self._detail_slot.cancel_pending()
 
         def _work() -> tuple[
             list[Project],
             list[DocumentRecord],
+            int,
             int,
             int,
             DocumentDetailBundle | None,
@@ -644,21 +707,42 @@ class ReviewView(QWidget):
                 )
                 docs, total, _ = self.doc_service.list_documents(
                     doc_filter,
-                    page=1,
-                    page_size=self.MAX_QUEUE_BATCH,
+                    page=req_page,
+                    page_size=page_size,
                     sort_by="issue_date",
                     sort_desc=True,
                 )
+                total_pages = max(1, (total + page_size - 1) // page_size)
+                final_page = min(req_page, total_pages)
+                if final_page != req_page:
+                    docs, total, _ = self.doc_service.list_documents(
+                        doc_filter,
+                        page=final_page,
+                        page_size=page_size,
+                        sort_by="issue_date",
+                        sort_desc=True,
+                    )
             else:
                 docs, total, _ = self.review_service.list_review_queue(
                     status_filter=st,
                     warning_code=wc,
                     folder_id=scope_fid if not scope_fids else None,
                     folder_ids=scope_fids,
-                    page=1,
-                    page_size=self.MAX_QUEUE_BATCH,
+                    page=req_page,
+                    page_size=page_size,
                 )
-            docs = docs[: self.MAX_QUEUE_BATCH]
+                total_pages = max(1, (total + page_size - 1) // page_size)
+                final_page = min(req_page, total_pages)
+                if final_page != req_page:
+                    docs, total, _ = self.review_service.list_review_queue(
+                        status_filter=st,
+                        warning_code=wc,
+                        folder_id=scope_fid if not scope_fids else None,
+                        folder_ids=scope_fids,
+                        page=final_page,
+                        page_size=page_size,
+                    )
+            docs = docs[:page_size]
             restore_row = 0 if docs else -1
             if prev_doc_id is not None:
                 for idx, d in enumerate(docs):
@@ -671,7 +755,7 @@ class ReviewView(QWidget):
                 target_id = int(docs[restore_row].id)
                 selected_bundle = self.doc_service.get_document_detail(target_id)
                 selected_chain = self.reference_linker.get_reference_chain(target_id)
-            return projects, docs, total, restore_row, selected_bundle, selected_chain
+            return projects, docs, total, final_page, restore_row, selected_bundle, selected_chain
 
         def _on_done(
             payload: tuple[
@@ -679,17 +763,24 @@ class ReviewView(QWidget):
                 list[DocumentRecord],
                 int,
                 int,
+                int,
                 DocumentDetailBundle | None,
                 ReferenceChainSummary | None,
             ],
         ) -> None:
-            projects, docs, total, restore_row, selected_bundle, selected_chain = payload
+            projects, docs, total, final_page, restore_row, selected_bundle, selected_chain = payload
             with suspend_widget_updates(self.list_queue, self.center_editor_pane, self.right_pane):
                 self._apply_project_combo(projects)
                 self._queue = docs
+                self._total = total
+                self._page = final_page
+                total_pages = max(1, (total + page_size - 1) // page_size)
+                self.lbl_page.setText(f"Trang {final_page} / {total_pages}")
+                self.btn_prev_page.setEnabled(final_page > 1)
+                self.btn_next_page.setEnabled(final_page < total_pages)
                 if total > len(docs):
                     self.lbl_queue_count.setText(
-                        f"{total} hồ sơ (hiển thị {len(docs)} dòng đầu)"
+                        f"{total} hồ sơ (trang {final_page}/{total_pages})"
                     )
                 else:
                     self.lbl_queue_count.setText(f"{total} hồ sơ")
@@ -721,6 +812,10 @@ class ReviewView(QWidget):
                     )
                     item = QListWidgetItem(txt)
                     item.setData(Qt.ItemDataRole.UserRole, d.id)
+                    item.setFlags(
+                        item.flags() | Qt.ItemFlag.ItemIsUserCheckable
+                    )
+                    item.setCheckState(Qt.CheckState.Unchecked)
                     bg_hex, fg_hex = REPLY_BADGE_COLORS.get(r_badge, ("#FFFFFF", "#1E293B"))
                     if r_badge in (REPLY_STATUS_REPLIED, REPLY_STATUS_OVERDUE):
                         item.setBackground(QBrush(QColor(bg_hex)))
@@ -1000,19 +1095,41 @@ class ReviewView(QWidget):
         self.review_updated.emit()
         self.reload()
 
-    def _relink_all_chains(self) -> None:
-        stats = self.reference_linker.relink_all_documents()
+    def relink_on_demand(
+        self,
+        doc_ids: list[int] | None = None,
+        *,
+        silent: bool = False,
+    ) -> dict[str, int]:
+        """Explicit on-demand batch reference linking for selected `[✓]` rows or all scoped project docs."""
+        selected_ids = doc_ids if doc_ids is not None else self.checked_document_ids()
+        if selected_ids:
+            stats = self.reference_linker.relink_documents(selected_ids)
+            scope_desc = f"{len(selected_ids)} văn bản đã tích chọn [✓]"
+        else:
+            scope_fids = list(self._scope_folder_ids) or None
+            stats = self.reference_linker.relink_all_documents(folder_ids=scope_fids)
+            scope_desc = (
+                "toàn bộ văn bản của Dự án đang chọn"
+                if scope_fids
+                else "toàn bộ văn bản trong CSDL"
+            )
         self.review_updated.emit()
         self.reload()
-        QMessageBox.information(
-            self,
-            "Hoàn tất liên kết chuỗi văn bản",
-            f"Đã quét {stats['documents_scanned']} văn bản:\n"
-            f"• Trích xuất {stats['citations_extracted']} lượt viện dẫn (Căn cứ / Phúc đáp / Kèm theo)\n"
-            f"• Khớp liên kết thành công: {stats['links_resolved']} liên kết\n"
-            f"• Tự động đánh dấu 'Đã trả lời': {stats['marked_replied']} văn bản\n"
-            f"• Đánh dấu 'Quá hạn': {stats['marked_overdue']} văn bản",
-        )
+        if not silent:
+            QMessageBox.information(
+                self,
+                "Hoàn tất liên kết chuỗi văn bản",
+                f"Đã quét {stats['documents_scanned']} văn bản ({scope_desc}):\n"
+                f"• Trích xuất {stats['citations_extracted']} lượt viện dẫn (Căn cứ / Phúc đáp / Kèm theo)\n"
+                f"• Khớp liên kết thành công: {stats['links_resolved']} liên kết\n"
+                f"• Tự động đánh dấu 'Đã trả lời': {stats['marked_replied']} văn bản\n"
+                f"• Đánh dấu 'Quá hạn': {stats['marked_overdue']} văn bản",
+            )
+        return stats
+
+    def _relink_all_chains(self) -> None:
+        self.relink_on_demand()
 
     def _summarize_current(self) -> None:
         if self._current_doc is not None and self._current_doc.id is not None:

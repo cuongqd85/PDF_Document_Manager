@@ -43,6 +43,7 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     HttpPostFn,
 )
 from pdf_doc_manager.infrastructure.ai.model_router import TaskType
+from pdf_doc_manager.infrastructure.ai.quota_tracker import get_quota_tracker
 from pdf_doc_manager.infrastructure.extraction.filename_cross_checker import (
     parse_filename_metadata,
 )
@@ -366,16 +367,23 @@ class OpenAICompatibleClient:
                         f"{self.entry.name} trả về phản hồi không đúng định dạng."
                     )
                 self.last_used_model = self.entry.model
+                get_quota_tracker().record_success(self.entry.id, self.entry.name, api_key)
                 return idx_1based, parsed
 
             if status_code == 429:
                 if api_key:
                     self.rotator.mark_rate_limited(api_key)
+                get_quota_tracker().record_rate_limit(
+                    self.entry.id, self.entry.name, api_key, f"HTTP 429 ({self.entry.model})"
+                )
                 last_error = GeminiRateLimitError(
                     f"{self.entry.name} (Key #{idx_1based}) gặp giới hạn tốc độ (HTTP 429)."
                 )
                 continue
             if status_code in (401, 403):
+                get_quota_tracker().record_error(
+                    self.entry.id, self.entry.name, api_key, f"HTTP {status_code}"
+                )
                 last_error = GeminiApiError(
                     f"{self.entry.name} (Key #{idx_1based}) bị từ chối quyền truy cập (HTTP {status_code})."
                 )

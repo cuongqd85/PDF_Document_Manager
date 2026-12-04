@@ -130,7 +130,17 @@ class DocumentService:
         self.project_repo = ProjectRepository(db)
         self.folder_repo = FolderRepository(db)
         self.audit_repo = AuditRepository(db)
-        self.pdf_engine = pdf_engine or create_pdf_engine()
+        self._pdf_engine: IPdfEngine | None = pdf_engine
+
+    @property
+    def pdf_engine(self) -> IPdfEngine:
+        if self._pdf_engine is None:
+            self._pdf_engine = create_pdf_engine()
+        return self._pdf_engine
+
+    @pdf_engine.setter
+    def pdf_engine(self, value: IPdfEngine) -> None:
+        self._pdf_engine = value
 
     def list_documents(
         self,

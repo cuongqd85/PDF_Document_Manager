@@ -299,7 +299,7 @@ def test_v100_polling_fallback_timer_detects_missed_files_and_reloads_on_save(
     tmp_path: Path,
     initialized_db: DatabaseManager,
 ) -> None:
-    assert DEFAULT_POLLING_FALLBACK_SECONDS == pytest.approx(30.0)
+    assert DEFAULT_POLLING_FALLBACK_SECONDS == pytest.approx(180.0)
 
     cfg = AppConfig.create(base_dir=tmp_path / "watch_cfg", portable=False)
     gdrive_proj = tmp_path / "GDrive_My_Drive" / "DuAn_Metro"

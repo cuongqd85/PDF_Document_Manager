@@ -50,7 +50,7 @@ RENAME_MODE_OFF = "OFF"
 RENAME_MODE_MANUAL = "MANUAL_ONLY"
 RENAME_MODE_AUTO = "AUTO"
 SUPPORTED_RENAME_MODES = (RENAME_MODE_OFF, RENAME_MODE_MANUAL, RENAME_MODE_AUTO)
-DEFAULT_POLLING_FALLBACK_SECONDS = 30.0
+DEFAULT_POLLING_FALLBACK_SECONDS = 180.0
 
 
 def parse_api_keys(raw: str | list[str] | None) -> list[str]:
@@ -464,7 +464,7 @@ class AutoRenameConfig:
 
 @dataclass(slots=True)
 class AutomationConfig:
-    """Folder watching (watchdog + 30s PollingFallbackTimer) for Inbox and Project folders + Excel auto-append."""
+    """Folder watching (watchdog OS events + configurable 180s fallback poll) for Inbox and Project folders + Excel auto-append."""
 
     watch_enabled: bool = False
     inbox_dir: str | None = None
@@ -510,6 +510,7 @@ class AppConfig:
     portable_mode: bool = False
     offline_only: bool = True
     review_confidence_threshold: float = DEFAULT_REVIEW_CONFIDENCE_THRESHOLD
+    auto_link_references_on_scan: bool = False
     paths: StoragePaths = field(
         default_factory=lambda: StoragePaths.from_base_dir(
             resolve_default_base_dir()[0]
@@ -629,6 +630,7 @@ class AppConfig:
             "portable_mode": self.portable_mode,
             "offline_only": self.offline_only,
             "review_confidence_threshold": self.review_confidence_threshold,
+            "auto_link_references_on_scan": self.auto_link_references_on_scan,
             "database": asdict(self.database),
             "logging": asdict(self.logging),
             "watcher": asdict(self.watcher),
@@ -659,6 +661,9 @@ class AppConfig:
         self.offline_only = bool(raw.get("offline_only", self.offline_only))
         self.review_confidence_threshold = float(
             raw.get("review_confidence_threshold", self.review_confidence_threshold)
+        )
+        self.auto_link_references_on_scan = bool(
+            raw.get("auto_link_references_on_scan", self.auto_link_references_on_scan)
         )
         if isinstance(raw.get("database"), dict):
             db_raw = raw["database"]
