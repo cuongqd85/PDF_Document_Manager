@@ -50,6 +50,9 @@ class KeyProvisionConfig:
     logout_before_start: bool = False
     cdp_endpoint: str | None = DEFAULT_CDP_ENDPOINT
     prefer_cdp: bool = True
+    keep_browser_open_on_error: bool = True
+    allow_existing_project: bool = True
+    manual_wait_seconds: float = 120.0
 
     def __post_init__(self) -> None:
         self.target_count = max(
@@ -61,6 +64,9 @@ class KeyProvisionConfig:
         self.logout_before_start = bool(self.logout_before_start)
         self.cdp_endpoint = (self.cdp_endpoint or "").strip() or None
         self.prefer_cdp = bool(self.prefer_cdp)
+        self.keep_browser_open_on_error = bool(self.keep_browser_open_on_error)
+        self.allow_existing_project = bool(self.allow_existing_project)
+        self.manual_wait_seconds = max(0.0, float(self.manual_wait_seconds))
 
 
 @dataclass(slots=True)
@@ -77,6 +83,9 @@ class ProvisionedKeyResult:
     used_fallback: bool = False
     fallback_instructions: str = ""
     logs: list[str] = field(default_factory=list)
+    manual_intervention_needed: bool = False
+    browser_kept_open: bool = False
+    used_existing_project: bool = False
 
 
 def is_playwright_available() -> bool:
@@ -194,6 +203,27 @@ def _is_login_or_2fa_url(url: str) -> bool:
             "v3/signin",
         )
     )
+
+
+_PROJECT_CREATION_ERROR_MARKERS: tuple[str, ...] = (
+    "unable to create api key",
+    "google cloud console",
+    "cannot create a new project",
+    "project creation is not allowed",
+    "you do not have permission to create",
+    "failed to create project",
+)
+
+
+def _detect_project_creation_error(page_text: str | None) -> str | None:
+    """Detect Google AI Studio errors indicating automatic Cloud Project creation is restricted."""
+    low = (page_text or "").lower()
+    if not low:
+        return None
+    for marker in _PROJECT_CREATION_ERROR_MARKERS:
+        if marker in low:
+            return marker
+    return None
 
 
 class ApiKeyProvisioner:
@@ -345,6 +375,9 @@ class ApiKeyProvisioner:
 
         captured_keys: list[str] = []
         duplicate_keys: list[str] = []
+        manual_intervention_needed = False
+        browser_kept_open = False
+        used_existing_project = False
 
         profile_dir = (
             Path(prov_config.user_data_dir).expanduser().resolve()
@@ -491,6 +524,7 @@ class ApiKeyProvisioner:
                         + " | ".join(launch_errors)
                     )
 
+                keep_browser_open = False
                 try:
                     pages = getattr(context, "pages", None) or []
                     if attached_via_cdp and callable(getattr(context, "new_page", None)):
@@ -570,6 +604,97 @@ class ApiKeyProvisioner:
                         extract_api_keys_from_text(self._read_page_text_for_keys(page))
                     )
 
+                    def _try_existing_project_flow() -> bool:
+                        nonlocal used_existing_project
+                        if not prov_config.allow_existing_project:
+                            return False
+                        self._emit_log(
+                            logs,
+                            "↷ Google hạn chế tạo Project mới — thử chuyển sang 'Create API key in existing project'...",
+                            log_cb,
+                        )
+                        clicked_existing = self._click_first_visible(
+                            page,
+                            [
+                                "button:has-text('Create API key in existing project')",
+                                "text=Create API key in existing project",
+                                "[data-test-id='create-api-key-existing-project']",
+                            ],
+                            min(4_000, prov_config.step_timeout_ms),
+                        )
+                        if not clicked_existing:
+                            return False
+                        used_existing_project = True
+                        self._sleep_fn(0.4)
+                        # If a project picker dropdown/list appears, select the first project and confirm
+                        self._click_first_visible(
+                            page,
+                            [
+                                "[data-test-id='project-option']",
+                                "mat-option",
+                                "[role='option']",
+                            ],
+                            2_000,
+                        )
+                        self._sleep_fn(0.3)
+                        self._click_first_visible(
+                            page,
+                            [
+                                "button:has-text('Create API key in existing project')",
+                                "button:has-text('Create')",
+                            ],
+                            2_000,
+                        )
+                        self._emit_log(
+                            logs,
+                            "✓ Đã chọn tạo API Key trong Google Cloud Project sẵn có.",
+                            log_cb,
+                        )
+                        return True
+
+                    def _pause_and_keep_browser_open(reason_vi: str) -> None:
+                        nonlocal manual_intervention_needed, keep_browser_open
+                        manual_intervention_needed = True
+                        errors.append(reason_vi)
+                        self._emit_log(logs, f"⚠ {reason_vi}", log_cb)
+                        if prov_config.keep_browser_open_on_error:
+                            keep_browser_open = True
+                            instruction = (
+                                "Trình duyệt đang được GIỮ MỞ — vui lòng bấm 'Google Cloud Console' trên trình duyệt "
+                                "để tạo Project mới hoặc chọn Project sẵn có, rồi tạo API Key (AIzaSy...) thủ công. "
+                                "Phần mềm sẽ tự động phát hiện mã AIzaSy... ngay khi xuất hiện (hoặc bấm Dừng/Hủy khi xong)."
+                            )
+                            self._emit_status(instruction, status_cb)
+                            self._emit_log(logs, f"ℹ {instruction}", log_cb)
+                            waited = 0.0
+                            poll_step = 1.0
+                            max_wait = max(0.0, float(prov_config.manual_wait_seconds))
+                            while waited < max_wait:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    break
+                                page_keys = extract_api_keys_from_text(
+                                    self._read_page_text_for_keys(page)
+                                )
+                                fresh_manual = [
+                                    k
+                                    for k in page_keys
+                                    if k not in seen_on_page
+                                    and k not in captured_keys
+                                    and k not in existing_set
+                                ]
+                                if fresh_manual:
+                                    for fk in fresh_manual:
+                                        seen_on_page.add(fk)
+                                        captured_keys.append(fk)
+                                        self._emit_log(
+                                            logs,
+                                            f"✓ Đã bắt được API Key tạo thủ công: {fk[:10]}...{fk[-4:]}",
+                                            log_cb,
+                                        )
+                                    break
+                                self._sleep_fn(poll_step)
+                                waited += poll_step
+
                     for step_idx in range(1, target_n + 1):
                         if cancel_event is not None and cancel_event.is_set():
                             self._emit_log(logs, "Đã dừng theo yêu cầu người dùng.", log_cb)
@@ -592,10 +717,18 @@ class ApiKeyProvisioner:
                             prov_config.step_timeout_ms,
                         )
                         if not clicked_create:
-                            errors.append(
-                                f"Bước {step_idx}: Không tìm thấy nút 'Create API key'."
+                            err_marker = _detect_project_creation_error(
+                                self._read_page_text_for_keys(page)
                             )
-                            self._emit_log(logs, f"✗ {errors[-1]}", log_cb)
+                            if err_marker:
+                                _pause_and_keep_browser_open(
+                                    f"Bước {step_idx}: Google AI Studio hiển thị '{err_marker}' — cần thao tác trên Google Cloud Console."
+                                )
+                            else:
+                                errors.append(
+                                    f"Bước {step_idx}: Không tìm thấy nút 'Create API key'."
+                                )
+                                self._emit_log(logs, f"✗ {errors[-1]}", log_cb)
                             break
 
                         self._sleep_fn(0.5)
@@ -609,21 +742,26 @@ class ApiKeyProvisioner:
                             prov_config.step_timeout_ms,
                         )
                         if not clicked_new_proj:
-                            errors.append(
-                                f"Bước {step_idx}: Không tìm thấy tùy chọn 'Create API key in new project'."
-                            )
-                            self._emit_log(logs, f"✗ {errors[-1]}", log_cb)
-                            break
+                            if not _try_existing_project_flow():
+                                page_txt_after = self._read_page_text_for_keys(page)
+                                err_marker = _detect_project_creation_error(page_txt_after)
+                                reason = (
+                                    f"Bước {step_idx}: Google AI Studio báo '{err_marker}' (không thể tự tạo Project mới)."
+                                    if err_marker
+                                    else f"Bước {step_idx}: Không tìm thấy tùy chọn 'Create API key in new project' hoặc Project sẵn có."
+                                )
+                                _pause_and_keep_browser_open(reason)
+                                break
 
-                        # Wait for a fresh AIzaSy... key to appear
+                        # Wait for a fresh AIzaSy... key to appear (or detect 'Unable to create API key' / 'Google Cloud Console')
                         key_found: str | None = None
+                        project_err_marker: str | None = None
                         poll_end = time.monotonic() + max(5.0, prov_config.step_timeout_ms / 1000.0)
                         while time.monotonic() < poll_end:
                             if cancel_event is not None and cancel_event.is_set():
                                 break
-                            page_keys = extract_api_keys_from_text(
-                                self._read_page_text_for_keys(page)
-                            )
+                            page_text = self._read_page_text_for_keys(page)
+                            page_keys = extract_api_keys_from_text(page_text)
                             fresh = [
                                 k
                                 for k in page_keys
@@ -633,11 +771,36 @@ class ApiKeyProvisioner:
                                 key_found = fresh[0]
                                 seen_on_page.add(key_found)
                                 break
+                            err_marker = _detect_project_creation_error(page_text)
+                            if err_marker:
+                                project_err_marker = err_marker
+                                break
                             if page_keys and not fresh:
                                 # In case AI Studio returned an existing key
                                 key_found = page_keys[-1]
                                 break
                             self._sleep_fn(0.4)
+
+                        if project_err_marker and not key_found:
+                            # If clicking new project triggered Google Cloud Console error, try existing project once
+                            if clicked_new_proj and _try_existing_project_flow():
+                                self._sleep_fn(0.5)
+                                retry_keys = extract_api_keys_from_text(
+                                    self._read_page_text_for_keys(page)
+                                )
+                                fresh_retry = [
+                                    k
+                                    for k in retry_keys
+                                    if k not in seen_on_page and k not in captured_keys
+                                ]
+                                if fresh_retry:
+                                    key_found = fresh_retry[0]
+                                    seen_on_page.add(key_found)
+                            if not key_found:
+                                _pause_and_keep_browser_open(
+                                    f"Bước {step_idx}: Google AI Studio báo '{project_err_marker}' — cần mở Google Cloud Console để tạo/chọn Project."
+                                )
+                                break
 
                         if key_found:
                             if key_found in existing_set or key_found in captured_keys:
@@ -674,7 +837,9 @@ class ApiKeyProvisioner:
                             progress_cb(step_idx, target_n)
                         self._sleep_fn(0.4)
                 finally:
-                    if attached_via_cdp:
+                    if keep_browser_open:
+                        browser_kept_open = True
+                    elif attached_via_cdp:
                         # Disconnect CDP cleanly without closing the user's real browser session/tabs
                         if cdp_browser is not None and callable(getattr(cdp_browser, "close", None)):
                             try:
@@ -759,6 +924,9 @@ class ApiKeyProvisioner:
             errors=errors,
             used_fallback=False,
             logs=logs,
+            manual_intervention_needed=manual_intervention_needed,
+            browser_kept_open=browser_kept_open,
+            used_existing_project=used_existing_project,
         )
 
     def provision_and_save(

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -168,6 +169,12 @@ class ReviewView(QWidget):
         self.cmb_warning_filter.addItem("Tất cả cảnh báo", None)
         for code, wlabel in WARNING_LABELS_VI.items():
             self.cmb_warning_filter.addItem(wlabel, code)
+        for c in (self.cmb_status_filter, self.cmb_reply_filter, self.cmb_warning_filter):
+            c.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            c.setMinimumContentsLength(12)
+            c.setMinimumWidth(0)
 
         self.lbl_queue_count = QLabel("0 hồ sơ cần rà soát")
         self.lbl_queue_count.setStyleSheet("font-weight: 600; color: #B06000;")
@@ -223,8 +230,14 @@ class ReviewView(QWidget):
         mt_l.setSpacing(4)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.form_scroll_area = scroll
         self.form_container = QWidget()
+        self.form_container.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self.form_container.setMinimumWidth(0)
         self.form_layout = QVBoxLayout(self.form_container)
         self.form_layout.setContentsMargins(4, 4, 4, 4)
         self.form_layout.setSpacing(8)
@@ -420,26 +433,30 @@ class ReviewView(QWidget):
 
             top_row = QHBoxLayout()
             lbl_name = QLabel(f"<b>{FIELD_LABELS_VI.get(fname, fname)}</b>")
+            lbl_name.setWordWrap(True)
+            lbl_name.setMinimumWidth(0)
+            lbl_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lbl_raw = QLabel("Gốc: —")
             lbl_raw.setStyleSheet("color: #64748B; font-size: 8.5pt;")
             lbl_raw.setWordWrap(True)
+            lbl_raw.setMinimumWidth(0)
+            lbl_raw.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
             mini_btn_style = "QPushButton { padding: 3px 6px; font-size: 8.5pt; }"
             btn_page = QPushButton("Tr.1")
-            btn_page.setMinimumWidth(44)
+            btn_page.setMinimumWidth(38)
             btn_page.setStyleSheet(mini_btn_style)
             btn_page.setToolTip("Mở đúng trang PDF nguồn")
-            btn_lock = QPushButton("🔓 Chưa khóa")
+            btn_lock = QPushButton("🔓 Khóa")
             btn_lock.setCheckable(True)
             btn_lock.setStyleSheet(mini_btn_style)
             btn_lock.setToolTip("Khóa/mở khóa trường để không bị ghi đè khi chạy lại OCR/Trích xuất")
             btn_restore = QPushButton("↩ Gốc")
-            btn_restore.setMinimumWidth(52)
+            btn_restore.setMinimumWidth(46)
             btn_restore.setStyleSheet(mini_btn_style)
             btn_restore.setToolTip("Khôi phục giá trị trích xuất ban đầu")
 
-            top_row.addWidget(lbl_name)
-            top_row.addStretch(1)
+            top_row.addWidget(lbl_name, 1)
             top_row.addWidget(btn_page)
             top_row.addWidget(btn_lock)
             top_row.addWidget(btn_restore)
@@ -453,6 +470,11 @@ class ReviewView(QWidget):
                 editor = ed
             elif kind == "doc_type_combo":
                 cmb = QComboBox()
+                cmb.setSizeAdjustPolicy(
+                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+                )
+                cmb.setMinimumContentsLength(10)
+                cmb.setMinimumWidth(0)
                 cmb.setEditable(True)
                 cmb.addItems(
                     [
@@ -484,9 +506,19 @@ class ReviewView(QWidget):
                 editor = cmb
             elif kind == "project_combo":
                 cmb = QComboBox()
+                cmb.setSizeAdjustPolicy(
+                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+                )
+                cmb.setMinimumContentsLength(10)
+                cmb.setMinimumWidth(0)
                 editor = cmb
             else:
                 cmb = QComboBox()
+                cmb.setSizeAdjustPolicy(
+                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+                )
+                cmb.setMinimumContentsLength(10)
+                cmb.setMinimumWidth(0)
                 cmb.addItem("", "")
                 cmb.addItems(DOSSIER_GROUPS_VI)
                 editor = cmb

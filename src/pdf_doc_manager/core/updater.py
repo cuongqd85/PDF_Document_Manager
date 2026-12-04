@@ -133,6 +133,7 @@ class UpdateApplyResult:
     extracted_files: list[str] = field(default_factory=list)
     skipped_protected_files: list[str] = field(default_factory=list)
     staging_dir: Path | None = None
+    payload_root: Path | None = None
     restart_script_path: Path | None = None
     message: str = ""
 
@@ -204,13 +205,15 @@ def _default_download_file(
 
 
 def _strip_single_archive_root(names: list[str]) -> str | None:
-    """Detect if all ZIP entries share a single top-level wrapper folder (e.g. `PDF_Document_Manager_v1.2.0_Portable/`)."""
+    """Detect if all ZIP entries share a single top-level wrapper folder (e.g. `PDF_Document_Manager_v1.3.0_Portable/`)."""
     top_folders: set[str] = set()
     for raw in names:
         clean = raw.replace("\\", "/").strip("/")
         if not clean:
             continue
         first = clean.split("/", 1)[0]
+        if first.lower() in {"__macosx", ".ds_store"}:
+            continue
         top_folders.add(first)
         if len(top_folders) > 1:
             return None
@@ -222,6 +225,103 @@ def _strip_single_archive_root(names: list[str]) -> str | None:
             if has_nested:
                 return only
     return None
+
+
+def resolve_staged_payload_root(
+    staging_dir: Path,
+    *,
+    exe_name: str = "PDFDocumentManager.exe",
+) -> Path:
+    """Resolve the actual application payload directory inside `_update_staging/`.
+
+    Automatically unwraps a single top-level wrapper directory (e.g.
+    `_update_staging/PDF_Document_Manager_v1.3.0_Portable/`) so `PDFDocumentManager.exe`
+    and `_internal/` sit directly at the returned payload root.
+    """
+    current = Path(staging_dir).expanduser().resolve()
+    for _ in range(3):
+        if (current / exe_name).is_file() or (current / "_internal").is_dir():
+            return current
+        entries = [
+            p
+            for p in current.iterdir()
+            if p.name.lower() not in {"__macosx", ".ds_store", "apply_update.bat"}
+        ]
+        dirs = [p for p in entries if p.is_dir()]
+        files = [p for p in entries if p.is_file()]
+        if len(dirs) == 1 and not files and dirs[0].name.lower() not in {
+            "_internal",
+            "resources",
+            "assets",
+            "portable_data",
+        }:
+            current = dirs[0]
+            continue
+        # Even if stray root files exist alongside a wrapper dir containing the real payload, pick that wrapper
+        matching = [
+            d for d in dirs if (d / exe_name).is_file() or (d / "_internal").is_dir()
+        ]
+        if len(matching) == 1:
+            return matching[0]
+        break
+    return current
+
+
+def strip_protected_user_data_from_staging(
+    payload_root: Path,
+    staging_dir: Path | None = None,
+) -> list[str]:
+    """Delete any `portable_data/`, `playwright_profile/`, or user DB/config files inside staging."""
+    removed: list[str] = []
+    roots: list[Path] = [Path(payload_root).expanduser().resolve()]
+    if staging_dir is not None:
+        st_res = Path(staging_dir).expanduser().resolve()
+        if st_res not in roots:
+            roots.append(st_res)
+
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for dirname in ("portable_data", "playwright_profile"):
+            target_dir = root / dirname
+            if target_dir.exists():
+                shutil.rmtree(target_dir, ignore_errors=True)
+                removed.append(f"{dirname}/")
+        for item in list(root.iterdir()):
+            if not item.is_file():
+                continue
+            low = item.name.lower()
+            if low in ("config.json", "documents.db", "pdf_doc_manager.db") or any(
+                low.endswith(suf) for suf in PROTECTED_SUFFIXES
+            ):
+                item.unlink(missing_ok=True)
+                removed.append(item.name)
+    return removed
+
+
+def launch_update_script(script_path: Path, *, app_dir: Path | None = None) -> subprocess.Popen[Any] | None:
+    """Spawn the detached out-of-process `_update_staging/apply_update.bat` swap script on Windows."""
+    resolved_script = Path(script_path).expanduser().resolve()
+    if not resolved_script.is_file():
+        raise FileNotFoundError(f"Không tìm thấy script cập nhật: {resolved_script}")
+    if os.name != "nt":
+        return None
+    work_dir = (
+        Path(app_dir).expanduser().resolve()
+        if app_dir is not None
+        else resolved_script.parent.parent
+    )
+    creationflags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "DETACHED_PROCESS", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    )
+    return subprocess.Popen(
+        ["cmd.exe", "/c", str(resolved_script)],
+        cwd=str(work_dir),
+        creationflags=creationflags,
+        close_fds=True,
+    )
 
 
 def extract_update_archive(
@@ -418,10 +518,12 @@ class GitHubUpdater:
         current_pid: int | None = None,
         launch_helper: bool = False,
     ) -> UpdateApplyResult:
-        """Extract update binaries into `_update_staging/` (strictly skipping `portable_data/`) and prepare restart script.
+        """Extract update binaries into `_update_staging/`, unwrap single top-level folder, strip `portable_data/`,
+        and generate detached atomic swap script `_update_staging/apply_update.bat`.
 
-        When `launch_helper=True`, launches the detached Windows helper `.cmd` that waits for `current_pid`
-        to exit, mirrors updated binaries over `app_dir` excluding `portable_data`, and relaunches `exe_name`.
+        When `launch_helper=True`, launches `_update_staging/apply_update.bat` detached so it waits for
+        `current_pid` to exit, replaces locked `.exe` & `_internal/` files while excluding `portable_data/`,
+        cleans up `_update_staging/`, and relaunches `exe_name`.
         """
         resolved_app = Path(app_dir).expanduser().resolve()
         staging_dir = resolved_app / "_update_staging"
@@ -436,48 +538,70 @@ class GitHubUpdater:
         if not extract_res.ok:
             return extract_res
 
+        # Resolve actual payload root if archive still contains a wrapper directory
+        payload_root = resolve_staged_payload_root(staging_dir, exe_name=exe_name)
+
+        # Defense-in-depth: strictly delete any portable_data/ or user DB/config in staging
+        removed_protected = strip_protected_user_data_from_staging(payload_root, staging_dir)
+        for item in removed_protected:
+            if item not in extract_res.skipped_protected_files:
+                extract_res.skipped_protected_files.append(item)
+
         # Never carry portable.flag into staging if user already has one in app_dir
-        staged_flag = staging_dir / PORTABLE_FLAG_FILENAME
-        if staged_flag.exists() and (resolved_app / PORTABLE_FLAG_FILENAME).exists():
-            staged_flag.unlink(missing_ok=True)
-            extract_res.skipped_protected_files.append(PORTABLE_FLAG_FILENAME)
+        for root_cand in (payload_root, staging_dir):
+            staged_flag = root_cand / PORTABLE_FLAG_FILENAME
+            if staged_flag.exists() and (resolved_app / PORTABLE_FLAG_FILENAME).exists():
+                staged_flag.unlink(missing_ok=True)
+                if PORTABLE_FLAG_FILENAME not in extract_res.skipped_protected_files:
+                    extract_res.skipped_protected_files.append(PORTABLE_FLAG_FILENAME)
 
         pid_val = int(current_pid if current_pid is not None else os.getpid())
-        script_path = Path(tempfile.gettempdir()) / f"pdm_apply_update_{pid_val}.cmd"
+        script_path = staging_dir / "apply_update.bat"
         exe_path = resolved_app / exe_name
 
-        # Robocopy strictly excludes portable_data & playwright_profile and never deletes user files
+        # Out-of-process atomic swap script:
+        # 1. Wait for parent PID to exit (Wait-Process + exact PID check + taskkill /F safety net)
+        # 2. Mirror/copy staged payload over app_dir strictly excluding portable_data/ & staging
+        # 3. Relaunch updated PDFDocumentManager.exe & asynchronously clean up _update_staging/
         script_lines = [
             "@echo off",
+            "setlocal EnableExtensions",
             "chcp 65001 >nul",
-            f"set PID={pid_val}",
-            f'set "SRC={staging_dir}"',
+            f"set PARENT_PID={pid_val}",
+            f'set "STAGING={staging_dir}"',
+            f'set "PAYLOAD={payload_root}"',
             f'set "DST={resolved_app}"',
             f'set "EXE={exe_path}"',
+            'powershell -NoProfile -WindowStyle Hidden -Command "$p = Get-Process -Id %PARENT_PID% -ErrorAction SilentlyContinue; if ($p) { try { Wait-Process -Id %PARENT_PID% -Timeout 20 -ErrorAction SilentlyContinue } catch {} }" >nul 2>&1',
+            "set /a WAIT_TRIES=0",
             ":wait_exit",
-            'tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL',
+            'tasklist /FI "PID eq %PARENT_PID%" /NH 2>nul | findstr /R /C:" %PARENT_PID% " >nul',
             "if not errorlevel 1 (",
+            "  set /a WAIT_TRIES+=1",
+            "  if %WAIT_TRIES% GEQ 10 (",
+            "    taskkill /PID %PARENT_PID% /T /F >nul 2>&1",
+            "    timeout /t 1 /nobreak >nul",
+            "    goto apply_swap",
+            "  )",
             "  timeout /t 1 /nobreak >nul",
             "  goto wait_exit",
             ")",
-            'robocopy "%SRC%" "%DST%" /E /R:5 /W:1 /XD portable_data playwright_profile backups /XF config.json documents.db pdf_doc_manager.db >nul',
-            'rmdir /S /Q "%SRC%" >nul 2>&1',
-            'if exist "%EXE%" start "" "%EXE%"',
-            '(goto) 2>nul & del "%~f0"',
+            ":apply_swap",
+            "timeout /t 1 /nobreak >nul",
+            'robocopy "%PAYLOAD%" "%DST%" /E /IS /IT /R:10 /W:1 /XD portable_data playwright_profile backups _update_staging /XF config.json documents.db pdf_doc_manager.db apply_update.bat >nul',
+            'if exist "%PAYLOAD%\\_internal" robocopy "%PAYLOAD%\\_internal" "%DST%\\_internal" /MIR /R:10 /W:1 >nul',
+            'cd /d "%DST%"',
+            'if exist "%EXE%" start "" /D "%DST%" "%EXE%"',
+            'start "" /B cmd /c "timeout /t 2 /nobreak >nul & rmdir /S /Q ""%STAGING%"" >nul 2>&1"',
+            "exit /b 0",
         ]
         script_path.write_text("\r\n".join(script_lines) + "\r\n", encoding="utf-8")
 
-        if launch_helper and os.name == "nt":
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-                subprocess, "DETACHED_PROCESS", 0
-            )
-            subprocess.Popen(
-                ["cmd.exe", "/c", str(script_path)],
-                creationflags=creationflags,
-                close_fds=True,
-            )
+        if launch_helper:
+            launch_update_script(script_path, app_dir=resolved_app)
 
         extract_res.staging_dir = staging_dir
+        extract_res.payload_root = payload_root
         extract_res.restart_script_path = script_path
         extract_res.message = (
             f"Đã chuẩn bị {len(extract_res.extracted_files)} tệp cập nhật "

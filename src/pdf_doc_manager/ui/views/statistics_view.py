@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -42,11 +43,16 @@ class StatisticsView(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         outer.addWidget(scroll)
+        self.scroll_area = scroll
 
         self.container = QWidget()
+        self.container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.container.setMinimumWidth(0)
         scroll.setWidget(self.container)
+        self.content_widget = self.container
         root = QVBoxLayout(self.container)
         root.setContentsMargins(16, 14, 16, 16)
         root.setSpacing(12)
@@ -92,7 +98,7 @@ class StatisticsView(QWidget):
         gb_proj, self.c_project = _make_group("Theo dự án", "#1B5E9E")
         gb_type, self.c_doc_type = _make_group("Theo loại văn bản", "#0D9488")
         gb_issuer, self.c_issuer = _make_group("Theo cơ quan ban hành (Top 15)", "#2563EB")
-        gb_group, self.c_group = _make_group("Theo nhóm hồ sơ đường sắt", "#4F46E5")
+        gb_group, self.c_group = _make_group("Theo nhóm hồ sơ dự án", "#4F46E5")
         gb_year, self.c_year = _make_group("Theo năm ban hành", "#059669")
         gb_month, self.c_month = _make_group("Theo tháng (12 tháng gần nhất)", "#0284C7")
         gb_rev, self.c_review = _make_group("Theo trạng thái rà soát", "#D97706")

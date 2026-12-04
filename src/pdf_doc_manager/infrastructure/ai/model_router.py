@@ -16,6 +16,7 @@ from pdf_doc_manager.constants import (
     MANUAL_MODEL_ROUTING_MODE,
     REASONING_GEMINI_MODELS,
     SUPPORTED_GEMINI_MODELS,
+    VERTEX_EXPRESS_FALLBACK_MODELS,
 )
 from pdf_doc_manager.logging_setup import get_logger
 
@@ -249,9 +250,8 @@ class DynamicModelRouter:
                 return chain
 
         if self.routing_mode == MANUAL_MODEL_ROUTING_MODE:
-            chosen = self.manual_model
-            if is_deprecated_gemini_model(chosen):
-                chosen = DEFAULT_GEMINI_MODEL
+            # Honor user's explicitly selected or typed custom model (e.g. gemini-2.5-flash-lite / flash-lite)
+            chosen = normalize_model_id(self.manual_model) or DEFAULT_GEMINI_MODEL
             chain = [chosen]
             for fb in self._preferred_for_task(task):
                 if fb not in chain and not is_deprecated_gemini_model(fb):
@@ -294,6 +294,29 @@ class DynamicModelRouter:
         """Select the best single primary model for `task_type`."""
         chain = self.get_fallback_chain(task_type, use_live_discovery=use_live_discovery)
         return chain[0] if chain else DEFAULT_GEMINI_MODEL
+
+
+def build_vertex_express_ping_chain(
+    selected_model: str | None = None,
+    *,
+    routing_mode: str = AUTO_MODEL_ROUTING_MODE,
+) -> list[str]:
+    """Build direct ping chain for Vertex AI Express (`AQ....`) keys, honoring custom/typed models first."""
+    chosen = normalize_model_id(selected_model)
+    chain: list[str] = []
+    is_manual = (routing_mode or "").strip().lower() == MANUAL_MODEL_ROUTING_MODE
+    if chosen and (
+        is_manual
+        or chosen in VERTEX_EXPRESS_FALLBACK_MODELS
+        or chosen != DEFAULT_GEMINI_MODEL
+    ):
+        chain.append(chosen)
+    for fb in VERTEX_EXPRESS_FALLBACK_MODELS:
+        if fb not in chain:
+            chain.append(fb)
+    if chosen and chosen not in chain:
+        chain.append(chosen)
+    return chain
 
 
 def build_task_model_chain(

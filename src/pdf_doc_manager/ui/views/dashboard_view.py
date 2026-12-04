@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -72,17 +73,22 @@ class DashboardView(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         outer.addWidget(scroll)
+        self.scroll_area = scroll
 
         self.container = QWidget()
+        self.container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.container.setMinimumWidth(0)
         scroll.setWidget(self.container)
+        self.content_widget = self.container
         root = QVBoxLayout(self.container)
         root.setContentsMargins(16, 14, 16, 16)
         root.setSpacing(14)
 
-        # Header + Quick actions
-        top_bar = QHBoxLayout()
+        # Header + Responsive Quick actions (2 clean rows so 1280x720 never clips)
+        title_row = QHBoxLayout()
         lbl_h1 = QLabel("Tổng quan hệ thống")
         lbl_h1.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
         self.lbl_scope_badge = QLabel("")
@@ -91,16 +97,19 @@ class DashboardView(QWidget):
             "border-radius: 10px; padding: 2px 10px; font-weight: 600;"
         )
         self.lbl_scope_badge.setVisible(False)
-        top_bar.addWidget(lbl_h1)
-        top_bar.addWidget(self.lbl_scope_badge)
-        top_bar.addStretch(1)
+        title_row.addWidget(lbl_h1)
+        title_row.addWidget(self.lbl_scope_badge)
+        title_row.addStretch(1)
+        root.addLayout(title_row)
 
-        self.btn_add_folder = QPushButton("+ Thêm thư mục quét")
-        self.btn_scan = QPushButton("Quét && trích xuất ngay")
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(6)
+        self.btn_add_folder = QPushButton("+ Thư mục quét")
+        self.btn_scan = QPushButton("Quét && trích xuất")
         self.btn_scan.setProperty("primary", True)
-        self.btn_search = QPushButton("Tìm kiếm văn bản")
-        self.btn_review = QPushButton("Xem cần rà soát")
-        self.btn_catalog = QPushButton("Mở danh mục")
+        self.btn_search = QPushButton("Tìm kiếm")
+        self.btn_review = QPushButton("Cần rà soát")
+        self.btn_catalog = QPushButton("Danh mục")
 
         for b in (
             self.btn_add_folder,
@@ -110,6 +119,7 @@ class DashboardView(QWidget):
             self.btn_catalog,
         ):
             top_bar.addWidget(b)
+        top_bar.addStretch(1)
         root.addLayout(top_bar)
 
         # 9 KPI Cards

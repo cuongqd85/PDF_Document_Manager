@@ -127,6 +127,7 @@ class RenameView(QWidget):
         vt.addLayout(tok_row)
 
         self.lbl_pattern_preview = QLabel("")
+        self.lbl_pattern_preview.setWordWrap(True)
         self.lbl_pattern_preview.setStyleSheet(
             "color: #0F4C75; background-color: #EFF6FF; padding: 5px 8px; "
             "border-radius: 4px; font-family: Consolas, monospace;"
@@ -156,13 +157,18 @@ class RenameView(QWidget):
         vm.addWidget(self.rad_archive_qlda)
 
         target_row = QHBoxLayout()
-        target_row.addWidget(QLabel("Thư mục đích / Kho lưu trữ:"))
+        target_row.addWidget(QLabel("Thư mục đích:"))
         self.txt_target_dir = QLineEdit()
+        self.txt_target_dir.setMinimumWidth(140)
         self.txt_target_dir.setPlaceholderText(
             "Chọn thư mục đích cho Chế độ 2 hoặc thư mục gốc kho lưu trữ Ban QLDA cho Chế độ 3..."
         )
         self.btn_browse_target = QPushButton("Chọn thư mục...")
         self.cmb_archive_action = QComboBox()
+        self.cmb_archive_action.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cmb_archive_action.setMinimumContentsLength(14)
         self.cmb_archive_action.addItem("Sao chép (Copy — An toàn)", "COPY")
         self.cmb_archive_action.addItem("Di chuyển (Move)", "MOVE")
         target_row.addWidget(self.txt_target_dir, 1)

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -51,6 +52,7 @@ from pdf_doc_manager.core.updater import (
 from pdf_doc_manager.constants import (
     AUTO_MODEL_ROUTING_LABEL,
     AUTO_MODEL_ROUTING_MODE,
+    CUSTOM_SELECTABLE_GEMINI_MODELS,
     DEFAULT_SMART_FILING_CONFIDENCE_THRESHOLD,
     MANUAL_MODEL_ROUTING_LABEL,
     MANUAL_MODEL_ROUTING_MODE,
@@ -196,16 +198,21 @@ class AutoKeyProvisionWizardDialog(QDialog):
         self.chk_validate_live.setChecked(True)
 
         self.chk_logout_before_start = QCheckBox(
-            "Đăng xuất tài khoản Google hiện tại trên trình duyệt trước khi bắt đầu "
-            "(Dùng khi muốn xoay tua sang tài khoản Google khác)"
+            "Đăng xuất tài khoản Google hiện tại trước khi bắt đầu (xoay tua tài khoản khác)"
         )
         self.chk_logout_before_start.setChecked(False)
+
+        self.chk_keep_browser_open = QCheckBox(
+            "Giữ mở trình duyệt nếu Google yêu cầu tạo Project thủ công (Google Cloud Console)"
+        )
+        self.chk_keep_browser_open.setChecked(True)
 
         form.addRow("Số lượng API Key mục tiêu:", self.spin_key_count)
         form.addRow("", self.lbl_key_recommendation)
         form.addRow("Trình duyệt tự động:", self.cmb_browser_channel)
         form.addRow("", self.chk_validate_live)
         form.addRow("", self.chk_logout_before_start)
+        form.addRow("", self.chk_keep_browser_open)
         root.addLayout(form)
 
         self.lbl_status = QLabel("Sẵn sàng. Chọn số lượng key (1–20) và bấm Bắt đầu.")
@@ -253,6 +260,8 @@ class AutoKeyProvisionWizardDialog(QDialog):
             browser_channel=str(self.cmb_browser_channel.currentData() or "auto"),
             validate_live=self.chk_validate_live.isChecked(),
             logout_before_start=self.chk_logout_before_start.isChecked(),
+            keep_browser_open_on_error=self.chk_keep_browser_open.isChecked(),
+            allow_existing_project=True,
         )
         worker = _KeyProvisionWorker(
             self.provisioner,
@@ -288,6 +297,15 @@ class AutoKeyProvisionWizardDialog(QDialog):
                 f"✓ Đã tạo & lưu thành công {len(result.added_keys)} API Key mới vào cấu hình!"
             )
             self.keys_provisioned.emit(list(result.added_keys))
+        elif result.manual_intervention_needed:
+            self.lbl_status.setStyleSheet("font-weight: 600; color: #B06000;")
+            if result.browser_kept_open:
+                self.lbl_status.setText(
+                    "Trình duyệt đã được GIỮ MỞ — hãy bấm 'Google Cloud Console' để tạo Project mới hoặc chọn Project sẵn có rồi tạo API Key."
+                )
+            else:
+                err_tail = result.errors[-1] if result.errors else "Cần tạo Project trên Google Cloud Console."
+                self.lbl_status.setText(f"Cần thao tác thủ công: {err_tail}")
         elif result.used_fallback:
             self.lbl_status.setStyleSheet("font-weight: 600; color: #B06000;")
             self.lbl_status.setText(
@@ -434,62 +452,101 @@ class SettingsView(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         outer.addWidget(scroll)
+        self.scroll_area = scroll
 
         container = QWidget()
+        container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        container.setMinimumWidth(0)
         scroll.setWidget(container)
+        self.content_widget = container
         root = QVBoxLayout(container)
         root.setContentsMargins(16, 14, 16, 16)
         root.setSpacing(12)
 
+        def _configure_form(fl: QFormLayout) -> None:
+            fl.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+            fl.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+            fl.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        def _make_responsive_combo(cmb: QComboBox, min_chars: int = 16) -> QComboBox:
+            cmb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            cmb.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            cmb.setMinimumContentsLength(min_chars)
+            cmb.setMinimumWidth(0)
+            return cmb
+
+        def _make_wrapped_hint(text: str) -> QLabel:
+            hint = QLabel(text)
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color: #475569; font-size: 8.5pt;")
+            return hint
+
         lbl = QLabel("Cài đặt hệ thống & Dự án")
         lbl.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
+        lbl.setWordWrap(True)
         root.addWidget(lbl)
 
         # Group 1: Storage, Safe Data Persistence & Built-in GitHub Updater
-        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn & Cập nhật phần mềm (v1.2.0)")
+        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn & Cập nhật phần mềm (v1.3.0)")
         fs = QFormLayout(gb_sys)
+        _configure_form(fs)
         self.lbl_data_dir = QLabel()
         self.lbl_db_path = QLabel()
         self.lbl_portable = QLabel()
         for w in (self.lbl_data_dir, self.lbl_db_path, self.lbl_portable):
             w.setWordWrap(True)
+            w.setMinimumWidth(0)
+            w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-        storage_action_row = QHBoxLayout()
+        storage_action_col = QVBoxLayout()
+        storage_action_col.setSpacing(4)
         self.chk_use_local_appdata = QCheckBox(
-            "Lưu dữ liệu người dùng tại %LOCALAPPDATA%\\PDF_Document_Manager "
-            "(tự động di chuyển DB, config.json & playwright_profile — thay thế thư mục app không bao giờ mất dữ liệu)"
+            "Lưu dữ liệu tại %LOCALAPPDATA%\\PDF_Document_Manager"
         )
+        lbl_storage_hint = _make_wrapped_hint(
+            "Tự động di chuyển DB, config.json & playwright_profile — thay thế thư mục app không bao giờ mất dữ liệu."
+        )
+        storage_btn_row = QHBoxLayout()
         self.btn_migrate_storage = QPushButton("Áp dụng & Di chuyển dữ liệu")
-        storage_action_row.addWidget(self.chk_use_local_appdata, 1)
-        storage_action_row.addWidget(self.btn_migrate_storage)
+        storage_btn_row.addWidget(self.btn_migrate_storage, 0)
+        storage_btn_row.addStretch(1)
+        storage_action_col.addWidget(self.chk_use_local_appdata)
+        storage_action_col.addWidget(lbl_storage_hint)
+        storage_action_col.addLayout(storage_btn_row)
 
-        update_row = QHBoxLayout()
+        update_row = QVBoxLayout()
+        update_row.setSpacing(4)
+        update_btn_row = QHBoxLayout()
         self.btn_check_update = QPushButton("Kiểm tra & Cập nhật phiên bản mới")
         self.btn_check_update.setProperty("primary", True)
         self.btn_check_update.setToolTip(
             "Truy vấn GitHub Releases (cuongqd85/PDF_Document_Manager), tải bản mới & giải nén bỏ qua portable_data/"
         )
-        self.lbl_pre_mig_backup = QLabel(
+        update_btn_row.addWidget(self.btn_check_update, 0)
+        update_btn_row.addStretch(1)
+        self.lbl_pre_mig_backup = _make_wrapped_hint(
             "Tự động sao lưu CSDL trước mọi migration vào backups/documents_pre_v*.db (giữ 5 bản gần nhất)."
         )
-        self.lbl_pre_mig_backup.setWordWrap(True)
-        self.lbl_pre_mig_backup.setStyleSheet("color: #475569; font-size: 9pt;")
-        update_row.addWidget(self.btn_check_update, 0)
-        update_row.addWidget(self.lbl_pre_mig_backup, 1)
+        update_row.addLayout(update_btn_row)
+        update_row.addWidget(self.lbl_pre_mig_backup)
 
         fs.addRow("Thư mục dữ liệu:", self.lbl_data_dir)
         fs.addRow("Tệp cơ sở dữ liệu:", self.lbl_db_path)
         fs.addRow("Chế độ lưu trữ:", self.lbl_portable)
-        fs.addRow("Bảo vệ dữ liệu:", storage_action_row)
+        fs.addRow("Bảo vệ dữ liệu:", storage_action_col)
         fs.addRow("Cập nhật GitHub:", update_row)
         root.addWidget(gb_sys)
 
         # Group 2: OCR Engine (Windows Native OCR / Tesseract 5)
         gb_ocr = QGroupBox("Cấu hình OCR Offline (Windows OCR / Tesseract 5)")
         fo = QFormLayout(gb_ocr)
-        self.cmb_ocr_engine = QComboBox()
+        _configure_form(fo)
+        self.cmb_ocr_engine = _make_responsive_combo(QComboBox())
         self.cmb_ocr_engine.addItem("Tự động: Ưu tiên Windows OCR", "auto")
         self.cmb_ocr_engine.addItem("Windows OCR", "winrt")
         self.cmb_ocr_engine.addItem("Tesseract 5", "tesseract")
@@ -498,10 +555,12 @@ class SettingsView(QWidget):
             "nếu Windows chưa cài gói tiếng Việt hoặc gặp lỗi sẽ tự động fallback sang Tesseract 5."
         )
         self.txt_tess_cmd = QLineEdit()
+        self.txt_tess_cmd.setMinimumWidth(0)
         self.txt_tess_cmd.setPlaceholderText("Để trống để tự dò Tesseract trên Windows")
         self.txt_tessdata = QLineEdit()
+        self.txt_tessdata.setMinimumWidth(0)
         self.txt_tessdata.setPlaceholderText("Để trống dùng tessdata mặc định")
-        self.cmb_ocr_lang = QComboBox()
+        self.cmb_ocr_lang = _make_responsive_combo(QComboBox(), 10)
         self.cmb_ocr_lang.setEditable(True)
         self.cmb_ocr_lang.addItems(["vie+eng", "vie", "eng"])
         self.spin_ocr_workers = QSpinBox()
@@ -511,13 +570,15 @@ class SettingsView(QWidget):
         self.spin_ocr_dpi.setSingleStep(50)
         self.chk_red_stamp = QCheckBox("Bật lọc dấu đỏ trước OCR (OpenCV HSV)")
         self.chk_smart_early_stop = QCheckBox(
-            "Quét thông minh: ưu tiên Trang đầu + Trang cuối cho PDF scan từ 4 trang trở lên"
+            "Quét thông minh: Trang đầu + Trang cuối (PDF >= 4 trang)"
         )
 
         check_row = QHBoxLayout()
         self.btn_check_tess = QPushButton("Kiểm tra OCR")
         self.lbl_tess_status = QLabel("Chưa kiểm tra.")
         self.lbl_tess_status.setWordWrap(True)
+        self.lbl_tess_status.setMinimumWidth(0)
+        self.lbl_tess_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         check_row.addWidget(self.btn_check_tess)
         check_row.addWidget(self.lbl_tess_status, 1)
 
@@ -527,8 +588,8 @@ class SettingsView(QWidget):
         fo.addRow("Ngôn ngữ OCR:", self.cmb_ocr_lang)
         fo.addRow("Số luồng OCR:", self.spin_ocr_workers)
         fo.addRow("DPI mặc định:", self.spin_ocr_dpi)
-        fo.addRow("", self.chk_red_stamp)
-        fo.addRow("", self.chk_smart_early_stop)
+        fo.addRow(self.chk_red_stamp)
+        fo.addRow(self.chk_smart_early_stop)
         fo.addRow("Chẩn đoán:", check_row)
         root.addWidget(gb_ocr)
 
@@ -537,15 +598,14 @@ class SettingsView(QWidget):
             "Cấu hình AI (Gemini Dynamic Router v1.3.0 — Hàng đợi Chờ AI khi mất mạng)"
         )
         fa = QFormLayout(gb_ai)
-        self.chk_ai_enabled = QCheckBox(
-            "Bật trích xuất AI thông minh khi có mạng (bật mặc định; ưu tiên độ chính xác AI)"
-        )
+        _configure_form(fa)
+        self.chk_ai_enabled = QCheckBox("Bật trích xuất AI thông minh khi có mạng (ưu tiên AI)")
         self.chk_ai_first_bypass = QCheckBox(
-            "AI-First Bypass: Bỏ qua hoàn toàn Tesseract cho bản PDF scan khi bật AI (140 DPI JPEG siêu tốc ~1s/file)"
+            "AI-First Bypass: Bỏ qua Tesseract cho PDF scan (140 DPI JPEG)"
         )
 
         # v1.3.0 Offline handling policy selector
-        self.cmb_offline_policy = QComboBox()
+        self.cmb_offline_policy = _make_responsive_combo(QComboBox())
         self.cmb_offline_policy.addItem(
             OFFLINE_POLICY_LABELS_VI[OFFLINE_POLICY_DEFER_AI],
             OFFLINE_POLICY_DEFER_AI,
@@ -561,7 +621,7 @@ class SettingsView(QWidget):
         )
 
         # Task-Aware Model Routing selector
-        self.cmb_ai_routing_mode = QComboBox()
+        self.cmb_ai_routing_mode = _make_responsive_combo(QComboBox())
         self.cmb_ai_routing_mode.addItem(AUTO_MODEL_ROUTING_LABEL, AUTO_MODEL_ROUTING_MODE)
         self.cmb_ai_routing_mode.addItem(MANUAL_MODEL_ROUTING_LABEL, MANUAL_MODEL_ROUTING_MODE)
         self.cmb_ai_routing_mode.setToolTip(
@@ -570,12 +630,17 @@ class SettingsView(QWidget):
         )
 
         model_row = QHBoxLayout()
-        self.cmb_ai_model = QComboBox()
+        self.cmb_ai_model = _make_responsive_combo(QComboBox())
         self.cmb_ai_model.setEditable(True)
-        self.cmb_ai_model.addItems(list(SUPPORTED_GEMINI_MODELS))
+        self.cmb_ai_model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.cmb_ai_model.addItems(list(CUSTOM_SELECTABLE_GEMINI_MODELS))
+        if self.cmb_ai_model.lineEdit() is not None:
+            self.cmb_ai_model.lineEdit().setPlaceholderText(
+                "Chọn hoặc tự gõ model (VD: gemini-2.5-flash-lite, flash-lite, gemini-3-flash-preview)"
+            )
         self.btn_discover_models = QPushButton("Cập nhật Model (Live)")
         self.btn_discover_models.setToolTip(
-            "Truy vấn danh sách model Gemini đang hoạt động trực tiếp qua API (loại bỏ model 2.5 cũ)."
+            "Truy vấn danh sách model Gemini đang hoạt động trực tiếp qua API."
         )
         model_row.addWidget(self.cmb_ai_model, 1)
         model_row.addWidget(self.btn_discover_models)
@@ -589,156 +654,190 @@ class SettingsView(QWidget):
             "Giãn cách giữa các lượt gọi Gemini Vision (mặc định 2.0 giây để tránh HTTP 429 Free Tier)."
         )
         self.txt_ai_keys = QPlainTextEdit()
+        self.txt_ai_keys.setMinimumWidth(0)
+        self.txt_ai_keys.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.txt_ai_keys.setPlaceholderText(
-            "Nhập 1 hoặc nhiều Gemini API Key chuẩn Google AI Studio (bắt đầu bằng AIzaSy... tại aistudio.google.com/apikey), mỗi dòng 1 key.\n"
+            "Nhập 1 hoặc nhiều API Key (AIzaSy... hoặc Vertex Express AQ....), mỗi dòng 1 key.\n"
             "Hệ thống tự động xoay vòng key nếu gặp giới hạn tốc độ (HTTP 429)."
         )
         self.txt_ai_keys.setFixedHeight(78)
 
-        key_btns_col = QVBoxLayout()
+        # Stack action buttons cleanly underneath txt_ai_keys in responsive rows so right edge NEVER clips
+        key_btn_row1 = QHBoxLayout()
+        key_btn_row1.setSpacing(8)
         self.btn_auto_provision_keys = QPushButton(
-            "⚡ Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng)"
+            "⚡ Tự động tạo nhiều API Key (Đa Project)"
         )
         self.btn_auto_provision_keys.setProperty("primary", True)
         self.btn_auto_provision_keys.setToolTip(
             "Mở trình hướng dẫn Playwright tự động tạo 1–20 API Key trong từng Google Cloud Project riêng, "
-            "hỗ trợ xoay tua nhiều tài khoản Google và kiểm tra live ping."
+            "hỗ trợ xoay tua nhiều tài khoản Google và giữ mở trình duyệt khi cần tạo Project thủ công."
         )
+        key_btn_row1.addWidget(self.btn_auto_provision_keys, 0)
+        key_btn_row1.addStretch(1)
+
+        key_btn_row2 = QHBoxLayout()
+        key_btn_row2.setSpacing(8)
         self.btn_api_key_guide = QPushButton("Hướng dẫn lấy API Key (Miễn phí)")
         self.btn_api_key_guide.setToolTip(
             "Xem hướng dẫn 3 bước lấy Gemini API Key miễn phí tại Google AI Studio và mẹo xoay vòng 3-5 key."
         )
-        key_btns_col.addWidget(self.btn_auto_provision_keys)
-        key_btns_col.addWidget(self.btn_api_key_guide)
-        key_btns_col.addStretch(1)
+        key_btn_row2.addWidget(self.btn_api_key_guide, 0)
+        key_btn_row2.addStretch(1)
 
-        ai_keys_row = QHBoxLayout()
-        ai_keys_row.addWidget(self.txt_ai_keys, 1)
-        ai_keys_row.addLayout(key_btns_col)
+        ai_keys_col = QVBoxLayout()
+        ai_keys_col.setSpacing(6)
+        ai_keys_col.addWidget(self.txt_ai_keys)
+        ai_keys_col.addLayout(key_btn_row1)
+        ai_keys_col.addLayout(key_btn_row2)
 
         ai_check_row = QHBoxLayout()
         self.btn_check_ai = QPushButton("Kiểm tra kết nối API")
         self.lbl_ai_status = QLabel("Chưa kiểm tra.")
         self.lbl_ai_status.setWordWrap(True)
+        self.lbl_ai_status.setMinimumWidth(0)
+        self.lbl_ai_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         ai_check_row.addWidget(self.btn_check_ai)
         ai_check_row.addWidget(self.lbl_ai_status, 1)
 
-        fa.addRow("", self.chk_ai_enabled)
-        fa.addRow("", self.chk_ai_first_bypass)
-        fa.addRow("Chế độ xử lý khi mất mạng / lỗi API:", self.cmb_offline_policy)
+        fa.addRow(self.chk_ai_enabled)
+        fa.addRow(self.chk_ai_first_bypass)
+        fa.addRow("Khi mất mạng / lỗi:", self.cmb_offline_policy)
         fa.addRow("Chế độ chọn Model:", self.cmb_ai_routing_mode)
-        fa.addRow("Model Gemini (Thủ công/Dự phòng):", model_row)
-        fa.addRow("Giãn cách API (Free Tier):", self.spin_ai_delay)
-        fa.addRow("Gemini API Key(s):", ai_keys_row)
+        fa.addRow("Model Gemini:", model_row)
+        fa.addRow("Giãn cách API:", self.spin_ai_delay)
+        fa.addRow("Gemini API Key(s):", ai_keys_col)
         fa.addRow("Kiểm tra AI:", ai_check_row)
         root.addWidget(gb_ai)
 
         # Group 3: Logging, Scan & UI Font
         gb_ui = QGroupBox("Giao diện, Nhật ký & Quét thư mục")
         fu = QFormLayout(gb_ui)
-        self.cmb_log_level = QComboBox()
+        _configure_form(fu)
+        self.cmb_log_level = _make_responsive_combo(QComboBox(), 8)
         self.cmb_log_level.addItems(["INFO", "DEBUG", "WARNING", "ERROR"])
         self.spin_font_size = QSpinBox()
         self.spin_font_size.setRange(8, 14)
         self.chk_skip_online_only = QCheckBox(
-            "Bỏ qua đọc nội dung file Google Drive ONLINE_ONLY (không tự tải hàng loạt)"
+            "Bỏ qua file Google Drive ONLINE_ONLY (không tải hàng loạt)"
         )
         fu.addRow("Mức log:", self.cmb_log_level)
         fu.addRow("Cỡ chữ giao diện (pt):", self.spin_font_size)
-        fu.addRow("Google Drive:", self.chk_skip_online_only)
+        fu.addRow(self.chk_skip_online_only)
         root.addWidget(gb_ui)
 
         # Group 3B: Watchdog + 30s Polling Folder Automation & System Tray
-        # (File rename configuration has been moved to dedicated 'Đổi tên & Lưu trữ' tab in v1.1.0)
         gb_auto = QGroupBox("Tự động Giám sát Thư mục (Watchdog + Quét nền 30s) & Khay hệ thống")
         fw = QFormLayout(gb_auto)
+        _configure_form(fw)
         self.chk_watch_enabled = QCheckBox(
-            "Bật tự động giám sát thư mục nền (Watchdog + vòng quét 30s hỗ trợ Google Drive Stream & ổ ảo subst)"
+            "Bật giám sát thư mục nền (Watchdog + quét 30s)"
+        )
+        self.chk_watch_enabled.setToolTip(
+            "Theo dõi thư mục Local, Google Drive Stream và ổ đĩa ánh xạ subst mỗi 30 giây."
         )
         inbox_row = QHBoxLayout()
         self.txt_inbox_dir = QLineEdit()
-        self.txt_inbox_dir.setPlaceholderText("Thư mục Hộp thư đến (VD: C:\\Users\\...\\Downloads)")
+        self.txt_inbox_dir.setMinimumWidth(0)
+        self.txt_inbox_dir.setPlaceholderText("Thư mục Hộp thư đến (VD: D:\\Kho_DuAn_Mau\\Inbox)")
         self.btn_browse_inbox = QPushButton("Chọn...")
         inbox_row.addWidget(self.txt_inbox_dir, 1)
         inbox_row.addWidget(self.btn_browse_inbox)
 
         self.txt_project_dirs = QPlainTextEdit()
+        self.txt_project_dirs.setMinimumWidth(0)
+        self.txt_project_dirs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.txt_project_dirs.setPlaceholderText(
-            "Mỗi dòng 1 đường dẫn thư mục dự án (Local / Google Drive G:\\My Drive\\... / subst) cần giám sát..."
+            "Mỗi dòng 1 đường dẫn thư mục dự án (Local / Google Drive / subst) cần giám sát..."
         )
         self.txt_project_dirs.setFixedHeight(64)
 
-        rename_note_row = QHBoxLayout()
+        rename_note_row = QVBoxLayout()
+        rename_note_row.setSpacing(4)
         lbl_rename_moved = QLabel(
-            "💡 Cấu hình đổi tên file, tùy chỉnh thành phần tên & lưu trữ Ban QLDA đã được chuyển sang tab riêng "
+            "💡 Cấu hình đổi tên file, tùy chỉnh thành phần tên & lưu trữ đã được chuyển sang tab riêng "
             "<b>Đổi tên &amp; Lưu trữ</b>."
         )
         lbl_rename_moved.setWordWrap(True)
         lbl_rename_moved.setStyleSheet("color: #0F4C75;")
+        rename_btn_row = QHBoxLayout()
         self.btn_open_rename_tab = QPushButton("Mở tab Đổi tên & Lưu trữ")
-        rename_note_row.addWidget(lbl_rename_moved, 1)
-        rename_note_row.addWidget(self.btn_open_rename_tab)
+        rename_btn_row.addWidget(self.btn_open_rename_tab, 0)
+        rename_btn_row.addStretch(1)
+        rename_note_row.addWidget(lbl_rename_moved)
+        rename_note_row.addLayout(rename_btn_row)
 
         self.chk_minimize_to_tray = QCheckBox(
-            "Thu nhỏ xuống khay hệ thống Windows (System Tray) khi bấm đóng cửa sổ"
+            "Thu nhỏ xuống khay hệ thống (System Tray) khi đóng cửa sổ"
         )
         self.chk_tray_notify = QCheckBox(
-            "Hiện thông báo góc màn hình khi xử lý xong văn bản mới hoặc cảnh báo hết quota API"
+            "Hiện thông báo góc màn hình khi có văn bản mới / hết quota"
         )
         self.chk_tray_sound = QCheckBox(
-            "Phát âm báo nhẹ khi hoàn tất quét thư mục / xử lý văn bản mới"
+            "Phát âm báo nhẹ khi hoàn tất quét / xử lý văn bản mới"
         )
-        fw.addRow("", self.chk_watch_enabled)
+        fw.addRow(self.chk_watch_enabled)
         fw.addRow("Hộp thư đến (Downloads):", inbox_row)
         fw.addRow("Thư mục dự án giám sát:", self.txt_project_dirs)
         fw.addRow("Đổi tên & Lưu trữ:", rename_note_row)
-        fw.addRow("", self.chk_minimize_to_tray)
-        fw.addRow("", self.chk_tray_notify)
-        fw.addRow("", self.chk_tray_sound)
+        fw.addRow(self.chk_minimize_to_tray)
+        fw.addRow(self.chk_tray_notify)
+        fw.addRow(self.chk_tray_sound)
 
-        # v1.3.0 Smart Project Folder Architecture & Auto-Filing quick controls
-        smart_row = QHBoxLayout()
+        # v1.3.0 Smart Project Folder Architecture & Auto-Filing quick controls (compact responsive rows)
+        smart_col = QVBoxLayout()
+        smart_col.setSpacing(6)
         self.chk_smart_auto_filing = QCheckBox("Tự động đổi tên & xếp thư mục khi có file mới")
+        smart_row1 = QHBoxLayout()
         self.lbl_smart_threshold = QLabel("Ngưỡng tin cậy: 0.80")
         self.slider_smart_confidence = QSlider(Qt.Orientation.Horizontal)
         self.slider_smart_confidence.setRange(50, 100)
         self.slider_smart_confidence.setSingleStep(5)
-        self.slider_smart_confidence.setFixedWidth(130)
+        self.slider_smart_confidence.setFixedWidth(120)
+        smart_row1.addWidget(self.lbl_smart_threshold)
+        smart_row1.addWidget(self.slider_smart_confidence)
+        smart_row1.addStretch(1)
+
+        smart_row2 = QHBoxLayout()
         self.btn_open_project_tree_wizard = QPushButton(
             "🗂️ Khởi tạo Hệ thống Thư mục Dự án Chuẩn..."
         )
         self.btn_open_project_tree_wizard.setProperty("primary", True)
-        smart_row.addWidget(self.chk_smart_auto_filing)
-        smart_row.addSpacing(8)
-        smart_row.addWidget(self.lbl_smart_threshold)
-        smart_row.addWidget(self.slider_smart_confidence)
-        smart_row.addStretch(1)
-        smart_row.addWidget(self.btn_open_project_tree_wizard)
-        fw.addRow("Cây Thư mục & Phân loại:", smart_row)
+        smart_row2.addWidget(self.btn_open_project_tree_wizard, 0)
+        smart_row2.addStretch(1)
+        smart_col.addWidget(self.chk_smart_auto_filing)
+        smart_col.addLayout(smart_row1)
+        smart_col.addLayout(smart_row2)
+        fw.addRow("Cây Thư mục & Phân loại:", smart_col)
         root.addWidget(gb_auto)
 
-        # Group 3C: Custom Engineering Document Classification Rules
+        # Group 3C: Custom Engineering Document Classification Rules (2 compact responsive rows)
         gb_rules = QGroupBox("Quy tắc phân loại hồ sơ kỹ thuật tùy chỉnh (Custom Rules)")
         vr = QVBoxLayout(gb_rules)
-        rule_input_row = QHBoxLayout()
+        rule_row1 = QHBoxLayout()
         self.txt_rule_code = QLineEdit()
         self.txt_rule_code.setPlaceholderText("Mã (VD: HSNL)")
-        self.txt_rule_code.setFixedWidth(90)
+        self.txt_rule_code.setFixedWidth(95)
         self.txt_rule_name = QLineEdit()
+        self.txt_rule_name.setMinimumWidth(0)
         self.txt_rule_name.setPlaceholderText("Tên loại hồ sơ (VD: Hồ sơ năng lực)")
-        self.txt_rule_keywords = QLineEdit()
-        self.txt_rule_keywords.setPlaceholderText("Từ khóa cách nhau dấu phẩy (VD: năng lực nhà thầu, kinh nghiệm)")
-        self.cmb_rule_group = QComboBox()
+        self.cmb_rule_group = _make_responsive_combo(QComboBox(), 14)
         self.cmb_rule_group.addItems(DOSSIER_GROUPS_VI)
+        rule_row1.addWidget(self.txt_rule_code)
+        rule_row1.addWidget(self.txt_rule_name, 1)
+        rule_row1.addWidget(self.cmb_rule_group, 1)
+        vr.addLayout(rule_row1)
+
+        rule_row2 = QHBoxLayout()
+        self.txt_rule_keywords = QLineEdit()
+        self.txt_rule_keywords.setMinimumWidth(0)
+        self.txt_rule_keywords.setPlaceholderText("Từ khóa cách nhau dấu phẩy (VD: năng lực nhà thầu, kinh nghiệm)")
         self.btn_add_rule = QPushButton("+ Thêm quy tắc")
         self.btn_del_rule = QPushButton("Xóa quy tắc")
-        rule_input_row.addWidget(self.txt_rule_code)
-        rule_input_row.addWidget(self.txt_rule_name, 1)
-        rule_input_row.addWidget(self.txt_rule_keywords, 2)
-        rule_input_row.addWidget(self.cmb_rule_group)
-        rule_input_row.addWidget(self.btn_add_rule)
-        rule_input_row.addWidget(self.btn_del_rule)
-        vr.addLayout(rule_input_row)
+        rule_row2.addWidget(self.txt_rule_keywords, 1)
+        rule_row2.addWidget(self.btn_add_rule)
+        rule_row2.addWidget(self.btn_del_rule)
+        vr.addLayout(rule_row2)
 
         self.list_custom_rules = QListWidget()
         self.list_custom_rules.setMaximumHeight(95)
@@ -757,10 +856,12 @@ class SettingsView(QWidget):
         vp = QVBoxLayout(gb_proj)
         add_proj_row = QHBoxLayout()
         self.txt_proj_code = QLineEdit()
-        self.txt_proj_code.setPlaceholderText("Mã dự án (VD: METRO-2)")
+        self.txt_proj_code.setPlaceholderText("Mã dự án (VD: DA-CAU-SH)")
+        self.txt_proj_code.setFixedWidth(145)
         self.txt_proj_name = QLineEdit()
+        self.txt_proj_name.setMinimumWidth(0)
         self.txt_proj_name.setPlaceholderText("Tên dự án đầy đủ...")
-        self.btn_add_proj = QPushButton("+ Thêm / Cập nhật dự án")
+        self.btn_add_proj = QPushButton("+ Thêm / Cập nhật")
         self.btn_del_proj = QPushButton("Xóa dự án")
         add_proj_row.addWidget(self.txt_proj_code)
         add_proj_row.addWidget(self.txt_proj_name, 1)
@@ -774,6 +875,7 @@ class SettingsView(QWidget):
 
         alias_row = QHBoxLayout()
         self.txt_alias = QLineEdit()
+        self.txt_alias.setMinimumWidth(0)
         self.txt_alias.setPlaceholderText("Từ khóa / bí danh nhận diện cho dự án đang chọn...")
         self.btn_add_alias = QPushButton("+ Thêm từ khóa")
         alias_row.addWidget(self.txt_alias, 1)
@@ -782,6 +884,8 @@ class SettingsView(QWidget):
 
         self.lbl_aliases = QLabel("Từ khóa của dự án: —")
         self.lbl_aliases.setWordWrap(True)
+        self.lbl_aliases.setMinimumWidth(0)
+        self.lbl_aliases.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         vp.addWidget(self.lbl_aliases)
         root.addWidget(gb_proj)
 
@@ -796,19 +900,22 @@ class SettingsView(QWidget):
             "của dữ liệu hiện tại trước khi ghi đè."
         )
         lbl_bkp_note.setWordWrap(True)
+        lbl_bkp_note.setMinimumWidth(0)
         lbl_bkp_note.setStyleSheet("color: #334155;")
         vb.addWidget(lbl_bkp_note)
 
         self.lbl_last_backup = QLabel("Bản sao lưu gần nhất: Chưa có.")
         self.lbl_last_backup.setWordWrap(True)
+        self.lbl_last_backup.setMinimumWidth(0)
+        self.lbl_last_backup.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lbl_last_backup.setStyleSheet("font-weight: 600; color: #1B3A5C;")
         vb.addWidget(self.lbl_last_backup)
 
         bkp_row = QHBoxLayout()
-        self.btn_create_backup = QPushButton("Sao lưu dữ liệu (Backup)...")
+        self.btn_create_backup = QPushButton("Sao lưu (Backup)...")
         self.btn_create_backup.setProperty("primary", True)
-        self.btn_verify_backup = QPushButton("Kiểm tra file sao lưu...")
-        self.btn_restore_backup = QPushButton("Khôi phục dữ liệu (Restore)...")
+        self.btn_verify_backup = QPushButton("Kiểm tra sao lưu...")
+        self.btn_restore_backup = QPushButton("Khôi phục (Restore)...")
         bkp_row.addWidget(self.btn_create_backup)
         bkp_row.addWidget(self.btn_verify_backup)
         bkp_row.addWidget(self.btn_restore_backup)
@@ -973,8 +1080,9 @@ class SettingsView(QWidget):
             QMessageBox.critical(self, "Lỗi di chuyển dữ liệu", res.message)
 
     def _sync_model_routing_ui(self) -> None:
-        is_manual = str(self.cmb_ai_routing_mode.currentData() or AUTO_MODEL_ROUTING_MODE) == MANUAL_MODEL_ROUTING_MODE
-        self.cmb_ai_model.setEnabled(is_manual)
+        # Keep model combobox enabled & editable so users can always select/type custom models (e.g. Vertex AQ....)
+        self.cmb_ai_model.setEnabled(True)
+        self.cmb_ai_model.setEditable(True)
 
     def _open_auto_key_wizard(self) -> None:
         dlg = AutoKeyProvisionWizardDialog(self.settings_service, parent=self)
@@ -1007,9 +1115,14 @@ class SettingsView(QWidget):
             self.btn_discover_models.setEnabled(True)
             self.btn_discover_models.setText("Cập nhật Model (Live)")
             cur = self.cmb_ai_model.currentText().strip()
+            merged = list(
+                dict.fromkeys(
+                    [*(models or list(SUPPORTED_GEMINI_MODELS)), *CUSTOM_SELECTABLE_GEMINI_MODELS]
+                )
+            )
             self.cmb_ai_model.clear()
-            self.cmb_ai_model.addItems(models or list(SUPPORTED_GEMINI_MODELS))
-            if cur and cur in (models or []):
+            self.cmb_ai_model.addItems(merged)
+            if cur:
                 self.cmb_ai_model.setCurrentText(cur)
             self.lbl_ai_status.setStyleSheet("color: #137333; font-weight: 600;")
             self.lbl_ai_status.setText(

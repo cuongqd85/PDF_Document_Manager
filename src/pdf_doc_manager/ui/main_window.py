@@ -193,7 +193,7 @@ class MainWindow(QMainWindow):
         self._progress_timer.timeout.connect(self._flush_job_progress)
 
         self.resize(1366, 768)
-        self.setMinimumSize(1120, 660)
+        self.setMinimumSize(1100, 680)
 
         # Application Services
         self.doc_service = DocumentService(db)
@@ -263,8 +263,12 @@ class MainWindow(QMainWindow):
         lbl_scope.setStyleSheet("color: #CBD5E1; font-weight: 600;")
         self.cmb_project_scope = QComboBox()
         self.cmb_project_scope.setObjectName("ProjectScopeSelector")
-        self.cmb_project_scope.setMinimumWidth(165)
-        self.cmb_project_scope.setMaximumWidth(210)
+        self.cmb_project_scope.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cmb_project_scope.setMinimumContentsLength(12)
+        self.cmb_project_scope.setMinimumWidth(140)
+        self.cmb_project_scope.setMaximumWidth(190)
         self.cmb_project_scope.setToolTip(
             "Lọc nhanh toàn bộ Dashboard, Danh mục, Review & Đổi tên theo Dự án / Thư mục (không cần quét lại file)"
         )
@@ -272,7 +276,8 @@ class MainWindow(QMainWindow):
 
         self.txt_global_search = QLineEdit()
         self.txt_global_search.setPlaceholderText("Tìm nhanh FTS5 (Ctrl+K)...")
-        self.txt_global_search.setFixedWidth(185)
+        self.txt_global_search.setMinimumWidth(135)
+        self.txt_global_search.setMaximumWidth(185)
 
         self.btn_notification_center = QPushButton("🔔 Thông báo (0)")
         self.btn_notification_center.setObjectName("NotificationCenterButton")
@@ -382,7 +387,7 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(215)
+        sidebar.setFixedWidth(196)
         sl = QVBoxLayout(sidebar)
         sl.setContentsMargins(0, 10, 0, 10)
         sl.setSpacing(4)
@@ -1564,7 +1569,7 @@ class MainWindow(QMainWindow):
         self.tray_icon.hide()
         self.close()
         app = QApplication.instance()
-        if isinstance(app, QApplication) and not app.quitOnLastWindowClosed():
+        if isinstance(app, QApplication):
             app.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:

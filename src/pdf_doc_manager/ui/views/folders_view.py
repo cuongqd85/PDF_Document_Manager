@@ -62,9 +62,9 @@ class FolderProjectConfigDialog(QDialog):
 
         form = QFormLayout()
         self.txt_project_name = QLineEdit(folder.effective_project_name)
-        self.txt_project_name.setPlaceholderText("VD: Dự án Cầu Cẩm Lý")
+        self.txt_project_name.setPlaceholderText("VD: Dự án Cầu Sông Hồng")
         self.txt_project_code = QLineEdit(folder.project_code or "")
-        self.txt_project_code.setPlaceholderText("VD: CCL-2026 (tùy chọn)")
+        self.txt_project_code.setPlaceholderText("VD: DA-CAU-SH (tùy chọn)")
         form.addRow("Tên Dự án:", self.txt_project_name)
         form.addRow("Mã Dự án:", self.txt_project_code)
         root.addLayout(form)

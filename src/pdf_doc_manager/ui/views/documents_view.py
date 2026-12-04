@@ -183,7 +183,7 @@ class DocumentsView(QWidget):
 
         self.txt_quick = QLineEdit()
         self.txt_quick.setPlaceholderText("Tìm nhanh số VB, trích yếu, kính gửi, file...")
-        self.txt_quick.setMinimumWidth(260)
+        self.txt_quick.setMinimumWidth(180)
 
         self.btn_columns = QToolButton()
         self.btn_columns.setText("Ẩn/hiện cột")
@@ -288,7 +288,13 @@ class DocumentsView(QWidget):
             self.cmb_folder,
             self.cmb_sync,
         ):
-            c.setMinimumWidth(140)
+            c.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            c.setMinimumContentsLength(10)
+            c.setMinimumWidth(85)
+        self.txt_date_from.setMinimumWidth(80)
+        self.txt_date_to.setMinimumWidth(80)
 
         fg.addWidget(QLabel("Dự án:"), 0, 0)
         fg.addWidget(self.cmb_project, 0, 1)

@@ -356,33 +356,36 @@ class SmartProjectFilingPanel(QGroupBox):
         root = QVBoxLayout(self)
         root.setSpacing(8)
 
-        # Top control row: auto-filing toggle + confidence threshold slider + wizard button
-        top_row = QHBoxLayout()
+        # Top control rows (2 compact responsive rows to prevent overflow at 1280x720)
+        top_row1 = QHBoxLayout()
         self.chk_auto_filing = QCheckBox("Tự động đổi tên & xếp thư mục khi có file mới")
         self.chk_auto_filing.setStyleSheet("font-weight: 600; color: #1B3A5C;")
 
         self.lbl_threshold = QLabel("Ngưỡng tin cậy: 0.80")
-        self.lbl_threshold.setMinimumWidth(135)
+        self.lbl_threshold.setMinimumWidth(120)
         self.slider_confidence = QSlider(Qt.Orientation.Horizontal)
         self.slider_confidence.setRange(50, 100)
         self.slider_confidence.setSingleStep(5)
         self.slider_confidence.setPageStep(5)
-        self.slider_confidence.setFixedWidth(150)
+        self.slider_confidence.setFixedWidth(130)
         self.slider_confidence.setToolTip(
             "Chỉ tự động xếp vào thư mục chuyên môn khi độ tin cậy >= ngưỡng này (mặc định 0.80); "
             "thấp hơn sẽ chuyển về 00_Inbox_Cho_phan_loai."
         )
 
+        top_row1.addWidget(self.chk_auto_filing)
+        top_row1.addSpacing(8)
+        top_row1.addWidget(self.lbl_threshold)
+        top_row1.addWidget(self.slider_confidence)
+        top_row1.addStretch(1)
+        root.addLayout(top_row1)
+
+        top_row2 = QHBoxLayout()
         self.btn_open_wizard = QPushButton("🗂️ Khởi tạo Hệ thống Thư mục Dự án Chuẩn...")
         self.btn_open_wizard.setProperty("primary", True)
-
-        top_row.addWidget(self.chk_auto_filing)
-        top_row.addSpacing(12)
-        top_row.addWidget(self.lbl_threshold)
-        top_row.addWidget(self.slider_confidence)
-        top_row.addStretch(1)
-        top_row.addWidget(self.btn_open_wizard)
-        root.addLayout(top_row)
+        top_row2.addWidget(self.btn_open_wizard)
+        top_row2.addStretch(1)
+        root.addLayout(top_row2)
 
         # Split bottom: Left = Live 9-subfolder counts | Right = Undo Move History Log
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -396,6 +399,11 @@ class SmartProjectFilingPanel(QGroupBox):
         proj_row = QHBoxLayout()
         proj_row.addWidget(QLabel("Dự án:"))
         self.cmb_project = QComboBox()
+        self.cmb_project.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cmb_project.setMinimumContentsLength(14)
+        self.cmb_project.setMinimumWidth(0)
         self.btn_refresh_counts = QPushButton("Làm mới số lượng")
         proj_row.addWidget(self.cmb_project, 1)
         proj_row.addWidget(self.btn_refresh_counts)

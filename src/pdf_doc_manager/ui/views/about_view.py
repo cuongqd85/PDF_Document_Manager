@@ -42,6 +42,7 @@ from pdf_doc_manager.core.updater import (
     ReleaseInfo,
     UpdateApplyResult,
     UpdateCheckResult,
+    launch_update_script,
 )
 
 DONATE_QR_SIZE_PX = 260
@@ -92,10 +93,11 @@ class _UpdateDownloadWorker(QThread):
                 dl_dir,
                 progress_cb=self.progress_changed.emit,
             )
+            # Stage only inside worker thread; detached apply_update.bat is launched right before QApplication.quit()
             res = self._updater.stage_update_and_build_restart_script(
                 zip_path,
                 self._app_dir,
-                launch_helper=self._launch_helper,
+                launch_helper=False,
             )
         except Exception as exc:
             res = UpdateApplyResult(ok=False, message=f"Lỗi tải/giải nén bản cập nhật: {exc}")
@@ -298,7 +300,7 @@ class AppUpdateDialog(QDialog):
         self.progress.setValue(100)
         self.lbl_status.setStyleSheet("font-weight: 600; color: #15803D;")
         self.lbl_status.setText(f"✓ {result.message}")
-        if self._launch_helper:
+        if self._launch_helper and result.restart_script_path is not None:
             QMessageBox.information(
                 self,
                 "Sẵn sàng khởi động lại để hoàn tất cập nhật",
@@ -306,8 +308,10 @@ class AppUpdateDialog(QDialog):
                 "Ứng dụng sẽ đóng ngay bây giờ để cập nhật tệp thực thi mới (giữ nguyên toàn bộ portable_data/) "
                 "và tự động khởi động lại.",
             )
+            launch_update_script(result.restart_script_path, app_dir=self.app_dir)
             self.restart_requested.emit()
             self.accept()
+            QApplication.quit()
 
 
 class AboutDonateWidget(QFrame):

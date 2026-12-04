@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 
 class KpiCard(QFrame):
@@ -46,6 +46,8 @@ class KpiCard(QFrame):
         self.lbl_title = QLabel(title)
         self.lbl_title.setStyleSheet("color: #475569; font-size: 9pt; font-weight: 600;")
         self.lbl_title.setWordWrap(True)
+        self.lbl_title.setMinimumWidth(0)
+        self.lbl_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self.lbl_value = QLabel("0")
         self.lbl_value.setStyleSheet(
@@ -55,6 +57,8 @@ class KpiCard(QFrame):
         self.lbl_subtitle = QLabel(subtitle)
         self.lbl_subtitle.setStyleSheet("color: #64748B; font-size: 8.5pt;")
         self.lbl_subtitle.setWordWrap(True)
+        self.lbl_subtitle.setMinimumWidth(0)
+        self.lbl_subtitle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         if not subtitle:
             self.lbl_subtitle.hide()
 
