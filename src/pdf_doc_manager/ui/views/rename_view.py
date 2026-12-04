@@ -1,0 +1,588 @@
+"""Dedicated 'Đổi tên & Lưu trữ' tab with customizable naming tokens, editable targets & Ban QLDA Archive Filing."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pdf_doc_manager.application.document_service import DocumentFilter, DocumentService
+from pdf_doc_manager.application.file_renamer import (
+    FileOperationPlanItem,
+    build_standardized_filename,
+    execute_file_operation,
+    is_standardized_filename,
+    resolve_ban_qlda_archive_subfolder,
+)
+from pdf_doc_manager.application.settings_service import SettingsService
+from pdf_doc_manager.constants import (
+    BAN_QLDA_ARCHIVE_FOLDERS,
+    RENAME_TOKEN_DATE,
+    RENAME_TOKEN_DOC_NUMBER,
+    RENAME_TOKEN_DOC_TYPE,
+    RENAME_TOKEN_ISSUER,
+    RENAME_TOKEN_SUMMARY,
+    SAVE_MODE_ARCHIVE_BAN_QLDA,
+    SAVE_MODE_COPY_TO_FOLDER,
+    SAVE_MODE_IN_PLACE,
+)
+from pdf_doc_manager.domain.enums import AuditActionType, FileSyncState
+from pdf_doc_manager.domain.models import AuditLogEntry, DocumentRecord
+from pdf_doc_manager.ui.workers.async_runner import (
+    MAX_UI_BATCH_ROWS,
+    UiTaskSlot,
+    suspend_widget_updates,
+)
+
+
+class RenameView(QWidget):
+    """Dedicated workspace for batch file renaming, copy-renaming, and Ban QLDA 6-folder archive filing."""
+
+    files_updated = Signal()
+    data_loaded = Signal()
+
+    COL_CHECK = 0
+    COL_ORIGINAL = 1
+    COL_TARGET = 2
+    COL_ARCHIVE_DIR = 3
+    COL_STATUS = 4
+
+    def __init__(
+        self,
+        doc_service: DocumentService,
+        settings_service: SettingsService,
+        *,
+        suppress_cb: Callable[[Path], None] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.doc_service = doc_service
+        self.settings_service = settings_service
+        self._suppress_cb = suppress_cb
+        self._task_slot = UiTaskSlot(self)
+        self._documents: list[DocumentRecord] = []
+        self._custom_targets: dict[int, str] = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+
+        # Header
+        hdr = QHBoxLayout()
+        lbl_title = QLabel("Đổi tên chuẩn & Lưu trữ hồ sơ Ban QLDA")
+        lbl_title.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
+        hdr.addWidget(lbl_title)
+        hdr.addStretch(1)
+        self.chk_only_unstandardized = QCheckBox("Chỉ hiện file chưa đúng chuẩn")
+        self.btn_refresh = QPushButton("Làm mới danh sách")
+        hdr.addWidget(self.chk_only_unstandardized)
+        hdr.addWidget(self.btn_refresh)
+        root.addLayout(hdr)
+
+        # 1. Naming Token Builder
+        gb_tokens = QGroupBox("1. Quy ước thành phần tên file (tùy chọn tích chọn)")
+        vt = QVBoxLayout(gb_tokens)
+        tok_row = QHBoxLayout()
+        self.chk_tok_date = QCheckBox("[Ngày]")
+        self.chk_tok_type = QCheckBox("[Loại VB]")
+        self.chk_tok_number = QCheckBox("[Số hiệu]")
+        self.chk_tok_issuer = QCheckBox("[Cơ quan]")
+        self.chk_tok_summary = QCheckBox("[Trích yếu]")
+
+        self._token_checkboxes: list[tuple[str, QCheckBox]] = [
+            (RENAME_TOKEN_DATE, self.chk_tok_date),
+            (RENAME_TOKEN_DOC_TYPE, self.chk_tok_type),
+            (RENAME_TOKEN_DOC_NUMBER, self.chk_tok_number),
+            (RENAME_TOKEN_ISSUER, self.chk_tok_issuer),
+            (RENAME_TOKEN_SUMMARY, self.chk_tok_summary),
+        ]
+        for _, cb in self._token_checkboxes:
+            tok_row.addWidget(cb)
+        tok_row.addStretch(1)
+        self.btn_rebuild_names = QPushButton("Áp dụng lại mẫu tên")
+        tok_row.addWidget(self.btn_rebuild_names)
+        vt.addLayout(tok_row)
+
+        self.lbl_pattern_preview = QLabel("")
+        self.lbl_pattern_preview.setStyleSheet(
+            "color: #0F4C75; background-color: #EFF6FF; padding: 5px 8px; "
+            "border-radius: 4px; font-family: Consolas, monospace;"
+        )
+        vt.addWidget(self.lbl_pattern_preview)
+        root.addWidget(gb_tokens)
+
+        # 2. Save Modes & Ban QLDA Archive Filing
+        gb_mode = QGroupBox("2. Chế độ lưu trữ & Phân loại cây thư mục chuẩn Ban QLDA")
+        vm = QVBoxLayout(gb_mode)
+        self.mode_group = QButtonGroup(self)
+        self.rad_in_place = QRadioButton(
+            "Chế độ 1: Đổi tên trực tiếp tại thư mục gốc (In-place)"
+        )
+        self.rad_copy_folder = QRadioButton(
+            "Chế độ 2: Sao chép & đổi tên sang thư mục đích (Giữ nguyên file gốc)"
+        )
+        self.rad_archive_qlda = QRadioButton(
+            "Chế độ 3: Lưu trữ theo cây thư mục chuẩn Ban QLDA "
+            "(01_Phap_ly → 06_GPMB)"
+        )
+        self.mode_group.addButton(self.rad_in_place, 0)
+        self.mode_group.addButton(self.rad_copy_folder, 1)
+        self.mode_group.addButton(self.rad_archive_qlda, 2)
+        vm.addWidget(self.rad_in_place)
+        vm.addWidget(self.rad_copy_folder)
+        vm.addWidget(self.rad_archive_qlda)
+
+        target_row = QHBoxLayout()
+        target_row.addWidget(QLabel("Thư mục đích / Kho lưu trữ:"))
+        self.txt_target_dir = QLineEdit()
+        self.txt_target_dir.setPlaceholderText(
+            "Chọn thư mục đích cho Chế độ 2 hoặc thư mục gốc kho lưu trữ Ban QLDA cho Chế độ 3..."
+        )
+        self.btn_browse_target = QPushButton("Chọn thư mục...")
+        self.cmb_archive_action = QComboBox()
+        self.cmb_archive_action.addItem("Sao chép (Copy — An toàn)", "COPY")
+        self.cmb_archive_action.addItem("Di chuyển (Move)", "MOVE")
+        target_row.addWidget(self.txt_target_dir, 1)
+        target_row.addWidget(self.btn_browse_target)
+        target_row.addWidget(QLabel("Thao tác Chế độ 3:"))
+        target_row.addWidget(self.cmb_archive_action)
+        vm.addLayout(target_row)
+        root.addWidget(gb_mode)
+
+        # 3. Editable Preview Table with per-file checkboxes
+        bar_sel = QHBoxLayout()
+        self.btn_select_all = QPushButton("Chọn tất cả [✓]")
+        self.btn_select_none = QPushButton("Bỏ chọn tất cả")
+        self.lbl_summary = QLabel("0 tệp sẵn sàng")
+        self.lbl_summary.setStyleSheet("font-weight: 600; color: #1B3A5C;")
+        self.btn_execute = QPushButton("Thực thi Đổi tên & Lưu trữ")
+        self.btn_execute.setProperty("primary", True)
+        bar_sel.addWidget(self.btn_select_all)
+        bar_sel.addWidget(self.btn_select_none)
+        bar_sel.addSpacing(12)
+        bar_sel.addWidget(self.lbl_summary, 1)
+        bar_sel.addWidget(self.btn_execute)
+        root.addLayout(bar_sel)
+
+        self.tbl_files = QTableWidget(0, 5)
+        self.tbl_files.setHorizontalHeaderLabels(
+            [
+                "Chọn",
+                "Tên file gốc (Hiện tại)",
+                "Tên file đích (Nhấp đúp để chỉnh sửa)",
+                "Thư mục lưu trữ Ban QLDA",
+                "Trạng thái",
+            ]
+        )
+        self.tbl_files.setAlternatingRowColors(True)
+        self.tbl_files.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_files.verticalHeader().setVisible(False)
+        hdr_tbl = self.tbl_files.horizontalHeader()
+        hdr_tbl.setSectionResizeMode(self.COL_CHECK, QHeaderView.ResizeMode.ResizeToContents)
+        hdr_tbl.setSectionResizeMode(self.COL_ORIGINAL, QHeaderView.ResizeMode.Stretch)
+        hdr_tbl.setSectionResizeMode(self.COL_TARGET, QHeaderView.ResizeMode.Stretch)
+        hdr_tbl.setSectionResizeMode(self.COL_ARCHIVE_DIR, QHeaderView.ResizeMode.ResizeToContents)
+        hdr_tbl.setSectionResizeMode(self.COL_STATUS, QHeaderView.ResizeMode.ResizeToContents)
+        root.addWidget(self.tbl_files, 1)
+
+        # Signals
+        for _, cb in self._token_checkboxes:
+            cb.toggled.connect(self._on_token_changed)
+        self.btn_rebuild_names.clicked.connect(self._rebuild_target_filenames)
+        self.rad_in_place.toggled.connect(self._sync_mode_controls)
+        self.rad_copy_folder.toggled.connect(self._sync_mode_controls)
+        self.rad_archive_qlda.toggled.connect(self._sync_mode_controls)
+        self.btn_browse_target.clicked.connect(self._browse_target_dir)
+        self.btn_select_all.clicked.connect(lambda: self._set_all_checked(True))
+        self.btn_select_none.clicked.connect(lambda: self._set_all_checked(False))
+        self.btn_refresh.clicked.connect(self.reload)
+        self.chk_only_unstandardized.toggled.connect(self.reload)
+        self.btn_execute.clicked.connect(self.execute_selected)
+        self.tbl_files.itemChanged.connect(self._on_table_item_changed)
+
+        self._load_config_into_controls()
+
+    def is_loading(self) -> bool:
+        return self._task_slot.is_loading()
+
+    def shutdown_async(self) -> None:
+        self._task_slot.shutdown()
+
+    def _load_config_into_controls(self) -> None:
+        rcfg = self.settings_service.get_config().auto_rename
+        active = set(rcfg.tokens)
+        for tok, cb in self._token_checkboxes:
+            cb.blockSignals(True)
+            cb.setChecked(tok in active)
+            cb.blockSignals(False)
+
+        if rcfg.save_mode == SAVE_MODE_COPY_TO_FOLDER:
+            self.rad_copy_folder.setChecked(True)
+        elif rcfg.save_mode == SAVE_MODE_ARCHIVE_BAN_QLDA:
+            self.rad_archive_qlda.setChecked(True)
+        else:
+            self.rad_in_place.setChecked(True)
+
+        self.txt_target_dir.setText(rcfg.target_dir or "")
+        idx_act = self.cmb_archive_action.findData(rcfg.archive_action)
+        self.cmb_archive_action.setCurrentIndex(max(0, idx_act))
+        self._update_pattern_preview()
+        self._sync_mode_controls()
+
+    def selected_tokens(self) -> list[str]:
+        tokens = [tok for tok, cb in self._token_checkboxes if cb.isChecked()]
+        return tokens or [RENAME_TOKEN_DATE, RENAME_TOKEN_DOC_TYPE, RENAME_TOKEN_DOC_NUMBER, RENAME_TOKEN_SUMMARY]
+
+    def current_save_mode(self) -> str:
+        if self.rad_copy_folder.isChecked():
+            return SAVE_MODE_COPY_TO_FOLDER
+        if self.rad_archive_qlda.isChecked():
+            return SAVE_MODE_ARCHIVE_BAN_QLDA
+        return SAVE_MODE_IN_PLACE
+
+    def _update_pattern_preview(self) -> None:
+        sample = build_standardized_filename(
+            "scan.pdf",
+            issue_date="2026-05-18",
+            doc_type="Công văn",
+            doc_number="128/BQLDA-KT",
+            issuer_name="BAN QUẢN LÝ DỰ ÁN",
+            summary="V/v thẩm định hồ sơ thiết kế bản vẽ thi công",
+            tokens=self.selected_tokens(),
+        )
+        self.lbl_pattern_preview.setText(f"Ví dụ tên đích: {sample}")
+
+    def _sync_mode_controls(self) -> None:
+        mode = self.current_save_mode()
+        needs_target = mode in (SAVE_MODE_COPY_TO_FOLDER, SAVE_MODE_ARCHIVE_BAN_QLDA)
+        self.txt_target_dir.setEnabled(needs_target)
+        self.btn_browse_target.setEnabled(needs_target)
+        self.cmb_archive_action.setEnabled(mode == SAVE_MODE_ARCHIVE_BAN_QLDA)
+        self.tbl_files.setColumnHidden(
+            self.COL_ARCHIVE_DIR, mode != SAVE_MODE_ARCHIVE_BAN_QLDA
+        )
+
+    def _on_token_changed(self) -> None:
+        self._update_pattern_preview()
+        self._rebuild_target_filenames()
+
+    def _browse_target_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Chọn thư mục đích / Kho lưu trữ Ban QLDA",
+            self.txt_target_dir.text().strip() or str(Path.home()),
+        )
+        if chosen:
+            self.txt_target_dir.setText(chosen)
+
+    def _persist_rename_preferences(self) -> None:
+        cfg = self.settings_service.get_config()
+        cfg.auto_rename.tokens = self.selected_tokens()
+        cfg.auto_rename.save_mode = self.current_save_mode()
+        cfg.auto_rename.archive_action = str(self.cmb_archive_action.currentData() or "COPY")
+        cfg.auto_rename.target_dir = self.txt_target_dir.text().strip() or None
+        self.settings_service.save_config()
+
+    def reload(self) -> None:
+        """Load indexed documents asynchronously and populate the editable rename table."""
+        only_unstd = self.chk_only_unstandardized.isChecked()
+
+        def _work() -> list[DocumentRecord]:
+            rows, _, _ = self.doc_service.list_documents(
+                DocumentFilter(file_sync_state=FileSyncState.READY.value),
+                page=1,
+                page_size=MAX_UI_BATCH_ROWS,
+                sort_by="issue_date",
+                sort_desc=True,
+            )
+            if only_unstd:
+                rows = [r for r in rows if not is_standardized_filename(r.file_name)]
+            return rows
+
+        def _on_done(rows: list[DocumentRecord]) -> None:
+            self._documents = list(rows)
+            self._populate_table()
+            self.data_loaded.emit()
+
+        self._task_slot.submit(_work, _on_done)
+
+    def _populate_table(self) -> None:
+        tokens = self.selected_tokens()
+        rcfg = self.settings_service.get_config().auto_rename
+        self.tbl_files.blockSignals(True)
+        with suspend_widget_updates(self.tbl_files):
+            self.tbl_files.setRowCount(len(self._documents))
+            for r, doc in enumerate(self._documents):
+                doc_id = int(doc.id or 0)
+                already_std = is_standardized_filename(doc.file_name)
+                generated = build_standardized_filename(
+                    doc.file_name,
+                    issue_date=doc.issue_date,
+                    doc_type=doc.doc_type,
+                    doc_number=doc.doc_number,
+                    issuer_name=doc.issuer_name,
+                    summary=doc.summary,
+                    tokens=tokens,
+                    max_summary_words=rcfg.max_summary_words,
+                    max_name_length=rcfg.max_name_length,
+                )
+                target_name = self._custom_targets.get(doc_id, generated)
+
+                # Col 0: checkbox
+                chk_item = QTableWidgetItem()
+                chk_item.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsUserCheckable
+                    | Qt.ItemFlag.ItemIsSelectable
+                )
+                chk_item.setData(Qt.ItemDataRole.UserRole, doc_id)
+                chk_item.setCheckState(
+                    Qt.CheckState.Unchecked
+                    if (already_std and self.current_save_mode() == SAVE_MODE_IN_PLACE)
+                    else Qt.CheckState.Checked
+                )
+                self.tbl_files.setItem(r, self.COL_CHECK, chk_item)
+
+                # Col 1: original filename (read-only)
+                orig_item = QTableWidgetItem(doc.file_name)
+                orig_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                orig_item.setToolTip(doc.file_path)
+                self.tbl_files.setItem(r, self.COL_ORIGINAL, orig_item)
+
+                # Col 2: editable target filename
+                tgt_item = QTableWidgetItem(target_name)
+                tgt_item.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable
+                    | Qt.ItemFlag.ItemIsEditable
+                )
+                tgt_item.setToolTip("Nhấp đúp để chỉnh sửa tên file đích theo ý muốn")
+                self.tbl_files.setItem(r, self.COL_TARGET, tgt_item)
+
+                # Col 3: Ban QLDA archive subfolder selector
+                default_sub = resolve_ban_qlda_archive_subfolder(
+                    doc_type=doc.doc_type,
+                    document_group=doc.document_group,
+                    summary=doc.summary,
+                )
+                cmb_sub = QComboBox()
+                for folder_name in BAN_QLDA_ARCHIVE_FOLDERS:
+                    cmb_sub.addItem(folder_name, folder_name)
+                idx_s = cmb_sub.findData(default_sub)
+                cmb_sub.setCurrentIndex(max(0, idx_s))
+                self.tbl_files.setCellWidget(r, self.COL_ARCHIVE_DIR, cmb_sub)
+
+                # Col 4: status
+                status_txt = "Đã đúng chuẩn" if already_std else "Sẵn sàng"
+                st_item = QTableWidgetItem(status_txt)
+                st_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                self.tbl_files.setItem(r, self.COL_STATUS, st_item)
+
+        self.tbl_files.blockSignals(False)
+        self._sync_mode_controls()
+        self._update_selected_counter()
+
+    def _rebuild_target_filenames(self) -> None:
+        self._custom_targets.clear()
+        tokens = self.selected_tokens()
+        rcfg = self.settings_service.get_config().auto_rename
+        self.tbl_files.blockSignals(True)
+        for r, doc in enumerate(self._documents):
+            if r >= self.tbl_files.rowCount():
+                break
+            new_name = build_standardized_filename(
+                doc.file_name,
+                issue_date=doc.issue_date,
+                doc_type=doc.doc_type,
+                doc_number=doc.doc_number,
+                issuer_name=doc.issuer_name,
+                summary=doc.summary,
+                tokens=tokens,
+                max_summary_words=rcfg.max_summary_words,
+                max_name_length=rcfg.max_name_length,
+            )
+            item = self.tbl_files.item(r, self.COL_TARGET)
+            if item is not None:
+                item.setText(new_name)
+        self.tbl_files.blockSignals(False)
+
+    def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
+        if item.column() == self.COL_TARGET:
+            chk = self.tbl_files.item(item.row(), self.COL_CHECK)
+            if chk is not None:
+                doc_id = chk.data(Qt.ItemDataRole.UserRole)
+                if isinstance(doc_id, int):
+                    self._custom_targets[doc_id] = item.text().strip()
+        elif item.column() == self.COL_CHECK:
+            self._update_selected_counter()
+
+    def _set_all_checked(self, checked: bool) -> None:
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self.tbl_files.blockSignals(True)
+        for r in range(self.tbl_files.rowCount()):
+            it = self.tbl_files.item(r, self.COL_CHECK)
+            if it is not None:
+                it.setCheckState(state)
+        self.tbl_files.blockSignals(False)
+        self._update_selected_counter()
+
+    def _update_selected_counter(self) -> None:
+        checked_cnt = 0
+        for r in range(self.tbl_files.rowCount()):
+            it = self.tbl_files.item(r, self.COL_CHECK)
+            if it is not None and it.checkState() == Qt.CheckState.Checked:
+                checked_cnt += 1
+        self.lbl_summary.setText(
+            f"Đã chọn {checked_cnt} / {self.tbl_files.rowCount()} tệp"
+        )
+        self.btn_execute.setText(f"Thực thi Đổi tên & Lưu trữ ({checked_cnt} tệp)")
+        self.btn_execute.setEnabled(checked_cnt > 0)
+
+    def build_plan_items(self) -> list[FileOperationPlanItem]:
+        """Collect all checked rows with user-edited filenames and chosen Ban QLDA archive folders."""
+        items: list[FileOperationPlanItem] = []
+        for r, doc in enumerate(self._documents):
+            if r >= self.tbl_files.rowCount() or doc.id is None:
+                continue
+            chk = self.tbl_files.item(r, self.COL_CHECK)
+            if chk is None or chk.checkState() != Qt.CheckState.Checked:
+                continue
+            tgt_item = self.tbl_files.item(r, self.COL_TARGET)
+            target_name = tgt_item.text().strip() if tgt_item is not None else doc.file_name
+            cmb = self.tbl_files.cellWidget(r, self.COL_ARCHIVE_DIR)
+            archive_sub = (
+                str(cmb.currentData() or BAN_QLDA_ARCHIVE_FOLDERS[0])
+                if isinstance(cmb, QComboBox)
+                else BAN_QLDA_ARCHIVE_FOLDERS[0]
+            )
+            items.append(
+                FileOperationPlanItem(
+                    doc_id=doc.id,
+                    source_path=Path(doc.file_path),
+                    target_filename=target_name,
+                    archive_subfolder=archive_sub,
+                    selected=True,
+                )
+            )
+        return items
+
+    def execute_selected(self, *, silent: bool = False) -> tuple[int, int, list[str]]:
+        """Run selected rename / copy / Ban QLDA archive operations and update SQLite when moved/renamed."""
+        plan = self.build_plan_items()
+        if not plan:
+            if not silent:
+                QMessageBox.information(
+                    self, "Chưa chọn tệp", "Vui lòng tích chọn ít nhất 1 tệp để thực thi."
+                )
+            return 0, 0, []
+
+        mode = self.current_save_mode()
+        archive_action = str(self.cmb_archive_action.currentData() or "COPY")
+        target_dir_txt = self.txt_target_dir.text().strip()
+        target_root = Path(target_dir_txt) if target_dir_txt else None
+
+        if mode in (SAVE_MODE_COPY_TO_FOLDER, SAVE_MODE_ARCHIVE_BAN_QLDA) and target_root is None:
+            if not silent:
+                QMessageBox.warning(
+                    self,
+                    "Thiếu thư mục đích",
+                    "Vui lòng chọn thư mục đích / kho lưu trữ Ban QLDA trước khi thực thi.",
+                )
+            return 0, 0, ["Thiếu thư mục đích"]
+
+        self._persist_rename_preferences()
+
+        succeeded = 0
+        skipped = 0
+        errors: list[str] = []
+        doc_by_id = {d.id: d for d in self._documents if d.id is not None}
+
+        for item in plan:
+            if self._suppress_cb is not None:
+                self._suppress_cb(item.source_path)
+            try:
+                outcome = execute_file_operation(
+                    item,
+                    save_mode=mode,
+                    target_root=target_root,
+                    archive_action=archive_action,
+                )
+            except Exception as exc:
+                errors.append(f"{item.source_path.name}: {exc}")
+                continue
+
+            if outcome.dest_path is not None and self._suppress_cb is not None:
+                self._suppress_cb(outcome.dest_path)
+
+            if outcome.action == "ERROR":
+                errors.append(f"{item.source_path.name}: {outcome.message}")
+            elif outcome.action == "SKIPPED":
+                skipped += 1
+            else:
+                succeeded += 1
+                doc = doc_by_id.get(item.doc_id)
+                if outcome.db_path_changed and outcome.dest_path is not None and doc is not None:
+                    st = outcome.dest_path.stat()
+                    folder_root = Path(doc.folder_path)
+                    try:
+                        rel_path = outcome.dest_path.relative_to(folder_root).as_posix()
+                    except ValueError:
+                        rel_path = outcome.dest_path.name
+                    self.doc_service.doc_repo.mark_moved(
+                        item.doc_id,
+                        new_folder_id=doc.folder_id,
+                        new_file_path=str(outcome.dest_path),
+                        new_folder_path=str(outcome.dest_path.parent)
+                        if mode == SAVE_MODE_ARCHIVE_BAN_QLDA
+                        else doc.folder_path,
+                        new_relative_path=rel_path,
+                        new_file_name=outcome.dest_path.name,
+                        file_size=int(st.st_size),
+                        mtime_ns=int(st.st_mtime_ns),
+                    )
+                    self.doc_service.doc_repo.sync_fts_document(item.doc_id)
+                if outcome.dest_path is not None:
+                    self.doc_service.audit_repo.record(
+                        AuditLogEntry(
+                            document_id=item.doc_id,
+                            field_name="file_name",
+                            action_type=AuditActionType.EDIT,
+                            old_value=item.source_path.name,
+                            new_value=outcome.dest_path.name,
+                            changed_by="USER",
+                            reason=f"Đổi tên & Lưu trữ ({mode}/{outcome.action})",
+                        )
+                    )
+
+        self.files_updated.emit()
+        self.reload()
+
+        if not silent:
+            msg = f"Đã xử lý thành công {succeeded} tệp (bỏ qua: {skipped}, lỗi: {len(errors)})."
+            if errors:
+                QMessageBox.warning(
+                    self, "Hoàn tất (có cảnh báo)", msg + "\n\n" + "\n".join(errors[:8])
+                )
+            else:
+                QMessageBox.information(self, "Hoàn tất Đổi tên & Lưu trữ", msg)
+
+        return succeeded, skipped, errors

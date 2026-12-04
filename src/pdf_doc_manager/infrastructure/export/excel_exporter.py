@@ -1,0 +1,296 @@
+"""OpenPyXL implementation of IExcelExporter for Vietnamese administrative document catalogs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any, Callable
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from pdf_doc_manager.application.summary_service import format_list_for_display
+from pdf_doc_manager.domain.enums import PdfType, ReviewStatus
+from pdf_doc_manager.domain.models import DocumentRecord, ExportOptions
+from pdf_doc_manager.infrastructure.export.hyperlink_builder import (
+    MAX_EXCEL_HYPERLINK_LENGTH,
+    apply_excel_hyperlink_cell,
+    build_pdf_hyperlink,
+    format_excel_hyperlink_formula,
+)
+
+REVIEW_STATUS_EXPORT_VI: dict[str, str] = {
+    ReviewStatus.AUTO_VERIFIED.value: "Tự động đạt",
+    ReviewStatus.NEEDS_REVIEW.value: "Cần rà soát",
+    ReviewStatus.REVIEW_REQUIRED.value: "Bắt buộc kiểm tra",
+    ReviewStatus.HUMAN_VERIFIED.value: "Đã duyệt tay",
+    ReviewStatus.IGNORED.value: "Bỏ qua",
+    ReviewStatus.ERROR.value: "Lỗi xử lý",
+}
+
+
+class ExcelExportError(RuntimeError):
+    """User-facing Vietnamese error raised during Excel export."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExcelColumnSpec:
+    """Column metadata for configurable Excel catalog export."""
+
+    key: str
+    header: str
+    width: int
+    wrap_text: bool = False
+    align: str = "left"
+
+
+DEFAULT_EXPORT_COLUMNS: list[ExcelColumnSpec] = [
+    ExcelColumnSpec("stt", "STT", 7, False, "center"),
+    ExcelColumnSpec("doc_number", "Số văn bản", 18, False, "left"),
+    ExcelColumnSpec("issue_date", "Ngày văn bản", 14, False, "center"),
+    ExcelColumnSpec("doc_type", "Loại văn bản", 16, False, "left"),
+    ExcelColumnSpec("issuer_name", "Cơ quan ban hành", 28, True, "left"),
+    ExcelColumnSpec("signer_name", "Người ký", 22, False, "left"),
+    ExcelColumnSpec("summary", "Trích yếu nội dung", 45, True, "left"),
+    ExcelColumnSpec("recipients_to", "Kính gửi", 36, True, "left"),
+    ExcelColumnSpec("project_name", "Dự án", 26, True, "left"),
+    ExcelColumnSpec("document_group", "Nhóm hồ sơ", 20, False, "left"),
+    ExcelColumnSpec("direction", "Chiều văn bản", 15, False, "center"),
+    ExcelColumnSpec("urgency_level", "Độ khẩn", 14, False, "center"),
+    ExcelColumnSpec("reply_status", "Trạng thái phản hồi", 18, False, "center"),
+    ExcelColumnSpec("executive_summary", "Tổng hợp ý chính (AI)", 46, True, "left"),
+    ExcelColumnSpec("key_requests_or_decisions", "Yêu cầu / Quyết định chính", 40, True, "left"),
+    ExcelColumnSpec("deadlines_or_assignees", "Thời hạn / Đơn vị thực hiện", 34, True, "left"),
+    ExcelColumnSpec("file_name", "Tên file", 28, True, "left"),
+    ExcelColumnSpec("folder_path", "Thư mục", 34, True, "left"),
+    ExcelColumnSpec("page_count", "Số trang", 10, False, "center"),
+    ExcelColumnSpec("review_status", "Trạng thái rà soát", 19, False, "center"),
+    ExcelColumnSpec("ocr_status", "Trạng thái OCR", 18, False, "center"),
+    ExcelColumnSpec("overall_confidence", "Độ tin cậy", 12, False, "center"),
+    ExcelColumnSpec("notes", "Ghi chú", 28, True, "left"),
+    ExcelColumnSpec("pdf_link", "Link PDF", 22, False, "center"),
+]
+
+COLUMN_SPEC_BY_KEY: dict[str, ExcelColumnSpec] = {
+    col.key: col for col in DEFAULT_EXPORT_COLUMNS
+}
+
+
+def _parse_iso_date(value: str | None) -> date | str:
+    if not value:
+        return ""
+    text = value.strip()
+    if len(text) >= 10:
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            pass
+    return text
+
+
+def _format_ocr_status(doc: DocumentRecord) -> str:
+    if doc.pdf_type in (PdfType.ENCRYPTED, PdfType.CORRUPTED):
+        return f"Lỗi ({doc.pdf_type.value})"
+    if doc.ocr_pages_count > 0:
+        return f"Đã OCR ({doc.ocr_pages_count} trang)"
+    if doc.needs_ocr:
+        return "Cần OCR"
+    if doc.pdf_type == PdfType.TEXT:
+        return "PDF Text (Không cần OCR)"
+    return "Chưa xử lý"
+
+
+class OpenPyxlExcelExporter:
+    """Writes styled, filterable XLSX document catalogs with safe PDF hyperlinks."""
+
+    SHEET_NAME = "Danh mục tài liệu"
+
+    def export(
+        self,
+        documents: list[DocumentRecord],
+        output_path: Path,
+        options: ExportOptions | None = None,
+        *,
+        selected_columns: list[str] | None = None,
+        project_names: dict[int, str] | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
+        cancellation_token: Any = None,
+    ) -> Path:
+        opts = options or ExportOptions()
+        extra = opts.extra_options or {}
+        col_keys = selected_columns or extra.get("selected_columns")
+        proj_map: dict[int, str] = project_names or extra.get("project_names") or {}
+
+        if opts.only_verified:
+            docs_to_write = [
+                d
+                for d in documents
+                if d.review_status in (ReviewStatus.AUTO_VERIFIED, ReviewStatus.HUMAN_VERIFIED)
+            ]
+        else:
+            docs_to_write = list(documents)
+
+        if not docs_to_write:
+            raise ExcelExportError("Không có dữ liệu phù hợp để xuất Excel.")
+
+        if col_keys:
+            specs = [COLUMN_SPEC_BY_KEY[k] for k in col_keys if k in COLUMN_SPEC_BY_KEY]
+        else:
+            specs = list(DEFAULT_EXPORT_COLUMNS)
+        if not specs:
+            raise ExcelExportError("Vui lòng chọn ít nhất một cột để xuất Excel.")
+
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.title = self.SHEET_NAME
+
+        header_font = Font(name="Segoe UI", size=10, bold=True, color="FFFFFF")
+        header_fill = PatternFill(fill_type="solid", fgColor="1B3A5C")
+        header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        body_font = Font(name="Segoe UI", size=10, color="1E293B")
+        zebra_fill = PatternFill(fill_type="solid", fgColor="F8FAFC")
+        link_font = Font(name="Segoe UI", size=10, color="0563C1", underline="single")
+        muted_font = Font(name="Segoe UI", size=10, italic=True, color="64748B")
+
+        thin_side = Side(style="thin", color="CBD5E1")
+        cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+        # Write header row
+        ws.row_dimensions[1].height = 28
+        for col_idx, spec in enumerate(specs, start=1):
+            cell = ws.cell(row=1, column=col_idx, value=spec.header)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = header_align
+            cell.border = cell_border
+            ws.column_dimensions[get_column_letter(col_idx)].width = spec.width
+
+        total = len(docs_to_write)
+        for row_num, doc in enumerate(docs_to_write, start=2):
+            if cancellation_token is not None and cancellation_token.is_cancelled():
+                raise ExcelExportError("Người dùng đã hủy quá trình xuất Excel.")
+
+            stt = row_num - 1
+            for col_idx, spec in enumerate(specs, start=1):
+                key = spec.key
+                cell = ws.cell(row=row_num, column=col_idx)
+                cell.font = body_font
+                cell.border = cell_border
+                if row_num % 2 == 1:
+                    cell.fill = zebra_fill
+
+                if key == "stt":
+                    cell.value = stt
+                elif key == "doc_number":
+                    cell.value = doc.doc_number or ""
+                elif key == "issue_date":
+                    parsed = _parse_iso_date(doc.issue_date)
+                    cell.value = parsed
+                    if isinstance(parsed, date):
+                        cell.number_format = "dd/mm/yyyy"
+                elif key == "doc_type":
+                    cell.value = doc.doc_type or ""
+                elif key == "issuer_name":
+                    cell.value = doc.issuer_name or ""
+                elif key == "signer_name":
+                    cell.value = doc.signer_name or ""
+                elif key == "summary":
+                    cell.value = doc.summary or ""
+                elif key == "recipients_to":
+                    cell.value = doc.recipients_to or ""
+                elif key == "project_name":
+                    cell.value = (
+                        proj_map.get(doc.project_id, "")
+                        if doc.project_id is not None
+                        else ""
+                    )
+                elif key == "document_group":
+                    cell.value = doc.document_group or ""
+                elif key == "direction":
+                    cell.value = doc.direction or ""
+                elif key == "urgency_level":
+                    cell.value = doc.urgency_level or ""
+                    if doc.urgency_level == "Hỏa tốc":
+                        cell.fill = PatternFill(fill_type="solid", fgColor="FEE2E2")
+                        cell.font = Font(name="Segoe UI", size=10, bold=True, color="991B1B")
+                    elif doc.urgency_level in ("Thượng khẩn", "Khẩn"):
+                        cell.fill = PatternFill(fill_type="solid", fgColor="FEF3C7")
+                        cell.font = Font(name="Segoe UI", size=10, bold=True, color="92400E")
+                elif key == "reply_status":
+                    cell.value = doc.reply_status or ""
+                    if doc.reply_status == "Quá hạn":
+                        cell.fill = PatternFill(fill_type="solid", fgColor="FEE2E2")
+                        cell.font = Font(name="Segoe UI", size=10, bold=True, color="991B1B")
+                    elif doc.reply_status == "Đã trả lời":
+                        cell.fill = PatternFill(fill_type="solid", fgColor="DCFCE7")
+                        cell.font = Font(name="Segoe UI", size=10, bold=True, color="166534")
+                elif key == "executive_summary":
+                    cell.value = doc.executive_summary or ""
+                elif key == "key_requests_or_decisions":
+                    cell.value = format_list_for_display(doc.key_requests_or_decisions)
+                elif key == "deadlines_or_assignees":
+                    cell.value = format_list_for_display(doc.deadlines_or_assignees)
+                elif key == "file_name":
+                    cell.value = doc.file_name or ""
+                elif key == "folder_path":
+                    cell.value = doc.folder_path or ""
+                elif key == "page_count":
+                    cell.value = doc.page_count
+                elif key == "review_status":
+                    cell.value = REVIEW_STATUS_EXPORT_VI.get(
+                        doc.review_status.value, doc.review_status.value
+                    )
+                elif key == "ocr_status":
+                    cell.value = _format_ocr_status(doc)
+                elif key == "overall_confidence":
+                    cell.value = f"{int(round(doc.overall_confidence * 100))}%"
+                elif key == "notes":
+                    cell.value = doc.notes or ""
+                elif key == "pdf_link":
+                    target, display = build_pdf_hyperlink(
+                        doc,
+                        output_path=output_path,
+                        use_relative=opts.use_relative_links,
+                        dos_device_query=extra.get("dos_device_query"),
+                        short_path_getter=extra.get("short_path_getter"),
+                    )
+                    apply_excel_hyperlink_cell(
+                        cell,
+                        target,
+                        display,
+                        link_font=link_font,
+                        muted_font=muted_font,
+                    )
+
+                cell.alignment = Alignment(
+                    horizontal=spec.align,
+                    vertical="top",
+                    wrap_text=spec.wrap_text,
+                )
+
+            if progress_callback is not None and (stt % 25 == 0 or stt == total):
+                progress_callback(stt, total)
+
+        ws.freeze_panes = "A2"
+        last_col_letter = get_column_letter(len(specs))
+        ws.auto_filter.ref = f"A1:{last_col_letter}{total + 1}"
+
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            wb.save(str(output_path))
+        except PermissionError as exc:
+            raise ExcelExportError(
+                f"Không thể ghi file Excel vì tệp đang được mở hoặc bị khóa: {output_path.name}"
+            ) from exc
+        except OSError as exc:
+            raise ExcelExportError(
+                f"Không thể lưu file Excel tại '{output_path}': {exc}"
+            ) from exc
+        finally:
+            wb.close()
+
+        return output_path

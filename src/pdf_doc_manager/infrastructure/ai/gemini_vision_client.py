@@ -1,0 +1,1353 @@
+"""Google Gemini Vision REST client, key rotator, and Header+Footer composite cropper."""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import queue
+import socket
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any, Callable
+
+import cv2
+import numpy as np
+
+from pdf_doc_manager.application.notification_service import (
+    NotificationService,
+    get_default_notification_service,
+)
+from pdf_doc_manager.config import DEFAULT_GEMINI_MODEL, AiConfig
+from pdf_doc_manager.constants import (
+    AUTO_MODEL_ROUTING_MODE,
+    FAST_SCAN_GEMINI_MODELS,
+    REASONING_GEMINI_MODELS,
+)
+from pdf_doc_manager.domain.confidence import ConfidenceScorer
+from pdf_doc_manager.infrastructure.ai.model_router import (
+    DiscoveredModel,
+    DynamicModelRouter,
+    TaskType,
+    is_deprecated_gemini_model,
+    normalize_model_id,
+)
+from pdf_doc_manager.domain.enums import (
+    ExtractionMethod,
+    ReviewStatus,
+    TextSource,
+    WarningCode,
+)
+from pdf_doc_manager.domain.interfaces import IPdfEngine
+from pdf_doc_manager.domain.models import (
+    ExtractionResult,
+    FieldTrace,
+    PageContent,
+    Project,
+    ProjectAlias,
+    WatchedFolder,
+)
+from pdf_doc_manager.domain.validation import DocumentCrossValidator
+from pdf_doc_manager.infrastructure.extraction.date_parser import clean_issue_date_raw
+from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
+    compact_doc_number_separators,
+    normalize_doc_number,
+)
+from pdf_doc_manager.infrastructure.extraction.dossier_group_classifier import (
+    classify_dossier_group,
+)
+from pdf_doc_manager.infrastructure.extraction.filename_cross_checker import (
+    apply_filename_cross_check,
+    parse_filename_metadata,
+)
+from pdf_doc_manager.infrastructure.extraction.issuer_parser import normalize_issuer_name
+from pdf_doc_manager.infrastructure.extraction.normalizer import (
+    normalize_inline_whitespace,
+    to_matching_upper,
+)
+from pdf_doc_manager.infrastructure.extraction.project_matcher import match_project
+from pdf_doc_manager.infrastructure.extraction.summary_parser import (
+    clean_summary_ocr_artifacts,
+)
+from pdf_doc_manager.infrastructure.ocr.image_preprocessor import (
+    DEFAULT_AI_FOOTER_RATIO,
+    DEFAULT_AI_HEADER_RATIO,
+    DEFAULT_AI_JPEG_QUALITY,
+    DEFAULT_AI_MAX_WIDTH_PX,
+    DEFAULT_AI_RENDER_DPI,
+    compose_header_footer_jpeg,
+)
+from pdf_doc_manager.logging_setup import get_logger
+
+logger = get_logger("infrastructure.ai.gemini")
+
+HttpPostFn = Callable[[str, dict[str, str], dict[str, Any], int], tuple[int, str]]
+HttpGetFn = Callable[[str, dict[str, str], int], tuple[int, str]]
+
+_GEMINI_GENERATE_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+)
+_GEMINI_LIST_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+API_TEST_TIMEOUT_SECONDS = 8
+DEFAULT_PER_KEY_MIN_INTERVAL = 0.8
+OVERLOAD_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
+GEMINI_FALLBACK_MODELS: tuple[str, ...] = FAST_SCAN_GEMINI_MODELS
+
+
+@dataclass(frozen=True, slots=True)
+class BinaryPart:
+    """Direct binary media part (`Part.from_bytes`) for Gemini multimodal requests."""
+
+    data: bytes
+    mime_type: str = "image/jpeg"
+
+    @classmethod
+    def from_bytes(cls, *, data: bytes, mime_type: str = "image/jpeg") -> BinaryPart:
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError("BinaryPart.from_bytes requires bytes-like data")
+        return cls(data=bytes(data), mime_type=mime_type)
+
+    def to_inline_dict(self) -> dict[str, Any]:
+        return {
+            "inlineData": {
+                "mimeType": self.mime_type,
+                "data": base64.b64encode(self.data).decode("ascii"),
+            }
+        }
+
+
+class _TypesNamespace:
+    """SDK-compatible `types.Part.from_bytes(...)` namespace."""
+
+    Part = BinaryPart
+
+
+types = _TypesNamespace()
+
+
+def build_model_fallback_chain(
+    primary_model: str | None,
+    *,
+    task_type: str | TaskType = TaskType.FAST_SCAN,
+) -> list[str]:
+    """Build ordered non-deprecated fallback model chain (never includes deprecated `gemini-2.5-*`)."""
+    is_reasoning = str(task_type.value if isinstance(task_type, TaskType) else task_type).lower() in (
+        TaskType.EXECUTIVE_SUMMARY.value,
+        TaskType.REFERENCE_CHAIN_ANALYSIS.value,
+    )
+    defaults = REASONING_GEMINI_MODELS if is_reasoning else FAST_SCAN_GEMINI_MODELS
+    cleaned = normalize_model_id(primary_model or DEFAULT_GEMINI_MODEL) or DEFAULT_GEMINI_MODEL
+    if is_deprecated_gemini_model(cleaned):
+        cleaned = defaults[0]
+    if cleaned in defaults:
+        idx = defaults.index(cleaned)
+        return list(defaults[idx:])
+    chain = [cleaned]
+    for fb in defaults:
+        if fb not in chain and not is_deprecated_gemini_model(fb):
+            chain.append(fb)
+    return chain
+
+_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "is_administrative_document": {"type": "BOOLEAN"},
+        "doc_number": {"type": "STRING", "nullable": True},
+        "issue_date": {"type": "STRING", "nullable": True},
+        "issue_date_raw": {"type": "STRING", "nullable": True},
+        "doc_type": {"type": "STRING", "nullable": True},
+        "issuer_name": {"type": "STRING", "nullable": True},
+        "signer_name": {"type": "STRING", "nullable": True},
+        "signer_title": {"type": "STRING", "nullable": True},
+        "summary": {"type": "STRING", "nullable": True},
+        "recipients_to": {"type": "STRING", "nullable": True},
+        "document_group": {"type": "STRING", "nullable": True},
+    },
+    "required": ["is_administrative_document"],
+}
+
+_ADMIN_VISION_PROMPT = (
+    "Bạn là chuyên gia trích xuất dữ liệu văn bản hành chính Việt Nam (Nghị định 30/2020/NĐ-CP), "
+    "hồ sơ kỹ thuật xây dựng Ban QLDA (Hợp đồng, Phụ lục hợp đồng, Bản vẽ thiết kế/thi công, "
+    "Chỉ dẫn kỹ thuật, Dự toán / Bảng giá, HSMT/HSDT, Báo cáo khảo sát/Thẩm tra, Biên bản nghiệm thu, Chứng chỉ CO-CQ), "
+    "tài liệu Tiếng Anh quốc tế (hợp đồng FIDIC, thư công vụ, biên bản họp MoM, thông báo, báo cáo) "
+    "và văn bản song ngữ Anh - Việt.\n"
+    "Ảnh đầu vào gồm 2 phần ghép theo chiều dọc (ngăn cách bởi vạch đen):\n"
+    "- Nửa TRÊN: Vùng Header Trang 1 (hoặc khung tên góc dưới-phải nếu là Bản vẽ khổ ngang).\n"
+    "- Nửa DƯỚI: Vùng Chữ ký & Nơi nhận Trang cuối (hoặc phần bổ sung khung tên).\n\n"
+    "QUY TẮC BẮT BUỘC: Giữ nguyên ngôn ngữ gốc của tài liệu (KHÔNG tự ý dịch văn bản Tiếng Anh sang Tiếng Việt hoặc ngược lại).\n"
+    "Hãy phân tích kỹ và trả về JSON đúng schema:\n"
+    "1. is_administrative_document: false CHỈ khi là ảnh chụp hiện trường thuần túy không có văn bản/khung tên hoặc trang trắng; true nếu là văn bản hành chính, thư công vụ, hợp đồng, phụ lục hợp đồng, bản vẽ kỹ thuật có khung tên (đọc mã bản vẽ & tên bản vẽ), chỉ dẫn kỹ thuật, dự toán, HSMT/HSDT, báo cáo khảo sát/thẩm tra, biên bản nghiệm thu, chứng chỉ CO-CQ.\n"
+    "2. doc_number: Số và ký hiệu văn bản / số tham chiếu đầy đủ (Tiếng Việt: 'Số:', '12 /BQLDAĐS-DA5' -> '12/BQLDAĐS-DA5'; Hợp đồng/PLHĐ: số hợp đồng; Bản vẽ khổ ngang: đọc mã/ký hiệu bản vẽ trong khung tên góc dưới bên phải như 'KC-01', 'BV-TKKT-05' làm doc_number; Tiếng Anh: 'Ref.:', 'Our Ref:', 'Letter No.:', 'No.:', 'Contract No.:'). KHÔNG lấy từ 'Số đến' hay 'Your Ref:'. Nếu phần số viết tay trên ảnh bị mờ, đè dấu đỏ hoặc mất chữ số đầu (VD nhìn giống '22/ĐS-QLXD', '4405/...', '4492/...'), BẮT BUỘC đối chiếu với 'Tên file gốc' đính kèm (VD 'VB 1322-DS-QLXD...', 'VB 1405-BQLDADS-A3...', 'QD 4498-QD-UBND...'): khi ký hiệu đuôi tương ứng, hãy lấy đúng con số đầy đủ từ tên file gốc và giữ chuẩn dấu tiếng Việt ('ĐS', 'QĐ', 'BQLDAĐS').\n"
+    "3. issue_date: Chuỗi ISO YYYY-MM-DD (hỗ trợ cả ngày Tiếng Anh như '15 November 2026', 'November 15, 2026', '15-Nov-2026'); issue_date_raw: cụm ngày gốc sạch theo nguyên văn tài liệu. QUY TẮC BẮT BUỘC: Ưu tiên tuyệt đối dò ngày ban hành tại vùng địa danh góc trên bên phải Trang 1 (x >= 45% chiều rộng, y <= 38% chiều cao trang 1, VD 'Hà Nội, ngày ... tháng ... năm ...'). TUYỆT ĐỐI LOẠI BỎ ngày nằm sau cụm 'Căn cứ', 'Thực hiện', văn bản viện dẫn, hoặc ngày diễn ra cuộc họp / sự kiện trong nội dung ('hôm nay, ngày...', 'vào hồi...', 'cuộc họp ngày...').\n"
+    "4. issuer_name: Cơ quan/công ty/liên danh ban hành trực tiếp (nếu góc trái trên Việt Nam có 2 cấp như 'BỘ XÂY DỰNG' + 'BAN QUẢN LÝ DỰ ÁN ĐƯỜNG SẮT' -> LẤY dòng 2; nếu 'ỦY BAN NHÂN DÂN' + địa danh hoặc chỉ còn 'THÀNH PHỐ HÀ NỘI' -> chuẩn hóa thành 'ỦY BAN NHÂN DÂN THÀNH PHỐ HÀ NỘI'; TUYỆT ĐỐI không dính nhãn 'Số:', 'S6:', 'BỊ SỐ:' hay số hiệu văn bản vào issuer_name; giữ nguyên tên công ty/tư vấn Tiếng Anh nếu là thư quốc tế).\n"
+    "5. doc_type: Chọn chính xác theo nhóm NĐ 30 ('Công văn', 'Quyết định', 'Thông báo', 'Tờ trình', 'Báo cáo', 'Biên bản', 'Kế hoạch', 'Giấy mời', ...) hoặc hồ sơ kỹ thuật Ban QLDA ('Hợp đồng', 'Phụ lục hợp đồng', 'Bản vẽ', 'Chỉ dẫn kỹ thuật', 'Dự toán / Bảng giá', 'Hồ sơ mời thầu', 'Hồ sơ dự thầu', 'Báo cáo khảo sát', 'Báo cáo thẩm tra', 'Biên bản nghiệm thu', 'Chứng chỉ / CO-CQ'); nếu tài liệu Tiếng Anh dùng 'Letter', 'Minutes of Meeting', 'Notice', 'Report', 'Contract'.\n"
+    "6. summary: Trích yếu hoặc chủ đề gốc (Tiếng Việt: sau 'V/v' hoặc dưới tên loại VB; Bản vẽ: lấy Tên bản vẽ trong khung tên góc dưới-phải; Tiếng Anh: sau 'Subject:', 'Re:' — giữ nguyên Tiếng Anh; cắt bỏ đoạn bắt đầu bằng chữ thường lửng giữa câu như 'hướng dẫn có liên quan. — Căn cứ...', lọc sạch tiền tố ký tự rác đứng trước động từ hành chính như 'J Sâu Phê duyệt...' -> 'Phê duyệt...', và KHÔNG gộp dòng địa danh ngày tháng hoặc chức danh người ký vào cuối summary).\n"
+    "7. recipients_to: Phần 'Kính gửi:' hoặc Tiếng Anh 'To:', 'Attn:'/'Attention:' ở nửa trên (KHÔNG lấy 'Nơi nhận:' hoặc 'Cc:'/'Distribution:' ở nửa dưới).\n"
+    "8. signer_name & signer_title: Họ tên người ký và chức vụ ở khối chữ ký (gồm cả khối sau 'Sincerely,'/'Yours faithfully,' với các chức danh quốc tế như 'Project Director', 'Team Leader', 'Chief Resident Engineer', 'General Director', 'Deputy General Director'; bỏ qua dòng 'Ký bởi:' nếu đã có tên người ký chính).\n"
+    "9. document_group: Chọn 1 trong 15 nhóm hồ sơ ('Pháp lý', 'Quản lý dự án', 'Khảo sát', 'Thiết kế', 'Thẩm tra/Thẩm định', 'GPMB', 'Đấu thầu', 'Hợp đồng', 'Thi công', 'Chất lượng/Nghiệm thu', 'An toàn/RAMS', 'Tài chính/Thanh toán', 'Quyết toán', 'Báo cáo', 'Khác').\n"
+    "Trả null cho trường không xuất hiện, không bịa đặt."
+)
+
+
+class GeminiApiError(RuntimeError):
+    """Base error raised when calling Gemini API fails."""
+
+
+class GeminiRateLimitError(GeminiApiError):
+    """Raised when Gemini returns HTTP 429 rate-limit / quota exceeded."""
+
+
+class GeminiUnavailableError(GeminiApiError):
+    """Raised when network is unreachable, timed out, or service is unavailable."""
+
+
+@dataclass(slots=True)
+class GeminiConnectionStatus:
+    """Result summary returned by Settings -> 'Kiểm tra kết nối API'."""
+
+    ok: bool
+    message: str
+    model: str
+    keys_tested: int = 0
+    working_key_index: int | None = None
+
+
+class ApiKeyRotator:
+    """Thread-safe key pool with Round-Robin rotation, per-key pacing, and HTTP 429 cooldown."""
+
+    def __init__(self, api_keys: list[str], *, cooldown_seconds: float = 60.0) -> None:
+        cleaned: list[str] = []
+        for raw in api_keys:
+            k = (raw or "").strip()
+            if k and k not in cleaned:
+                cleaned.append(k)
+        self._keys = cleaned
+        self._cooldown_seconds = max(1.0, float(cooldown_seconds))
+        self._lock = threading.Lock()
+        self._cursor = 0
+        self._cooldown_until: dict[str, float] = {}
+        self._key_locks: dict[str, threading.Lock] = {k: threading.Lock() for k in cleaned}
+        self._key_last_used: dict[str, float] = {}
+
+    @property
+    def keys(self) -> list[str]:
+        return list(self._keys)
+
+    def count(self) -> int:
+        return len(self._keys)
+
+    def acquire_ordered_candidates(self) -> list[tuple[int, str]]:
+        """Return candidate `(1-based index, key)` pairs using strict Round-Robin from request #1."""
+        if not self._keys:
+            return []
+        now = time.monotonic()
+        with self._lock:
+            n = len(self._keys)
+            start = self._cursor % n
+            self._cursor = (start + 1) % n
+            rotated = [(idx + 1, self._keys[idx]) for idx in ((start + i) % n for i in range(n))]
+
+        ready = [(i, k) for i, k in rotated if self._cooldown_until.get(k, 0.0) <= now]
+        cooling = [(i, k) for i, k in rotated if self._cooldown_until.get(k, 0.0) > now]
+        return ready or cooling
+
+    def mark_rate_limited(self, key: str) -> None:
+        with self._lock:
+            self._cooldown_until[key] = time.monotonic() + self._cooldown_seconds
+
+    def wait_for_key_slot(
+        self,
+        key: str,
+        min_interval_seconds: float,
+        *,
+        cancellation_token: Any | None = None,
+    ) -> None:
+        """Enforce per-key cooldown gap independently so parallel workers never serialize across keys."""
+        delay = float(min_interval_seconds or 0.0)
+        if delay <= 0.0:
+            return
+        with self._lock:
+            klock = self._key_locks.setdefault(key, threading.Lock())
+        with klock:
+            last_at = self._key_last_used.get(key)
+            if last_at is not None:
+                wait_s = (last_at + delay) - time.monotonic()
+                while wait_s > 0.0:
+                    if cancellation_token is not None and (
+                        getattr(cancellation_token, "should_stop", lambda: False)()
+                        or cancellation_token.is_cancelled()
+                    ):
+                        raise GeminiApiError("Đã hủy/tạm dừng tác vụ gọi Gemini API.")
+                    time.sleep(min(0.15, wait_s))
+                    wait_s = (last_at + delay) - time.monotonic()
+            self._key_last_used[key] = time.monotonic()
+
+
+class KeepAliveHttpsPool:
+    """Thread-safe HTTP/1.1 Keep-Alive TLS connection pool avoiding repeated TLS handshakes."""
+
+    def __init__(self, *, max_idle_per_host: int = 12) -> None:
+        self._max_idle = max(2, int(max_idle_per_host))
+        self._lock = threading.Lock()
+        self._pools: dict[tuple[str, int], queue.LifoQueue[http.client.HTTPSConnection]] = {}
+        self._ssl_ctx = ssl.create_default_context()
+        self.reused_connections = 0
+        self.created_connections = 0
+
+    def _get_pool(self, host: str, port: int) -> queue.LifoQueue[http.client.HTTPSConnection]:
+        key = (host, port)
+        with self._lock:
+            pool = self._pools.get(key)
+            if pool is None:
+                pool = queue.LifoQueue(maxsize=self._max_idle)
+                self._pools[key] = pool
+            return pool
+
+    def post_json(
+        self,
+        url: str,
+        headers: dict[str, str],
+        body: bytes,
+        timeout_seconds: int,
+    ) -> tuple[int, str]:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                return int(getattr(resp, "status", 200)), resp.read().decode("utf-8", errors="replace")
+
+        host = parsed.hostname
+        port = parsed.port or 443
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+
+        pool = self._get_pool(host, port)
+        req_headers = {
+            **headers,
+            "Connection": "keep-alive",
+            "Content-Length": str(len(body)),
+        }
+
+        for attempt in range(2):
+            reused = False
+            try:
+                conn = pool.get_nowait()
+                reused = True
+            except queue.Empty:
+                conn = http.client.HTTPSConnection(
+                    host,
+                    port,
+                    timeout=timeout_seconds,
+                    context=self._ssl_ctx,
+                )
+                with self._lock:
+                    self.created_connections += 1
+
+            try:
+                conn.timeout = timeout_seconds
+                if getattr(conn, "sock", None) is not None:
+                    conn.sock.settimeout(timeout_seconds)
+                conn.request("POST", path, body=body, headers=req_headers)
+                resp = conn.getresponse()
+                raw_bytes = resp.read()
+                status = int(resp.status)
+                if reused:
+                    with self._lock:
+                        self.reused_connections += 1
+                if not resp.will_close:
+                    try:
+                        pool.put_nowait(conn)
+                    except queue.Full:
+                        conn.close()
+                else:
+                    conn.close()
+                return status, raw_bytes.decode("utf-8", errors="replace")
+            except (
+                http.client.RemoteDisconnected,
+                http.client.CannotSendRequest,
+                http.client.BadStatusLine,
+                BrokenPipeError,
+                ConnectionResetError,
+            ) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and attempt == 0:
+                    continue
+                raise GeminiUnavailableError(
+                    f"Không thể kết nối mạng tới Gemini API: {exc}"
+                ) from exc
+            except (TimeoutError, socket.timeout, OSError, http.client.HTTPException) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise GeminiUnavailableError(
+                    f"Không thể kết nối mạng tới Gemini API: {exc}"
+                ) from exc
+
+        raise GeminiUnavailableError("Không thể thiết lập kết nối Keep-Alive tới Gemini API.")
+
+
+_KEEPALIVE_POOL = KeepAliveHttpsPool(max_idle_per_host=12)
+
+
+def _default_http_post(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout_seconds: int,
+) -> tuple[int, str]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    try:
+        return _KEEPALIVE_POOL.post_json(url, headers, body, timeout_seconds)
+    except urllib.error.HTTPError as err:
+        raw_err = ""
+        try:
+            raw_err = err.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw_err = str(err)
+        return int(err.code), raw_err
+    except GeminiUnavailableError:
+        raise
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        raise GeminiUnavailableError(
+            f"Không thể kết nối mạng tới Gemini API: {exc}"
+        ) from exc
+
+
+def _default_http_get(
+    url: str,
+    headers: dict[str, str],
+    timeout_seconds: int,
+) -> tuple[int, str]:
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            return int(getattr(resp, "status", 200)), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        raw_err = ""
+        try:
+            raw_err = err.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw_err = str(err)
+        return int(err.code), raw_err
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        raise GeminiUnavailableError(
+            f"Không thể kết nối mạng tới Gemini API: {exc}"
+        ) from exc
+
+
+def build_drawing_title_block_jpeg(
+    pdf_engine: IPdfEngine,
+    file_path: Path,
+    *,
+    dpi: int = DEFAULT_AI_RENDER_DPI,
+    max_width_px: int = DEFAULT_AI_MAX_WIDTH_PX,
+    jpeg_quality: int = DEFAULT_AI_JPEG_QUALITY,
+) -> bytes:
+    """Crop bottom-right title block + bottom strip of landscape engineering drawing sheets."""
+    p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
+    h, w = p1_bgr.shape[:2]
+    # Bottom-right title block (right 48%, bottom 38%) + full lower strip for drawing number/title context
+    title_block = p1_bgr[int(round(h * 0.62)) :, int(round(w * 0.52)) :]
+    bottom_strip = p1_bgr[int(round(h * 0.78)) :, :]
+    return compose_header_footer_jpeg(
+        title_block,
+        bottom_strip,
+        max_width_px=max_width_px,
+        jpeg_quality=jpeg_quality,
+    )
+
+
+class _ModelsNamespace:
+    """SDK-compatible `client.models.list()` live model discovery facade."""
+
+    def __init__(self, client: GeminiVisionClient) -> None:
+        self._client = client
+
+    def list(self, *, timeout_seconds: int = API_TEST_TIMEOUT_SECONDS) -> list[DiscoveredModel]:
+        return self._client.list_models(timeout_seconds=timeout_seconds)
+
+
+def _render_page_bgr(pdf_engine: IPdfEngine, file_path: Path, page_number: int, dpi: int) -> np.ndarray:
+    render_bgr = getattr(pdf_engine, "render_page_bgr", None)
+    if callable(render_bgr):
+        bgr = render_bgr(file_path, page_number, dpi=dpi)
+        if bgr is not None:
+            return bgr
+    png_bytes = pdf_engine.render_page_image(file_path, page_number, dpi=dpi)
+    buf = np.frombuffer(png_bytes, dtype=np.uint8)
+    bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise RuntimeError(f"Không giải mã được ảnh trang {page_number} của {file_path.name}.")
+    return bgr
+
+
+_FOOTER_END_CUES: tuple[str, ...] = (
+    "NOI NHAN",
+    "KT. GIAM DOC",
+    "TM. UY BAN",
+    "CHU TICH",
+    "PHO GIAM DOC",
+    "GIAM DOC",
+    "KT. CHU TICH",
+    "TL. CHU TICH",
+    "PHO CHU TICH",
+    "CHANH VAN PHONG",
+    "TRUONG BAN",
+    "CUC TRUONG",
+    "BO TRUONG",
+    "THU TRUONG",
+    "YOURS FAITHFULLY",
+    "YOURS SINCERELY",
+    "SINCERELY",
+    "PROJECT DIRECTOR",
+    "TEAM LEADER",
+    "CHIEF RESIDENT ENGINEER",
+    "GENERAL DIRECTOR",
+    "DEPUTY GENERAL DIRECTOR",
+)
+
+
+def _detect_scanned_signature_page_by_red_seal(
+    pdf_engine: IPdfEngine,
+    file_path: Path,
+    candidate_pages: list[int],
+) -> int | None:
+    """Fast 72-DPI scan on pages 2..5 to locate the signature stamp page on scanned multi-page PDFs."""
+    if not candidate_pages or not Path(file_path).is_file():
+        return None
+    best_page: int | None = None
+    best_ratio = 0.0
+    for pno in candidate_pages:
+        try:
+            bgr = _render_page_bgr(pdf_engine, file_path, pno, dpi=72)
+        except Exception:
+            continue
+        if bgr is None or bgr.size == 0 or bgr.ndim < 3:
+            continue
+        h, w = bgr.shape[:2]
+        if h < 20 or w < 20:
+            continue
+        # Focus on right-half interior box (avoid left giáp lai edge stamp margins)
+        roi = bgr[int(0.08 * h) : int(0.96 * h), int(0.40 * w) : int(0.92 * w)]
+        if roi.size == 0:
+            continue
+        r = roi[:, :, 2].astype(np.int16)
+        gb_max = np.maximum(roi[:, :, 0], roi[:, :, 1]).astype(np.int16)
+        red_mask = (r > 120) & ((r - gb_max) > 45)
+        ratio = float(np.mean(red_mask))
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best_page = pno
+            if best_ratio >= 0.0040:
+                break
+    return best_page if best_ratio >= 0.0020 else None
+
+
+def select_footer_page_number(
+    pdf_engine: IPdfEngine,
+    file_path: Path,
+    page_count: int,
+    *,
+    pages: list[PageContent] | None = None,
+) -> int:
+    """Detect the main-document closing/signature page before trailing appendices when page_count >= 4."""
+    safe_pages = max(1, int(page_count or 1))
+    if safe_pages < 4:
+        return safe_pages
+
+    by_num = {p.page_number: (p.raw_text or "") for p in (pages or [])}
+    max_scan = min(12, safe_pages)
+    matched_page: int | None = None
+    extract_fn = getattr(pdf_engine, "extract_page_text", None)
+    scanned_candidates: list[int] = []
+
+    for pno in range(2, max_scan + 1):
+        raw_txt = by_num.get(pno, "")
+        if not raw_txt.strip() and callable(extract_fn):
+            try:
+                pc = extract_fn(file_path, pno)
+                raw_txt = (pc.raw_text if pc is not None else "") or ""
+            except Exception:
+                raw_txt = ""
+        up = to_matching_upper(raw_txt)
+        if len(up) < 25:
+            scanned_candidates.append(pno)
+        if not up:
+            continue
+        has_footer_cue = any(cue in up for cue in _FOOTER_END_CUES)
+        # Skip trailing appendix pages once they begin unless clear signature cues exist on the same page
+        first_line_up = up.splitlines()[0].strip() if up.splitlines() else ""
+        if first_line_up.startswith("PHU LUC") and not (
+            "NOI NHAN" in up or "KT." in up or "TM." in up or "CHU TICH" in up or "GIAM DOC" in up
+        ):
+            if matched_page is not None:
+                break
+            continue
+        if has_footer_cue:
+            matched_page = pno
+
+    if matched_page is not None:
+        return matched_page
+
+    # Scanned multi-page fallback: probe pages 2..5 at 72 DPI for an interior right-half red official seal
+    interior_scanned = [p for p in scanned_candidates if p < safe_pages]
+    if interior_scanned and len(scanned_candidates) >= max(1, len(range(2, max_scan + 1)) - 1):
+        seal_page = _detect_scanned_signature_page_by_red_seal(
+            pdf_engine, file_path, interior_scanned
+        )
+        if seal_page is not None:
+            return seal_page
+
+    return safe_pages
+
+
+def build_header_footer_composite_jpeg(
+    pdf_engine: IPdfEngine,
+    file_path: Path,
+    page_count: int,
+    *,
+    dpi: int = DEFAULT_AI_RENDER_DPI,
+    header_ratio: float = DEFAULT_AI_HEADER_RATIO,
+    footer_ratio: float = DEFAULT_AI_FOOTER_RATIO,
+    max_width_px: int = DEFAULT_AI_MAX_WIDTH_PX,
+    footer_page_number: int | None = None,
+    pages: list[PageContent] | None = None,
+    jpeg_quality: int = DEFAULT_AI_JPEG_QUALITY,
+) -> bytes:
+    """Crop Page 1 top header (35%) + closing signature footer (28%) at 140 DPI into 1 JPEG (78%)."""
+    safe_pages = max(1, int(page_count or 1))
+    h_ratio = max(0.15, min(0.70, float(header_ratio)))
+    f_ratio = max(0.15, min(0.70, float(footer_ratio)))
+
+    p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
+    h1, _ = p1_bgr.shape[:2]
+    header_crop = p1_bgr[: max(20, int(round(h1 * h_ratio))), :]
+
+    target_footer_page = (
+        int(footer_page_number)
+        if footer_page_number is not None
+        else select_footer_page_number(pdf_engine, file_path, safe_pages, pages=pages)
+    )
+    target_footer_page = max(1, min(safe_pages, target_footer_page))
+
+    if target_footer_page <= 1:
+        last_bgr = p1_bgr
+    else:
+        last_bgr = _render_page_bgr(pdf_engine, file_path, target_footer_page, dpi=dpi)
+    hn, _ = last_bgr.shape[:2]
+    y_start = max(0, min(hn - 20, int(round(hn * (1.0 - f_ratio)))))
+    y_end = hn
+    if target_footer_page > 1 and hn > 40:
+        gray_last = cv2.cvtColor(last_bgr, cv2.COLOR_BGR2GRAY)
+        ink_rows = np.where(np.mean(gray_last < 235, axis=1) > 0.002)[0]
+        if len(ink_rows) > 0:
+            y_end = max(20, min(hn, int(ink_rows[-1]) + int(round(0.04 * hn))))
+            crop_h = max(20, int(round(hn * f_ratio)))
+            y_start = max(0, y_end - crop_h)
+    footer_crop = last_bgr[y_start:y_end, :]
+
+    return compose_header_footer_jpeg(
+        header_crop,
+        footer_crop,
+        max_width_px=max_width_px,
+        jpeg_quality=jpeg_quality,
+    )
+
+
+class GeminiVisionClient:
+    """Thread-safe Gemini generateContent client supporting Structured Outputs, 429/503 retries & model fallback."""
+
+    def __init__(
+        self,
+        config: AiConfig,
+        *,
+        http_post: HttpPostFn | None = None,
+        http_get: HttpGetFn | None = None,
+        max_429_retries: int = 2,
+        sleep_fn: Callable[[float], None] | None = None,
+        notification_service: NotificationService | None = None,
+        model_router: DynamicModelRouter | None = None,
+    ) -> None:
+        self.config = config
+        self.rotator = ApiKeyRotator(config.api_keys)
+        self._http_post = http_post or _default_http_post
+        self._http_get = http_get or _default_http_get
+        self._max_429_retries = max(0, int(max_429_retries))
+        self._sleep_fn = sleep_fn
+        self.notification_service = (
+            notification_service
+            if notification_service is not None
+            else get_default_notification_service()
+        )
+        self.last_used_model: str | None = None
+        self._rate_lock = threading.Lock()
+        self._last_live_call_at: float | None = None
+        self._backoff_lock = threading.Lock()
+        self._backoff_factor = 1.0
+        self.models = _ModelsNamespace(self)
+        self.router = model_router or DynamicModelRouter(
+            list_models_fn=self.models.list,
+            routing_mode=getattr(config, "model_routing_mode", AUTO_MODEL_ROUTING_MODE),
+            manual_model=getattr(config, "model", DEFAULT_GEMINI_MODEL) or DEFAULT_GEMINI_MODEL,
+        )
+
+    def list_models(self, *, timeout_seconds: int = API_TEST_TIMEOUT_SECONDS) -> list[DiscoveredModel]:
+        """Discover live Gemini models from Google Generative Language API (`GET /v1beta/models`)."""
+        candidates = self.rotator.acquire_ordered_candidates()
+        if not candidates:
+            return []
+        eff_timeout = max(2, int(timeout_seconds or API_TEST_TIMEOUT_SECONDS))
+        for _, api_key in candidates:
+            headers = {"x-goog-api-key": api_key}
+            try:
+                status_code, raw_body = self._http_get(
+                    _GEMINI_LIST_MODELS_URL, headers, eff_timeout
+                )
+            except GeminiApiError:
+                continue
+            if status_code != 200:
+                continue
+            try:
+                parsed = json.loads(raw_body)
+            except json.JSONDecodeError:
+                continue
+            raw_models = parsed.get("models") if isinstance(parsed, dict) else None
+            if not isinstance(raw_models, list):
+                continue
+            results: list[DiscoveredModel] = []
+            for item in raw_models:
+                if not isinstance(item, dict):
+                    continue
+                mid = normalize_model_id(str(item.get("name") or ""))
+                if not mid:
+                    continue
+                methods = tuple(str(m) for m in (item.get("supportedGenerationMethods") or ()))
+                results.append(
+                    DiscoveredModel(
+                        model_id=mid,
+                        display_name=str(item.get("displayName") or mid),
+                        supported_methods=methods,
+                    )
+                )
+            return results
+        return []
+
+    def recommended_workers(self) -> int:
+        """Scale parallel AI workers as `min(8, max(4, len(api_keys) * 3))` (1 when no key)."""
+        n = self.rotator.count()
+        if n <= 0:
+            return 1
+        cap = max(1, int(getattr(self.config, "max_parallel_workers", 8) or 8))
+        return min(cap, max(4, n * 3))
+
+    @property
+    def backoff_factor(self) -> float:
+        return self._backoff_factor
+
+    def _register_rate_limit(self) -> None:
+        """Adaptive slow-down after HTTP 429: double per-key spacing (max x8)."""
+        with self._backoff_lock:
+            self._backoff_factor = min(8.0, self._backoff_factor * 2.0)
+
+    def _register_success(self) -> None:
+        with self._backoff_lock:
+            if self._backoff_factor > 1.0:
+                self._backoff_factor = max(1.0, self._backoff_factor * 0.75)
+
+    def effective_per_key_delay_seconds(self) -> float:
+        """Per-Key Rate Limiter (`min_interval = 0.8s` default per key) x adaptive 429 backoff."""
+        base = max(
+            0.0,
+            float(
+                getattr(
+                    self.config,
+                    "multi_key_delay_seconds",
+                    DEFAULT_PER_KEY_MIN_INTERVAL,
+                )
+            ),
+        )
+        return base * self._backoff_factor
+
+    def _pace_live_request(self, cancellation_token: Any | None = None) -> None:
+        delay = float(getattr(self.config, "request_delay_seconds", 0.0) or 0.0)
+        if delay <= 0.0 or self._http_post is not _default_http_post:
+            return
+        with self._rate_lock:
+            now = time.monotonic()
+            if self._last_live_call_at is not None:
+                wait_s = (self._last_live_call_at + delay) - now
+                while wait_s > 0.0:
+                    if cancellation_token is not None and (
+                        getattr(cancellation_token, "should_stop", lambda: False)()
+                        or cancellation_token.is_cancelled()
+                    ):
+                        raise GeminiApiError("Đã hủy/tạm dừng tác vụ gọi Gemini API.")
+                    time.sleep(min(0.25, wait_s))
+                    wait_s = (self._last_live_call_at + delay) - time.monotonic()
+            self._last_live_call_at = time.monotonic()
+
+    def is_configured(self) -> bool:
+        return bool(self.config.enabled and self.rotator.count() > 0)
+
+    @staticmethod
+    def _extract_candidate_text(response_json: dict[str, Any]) -> str:
+        candidates = response_json.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            raise GeminiApiError("Gemini API không trả về candidate hợp lệ.")
+        first = candidates[0]
+        content = first.get("content") if isinstance(first, dict) else None
+        parts = content.get("parts") if isinstance(content, dict) else None
+        if not isinstance(parts, list) or not parts:
+            raise GeminiApiError("Phản hồi Gemini thiếu content.parts.")
+        texts = [
+            str(p.get("text"))
+            for p in parts
+            if isinstance(p, dict) and p.get("text") is not None
+        ]
+        joined = "".join(texts).strip()
+        if not joined:
+            raise GeminiApiError("Phản hồi Gemini không chứa nội dung văn bản JSON.")
+        return joined
+
+    def _sleep_with_cancel(
+        self,
+        delay: float,
+        *,
+        cancellation_token: Any | None = None,
+    ) -> None:
+        if delay <= 0.0:
+            return
+        if self._sleep_fn is not None:
+            if cancellation_token is not None and (
+                getattr(cancellation_token, "should_stop", lambda: False)()
+                or cancellation_token.is_cancelled()
+            ):
+                raise GeminiApiError("Đã hủy/tạm dừng tác vụ gọi Gemini API.")
+            self._sleep_fn(delay)
+            return
+        end_wait = time.monotonic() + delay
+        while time.monotonic() < end_wait:
+            if cancellation_token is not None and (
+                getattr(cancellation_token, "should_stop", lambda: False)()
+                or cancellation_token.is_cancelled()
+            ):
+                raise GeminiApiError("Đã hủy/tạm dừng tác vụ gọi Gemini API.")
+            time.sleep(min(0.20, max(0.0, end_wait - time.monotonic())))
+
+    def _call_with_rotation(
+        self,
+        payload: dict[str, Any],
+        *,
+        cancellation_token: Any | None = None,
+        timeout_override: int | None = None,
+        task_type: str | TaskType = TaskType.FAST_SCAN,
+        use_live_discovery: bool = False,
+    ) -> tuple[int, dict[str, Any]]:
+        candidates = self.rotator.acquire_ordered_candidates()
+        if not candidates:
+            raise GeminiApiError("Chưa cấu hình Gemini API Key.")
+
+        routing_mode = getattr(self.config, "model_routing_mode", AUTO_MODEL_ROUTING_MODE)
+        self.router.routing_mode = routing_mode
+        configured_model = (self.config.model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+        self.router.manual_model = configured_model
+        model_chain = self.router.get_fallback_chain(
+            task_type,
+            use_live_discovery=(use_live_discovery and self._http_get is _default_http_get),
+        )
+        eff_timeout = (
+            max(1, int(timeout_override))
+            if timeout_override is not None
+            else max(1, int(self.config.timeout_seconds))
+        )
+        retry_delays = OVERLOAD_RETRY_DELAYS
+        attempts_per_model = 1 + min(len(retry_delays), self._max_429_retries)
+        last_error: Exception | None = None
+
+        for model_idx, active_model in enumerate(model_chain):
+            url = _GEMINI_GENERATE_URL.format(model=active_model)
+            if model_idx > 0:
+                logger.warning(
+                    "Chuyển sang model dự phòng '%s' sau khi model trước quá tải/hạn chế.",
+                    active_model,
+                )
+                candidates = self.rotator.acquire_ordered_candidates()
+
+            overload_exhausted_for_model = False
+            model_restricted_fallback = False
+            for attempt in range(attempts_per_model):
+                if attempt > 0:
+                    delay = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+                    logger.warning(
+                        "Tạm chờ %.1fs trước khi thử lại model '%s' sau HTTP 503/429 (lần thử lại %d/%d).",
+                        delay,
+                        active_model,
+                        attempt,
+                        attempts_per_model - 1,
+                    )
+                    self._sleep_with_cancel(delay, cancellation_token=cancellation_token)
+                    candidates = self.rotator.acquire_ordered_candidates()
+
+                all_overloaded = True
+                total_keys = self.rotator.count()
+                for cand_pos, (idx_1based, api_key) in enumerate(candidates):
+                    if cancellation_token is not None and (
+                        getattr(cancellation_token, "should_stop", lambda: False)()
+                        or cancellation_token.is_cancelled()
+                    ):
+                        raise GeminiApiError("Đã hủy/tạm dừng tác vụ gọi Gemini API.")
+
+                    if self._http_post is _default_http_post and payload is not None:
+                        self.rotator.wait_for_key_slot(
+                            api_key,
+                            self.effective_per_key_delay_seconds(),
+                            cancellation_token=cancellation_token,
+                        )
+
+                    headers = {
+                        "Content-Type": "application/json",
+                        "Connection": "keep-alive",
+                        "x-goog-api-key": api_key,
+                    }
+                    try:
+                        status_code, raw_body = self._http_post(
+                            url,
+                            headers,
+                            payload,
+                            eff_timeout,
+                        )
+                    except GeminiApiError as exc:
+                        last_error = exc
+                        raise
+
+                    if status_code == 200:
+                        try:
+                            parsed = json.loads(raw_body)
+                        except json.JSONDecodeError as exc:
+                            raise GeminiApiError(f"Gemini trả về JSON không hợp lệ: {exc}") from exc
+                        if not isinstance(parsed, dict):
+                            raise GeminiApiError("Phản hồi JSON từ Gemini không đúng định dạng.")
+                        self.last_used_model = active_model
+                        self._register_success()
+                        return idx_1based, parsed
+
+                    if status_code == 429:
+                        self.rotator.mark_rate_limited(api_key)
+                        self._register_rate_limit()
+                        if cand_pos + 1 < len(candidates):
+                            next_key_idx = candidates[cand_pos + 1][0]
+                            self.notification_service.notify_key_rotated(
+                                exhausted_key_index=idx_1based,
+                                next_key_index=next_key_idx,
+                                total_keys=total_keys,
+                                model=active_model,
+                            )
+                        last_error = GeminiRateLimitError(
+                            f"API Key #{idx_1based} gặp giới hạn tốc độ (HTTP 429) trên {active_model}."
+                        )
+                        logger.warning(
+                            "Gemini HTTP 429 ở key #%d (model=%s), xoay vòng key / chuẩn bị fallback.",
+                            idx_1based,
+                            active_model,
+                        )
+                        continue
+
+                    if status_code == 503:
+                        last_error = GeminiUnavailableError(
+                            f"Model {active_model} đang quá tải tạm thời (HTTP 503)."
+                        )
+                        logger.warning(
+                            "Gemini HTTP 503 ở key #%d (model=%s).",
+                            idx_1based,
+                            active_model,
+                        )
+                        continue
+
+                    if status_code == 404 or (
+                        status_code == 403
+                        and ("free" in raw_body.lower() or "not found" in raw_body.lower() or "permission" in raw_body.lower())
+                        and model_idx + 1 < len(model_chain)
+                    ):
+                        # Model unavailable or free-tier restricted -> immediately fall back to next model
+                        self.router.mark_model_restricted(active_model)
+                        last_error = GeminiApiError(
+                            f"Model {active_model} không khả dụng trên gói hiện tại (HTTP {status_code})."
+                        )
+                        model_restricted_fallback = True
+                        all_overloaded = False
+                        break
+
+                    all_overloaded = False
+                    if status_code in (401, 403):
+                        last_error = GeminiApiError(
+                            f"API Key #{idx_1based} không hợp lệ hoặc bị từ chối (HTTP {status_code})."
+                        )
+                        continue
+
+                    if status_code >= 500:
+                        last_error = GeminiUnavailableError(
+                            f"Dịch vụ Gemini tạm thời gián đoạn (HTTP {status_code})."
+                        )
+                        continue
+
+                    last_error = GeminiApiError(
+                        f"Gemini API trả lỗi HTTP {status_code}: {raw_body[:240]}"
+                    )
+                    break
+
+                if model_restricted_fallback:
+                    break
+                if all_overloaded and isinstance(
+                    last_error, (GeminiRateLimitError, GeminiUnavailableError)
+                ):
+                    overload_exhausted_for_model = True
+                    continue
+                break
+
+            if not (overload_exhausted_for_model or model_restricted_fallback):
+                break
+
+        assert last_error is not None
+        if isinstance(last_error, GeminiRateLimitError):
+            self.notification_service.notify_all_keys_exhausted(
+                total_keys=self.rotator.count(),
+                model=configured_model,
+                detail=str(last_error),
+            )
+        raise last_error
+
+    def test_connection(
+        self,
+        *,
+        timeout_seconds: int | None = API_TEST_TIMEOUT_SECONDS,
+    ) -> GeminiConnectionStatus:
+        """Check configured Gemini keys and connectivity with an 8s non-blocking ping + 503/429 fallback."""
+        configured_model = (self.config.model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+        total_keys = self.rotator.count()
+        if total_keys == 0:
+            return GeminiConnectionStatus(
+                ok=False,
+                message="Chưa nhập Gemini API Key nào.",
+                model=configured_model,
+                keys_tested=0,
+            )
+
+        eff_timeout = (
+            max(1, int(timeout_seconds))
+            if timeout_seconds is not None
+            else API_TEST_TIMEOUT_SECONDS
+        )
+        ping_payload: dict[str, Any] = {
+            "contents": [{"role": "user", "parts": [{"text": 'Trả về JSON {"ok": true}'}]}],
+            "generationConfig": {
+                "temperature": 0.0,
+                "maxOutputTokens": 32,
+                "responseMimeType": "application/json",
+            },
+        }
+        try:
+            key_idx, _ = self._call_with_rotation(
+                ping_payload,
+                timeout_override=eff_timeout,
+            )
+            used_model = self.last_used_model or configured_model
+            if used_model != configured_model:
+                msg = (
+                    f"Kết nối thành công qua model dự phòng {used_model} "
+                    f"(model {configured_model} đang quá tải, Key #{key_idx}/{total_keys})."
+                )
+            else:
+                msg = f"Kết nối thành công tới {used_model} (Key #{key_idx}/{total_keys})."
+            return GeminiConnectionStatus(
+                ok=True,
+                message=msg,
+                model=used_model,
+                keys_tested=total_keys,
+                working_key_index=key_idx,
+            )
+        except GeminiApiError as exc:
+            return GeminiConnectionStatus(
+                ok=False,
+                message=str(exc),
+                model=self.last_used_model or configured_model,
+                keys_tested=total_keys,
+            )
+
+    def extract_metadata_from_image(
+        self,
+        image_jpeg_bytes: bytes,
+        *,
+        file_name: str = "",
+        page_count: int = 1,
+        task_type: str | TaskType = TaskType.FAST_SCAN,
+        cancellation_token: Any | None = None,
+    ) -> dict[str, Any]:
+        """Call Gemini Vision API using binary `types.Part.from_bytes` + HTTP Keep-Alive."""
+        image_part = types.Part.from_bytes(data=image_jpeg_bytes, mime_type="image/jpeg")
+        orig_name = Path(file_name).name if file_name else "document.pdf"
+        fn_meta = parse_filename_metadata(orig_name)
+        hint_parts: list[str] = []
+        if fn_meta.doc_number:
+            hint_parts.append(f"số hiệu gợi ý từ tên file={fn_meta.doc_number}")
+        if fn_meta.issue_date:
+            hint_parts.append(f"ngày gợi ý từ tên file={fn_meta.issue_date}")
+        hint_txt = f" ({'; '.join(hint_parts)})" if hint_parts else ""
+        prompt = (
+            f"{_ADMIN_VISION_PROMPT}\n"
+            f"Tên file gốc: {orig_name} ({page_count} trang){hint_txt}."
+        )
+        payload: dict[str, Any] = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": prompt},
+                        image_part.to_inline_dict(),
+                    ],
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.0,
+                "responseMimeType": "application/json",
+                "responseSchema": _RESPONSE_SCHEMA,
+            },
+        }
+        _, resp_json = self._call_with_rotation(
+            payload,
+            task_type=task_type,
+            cancellation_token=cancellation_token,
+        )
+        raw_text = self._extract_candidate_text(resp_json)
+        try:
+            data = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise GeminiApiError(f"Không parse được JSON metadata từ Gemini: {exc}") from exc
+        if not isinstance(data, dict):
+            raise GeminiApiError("Payload metadata từ Gemini không phải JSON object.")
+        return data
+
+    def generate_structured_json(
+        self,
+        prompt: str,
+        response_schema: dict[str, Any],
+        *,
+        task_type: str | TaskType = TaskType.EXECUTIVE_SUMMARY,
+        image_jpeg_bytes: bytes | None = None,
+        temperature: float = 0.1,
+        cancellation_token: Any | None = None,
+    ) -> dict[str, Any]:
+        """Execute a task-routed Gemini structured JSON request (text or multimodal)."""
+        parts: list[dict[str, Any]] = [{"text": prompt}]
+        if image_jpeg_bytes:
+            parts.append(
+                types.Part.from_bytes(
+                    data=image_jpeg_bytes, mime_type="image/jpeg"
+                ).to_inline_dict()
+            )
+        payload: dict[str, Any] = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "temperature": float(temperature),
+                "responseMimeType": "application/json",
+                "responseSchema": response_schema,
+            },
+        }
+        _, resp_json = self._call_with_rotation(
+            payload,
+            task_type=task_type,
+            cancellation_token=cancellation_token,
+        )
+        raw_text = self._extract_candidate_text(resp_json)
+        try:
+            data = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise GeminiApiError(f"Không parse được JSON phản hồi từ Gemini: {exc}") from exc
+        if not isinstance(data, dict):
+            raise GeminiApiError("Phản hồi JSON từ Gemini không phải JSON object.")
+        return data
+
+
+def _clean_opt_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    cleaned = normalize_inline_whitespace(str(value))
+    return cleaned or None
+
+
+def build_extraction_result_from_ai_payload(
+    payload: dict[str, Any],
+    *,
+    file_path: Path,
+    page_count: int,
+    scorer: ConfidenceScorer | None = None,
+    projects: list[Project] | None = None,
+    aliases_by_project: dict[int, list[ProjectAlias]] | None = None,
+    folder_context: WatchedFolder | None = None,
+    locked_project_id: int | None = None,
+    locked_fields: set[str] | frozenset[str] | None = None,
+) -> ExtractionResult:
+    """Convert Gemini JSON payload into validated domain ExtractionResult + FieldTraces."""
+    scorer = scorer or ConfidenceScorer()
+    if payload.get("is_administrative_document") is False:
+        return ExtractionResult(
+            doc_type="Phi văn bản",
+            overall_confidence=0.0,
+            review_status=ReviewStatus.SKIPPED_NON_TEXT,
+            warning_codes=[WarningCode.NON_ADMINISTRATIVE_PDF.value],
+        )
+
+    raw_doc_num = _clean_opt_str(payload.get("doc_number"))
+    doc_num_disp = compact_doc_number_separators(raw_doc_num) if raw_doc_num else None
+    doc_num_norm = normalize_doc_number(doc_num_disp) if doc_num_disp else None
+
+    raw_date = clean_issue_date_raw(
+        _clean_opt_str(payload.get("issue_date_raw"))
+        or _clean_opt_str(payload.get("issue_date"))
+    )
+    iso_date = _clean_opt_str(payload.get("issue_date"))
+    if iso_date:
+        try:
+            date.fromisoformat(iso_date)
+        except ValueError:
+            iso_date = None
+
+    doc_type = _clean_opt_str(payload.get("doc_type"))
+    issuer_name = normalize_issuer_name(_clean_opt_str(payload.get("issuer_name")))
+    signer_name = _clean_opt_str(payload.get("signer_name"))
+    signer_title = _clean_opt_str(payload.get("signer_title"))
+    raw_summary = _clean_opt_str(payload.get("summary"))
+    summary = (clean_summary_ocr_artifacts(raw_summary) or None) if raw_summary else None
+    recipients_to = _clean_opt_str(payload.get("recipients_to"))
+    ai_doc_group = _clean_opt_str(payload.get("document_group"))
+
+    last_page = max(1, int(page_count or 1))
+
+    def _make_trace(
+        fname: str,
+        val: str | None,
+        norm: str | None,
+        raw_val: str | None,
+        src_page: int,
+        *,
+        required: bool = True,
+    ) -> FieldTrace:
+        has_val = bool(val)
+        bd = scorer.build_breakdown(
+            text_source=TextSource.AI_VISION,
+            ocr_confidence=0.96 if has_val else 0.0,
+            structure_confidence=0.95 if has_val else 0.0,
+            rule_confidence=0.95 if has_val else 0.0,
+            dictionary_fuzzy_confidence=0.94 if has_val else 0.0,
+        )
+        return FieldTrace(
+            field_name=fname,
+            raw_extracted_value=raw_val if has_val else None,
+            normalized_value=norm if has_val else None,
+            current_value=val,
+            source_page=src_page,
+            confidence_score=bd.combined_confidence,
+            confidence_breakdown=bd,
+            extraction_method=ExtractionMethod.AI_VISION,
+            extraction_rule="gemini_vision_structured_json",
+            text_source=TextSource.AI_VISION,
+            review_status=(
+                ReviewStatus.AUTO_VERIFIED
+                if has_val
+                else (ReviewStatus.REVIEW_REQUIRED if required else ReviewStatus.NEEDS_REVIEW)
+            ),
+        )
+
+    synthetic_text = "\n".join(
+        part
+        for part in (issuer_name, doc_num_disp, summary, recipients_to, signer_name)
+        if part
+    )
+    proj_outcome = match_project(
+        file_path=file_path,
+        summary_text=summary,
+        full_text=synthetic_text,
+        projects=projects or [],
+        aliases_by_project=aliases_by_project or {},
+        folder_context=folder_context,
+        locked_project_id=locked_project_id,
+        text_source=TextSource.AI_VISION,
+        ocr_confidence=0.96,
+        scorer=scorer,
+    )
+    if ai_doc_group:
+        grp_trace = _make_trace("document_group", ai_doc_group, ai_doc_group, ai_doc_group, 1)
+        doc_group = ai_doc_group
+    else:
+        grp_trace = classify_dossier_group(
+            summary_text=summary,
+            doc_type=doc_type,
+            file_path=file_path,
+            full_text=synthetic_text,
+            text_source=TextSource.AI_VISION,
+            ocr_confidence=0.96,
+            scorer=scorer,
+        )
+        doc_group = grp_trace.current_value
+
+    traces: dict[str, FieldTrace] = {
+        "doc_number": _make_trace("doc_number", doc_num_disp, doc_num_norm, raw_doc_num, 1),
+        "issue_date": _make_trace("issue_date", iso_date, iso_date, raw_date, 1),
+        "doc_type": _make_trace("doc_type", doc_type, doc_type, doc_type, 1),
+        "issuer_name": _make_trace("issuer_name", issuer_name, issuer_name, issuer_name, 1),
+        "signer_name": _make_trace("signer_name", signer_name, signer_name, signer_name, last_page, required=False),
+        "summary": _make_trace("summary", summary, summary, summary, 1),
+        "recipients_to": _make_trace("recipients_to", recipients_to, recipients_to, recipients_to, 1, required=False),
+        "project": proj_outcome.trace,
+        "document_group": grp_trace,
+    }
+    if signer_title:
+        traces["signer_title"] = _make_trace(
+            "signer_title", signer_title, signer_title, signer_title, last_page
+        )
+
+    warnings: list[str] = []
+    if proj_outcome.has_conflict:
+        warnings.append(WarningCode.PROJECT_CONFLICT.value)
+
+    keywords = [k for k in (doc_type, doc_group, proj_outcome.project_name) if k]
+    result = ExtractionResult(
+        doc_number=doc_num_disp,
+        doc_number_normalized=doc_num_norm,
+        issue_date=iso_date,
+        issue_date_raw=raw_date,
+        doc_type=doc_type,
+        issuer_name=issuer_name,
+        signer_name=signer_name,
+        signer_title=signer_title,
+        summary=summary,
+        recipients_to=recipients_to,
+        project_id=proj_outcome.project_id,
+        project_name=proj_outcome.project_name,
+        project_match_source=proj_outcome.match_source,
+        document_group=doc_group,
+        keywords=keywords,
+        field_traces=traces,
+        warning_codes=warnings,
+        candidate_projects=proj_outcome.candidate_projects,
+    )
+    result, _ = apply_filename_cross_check(
+        result,
+        file_path.name,
+        locked_fields=locked_fields,
+        scorer=scorer,
+    )
+    return DocumentCrossValidator(scorer).validate(result)

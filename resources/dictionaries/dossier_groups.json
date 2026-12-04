@@ -1,0 +1,82 @@
+{
+  "version": "1.0",
+  "domain": "Hồ sơ dự án đường sắt & hạ tầng giao thông",
+  "min_evidence_score": 2.0,
+  "groups": [
+    {
+      "name": "Pháp lý",
+      "strong_keywords": ["chu truong dau tu", "phe duyet du an", "giay phep", "nghi quyet", "quyet dinh dau tu", "ban hanh quy chuan", "phap ly"],
+      "weak_keywords": ["chinh phu", "quoc hoi", "luat", "nghi dinh", "thong tu"]
+    },
+    {
+      "name": "Quản lý dự án",
+      "strong_keywords": ["quan ly du an", "dieu hanh du an", "ke hoach tong the", "kien toan ban", "giao nhiem vu", "dieu chinh tien do", "phoi hop trien khai"],
+      "weak_keywords": ["tien do", "chu dau tu"]
+    },
+    {
+      "name": "Khảo sát",
+      "strong_keywords": ["khao sat dia hinh", "khao sat dia chat", "khao sat thuy van", "nhiem vu khao sat", "bao cao khao sat", "khoan dia chat", "trac dac"],
+      "weak_keywords": ["khao sat", "so lieu dia chat"]
+    },
+    {
+      "name": "Thiết kế",
+      "strong_keywords": ["thiet ke co so", "thiet ke ky thuat", "thiet ke ban ve thi cong", "ho so thiet ke", "thuyet minh thiet ke", "dieu chinh thiet ke"],
+      "weak_keywords": ["ban ve", "tuyen duong sat", "nha ga", "depot", "phuong an tuyen"]
+    },
+    {
+      "name": "Thẩm tra/Thẩm định",
+      "strong_keywords": ["tham tra", "tham dinh", "ket qua tham dinh", "bao cao tham tra", "de nghi tham dinh", "phe duyet du toan"],
+      "weak_keywords": ["tong muc dau tu", "du toan", "y kien tham gia"]
+    },
+    {
+      "name": "GPMB",
+      "strong_keywords": ["giai phong mat bang", "gpmb", "thu hoi dat", "boi thuong gpmb", "boi thuong ho tro tai dinh cu", "boi thuong ho tro", "boi thuong", "kiem dem", "ban giao mat bang", "di doi ha tang ky thuat"],
+      "weak_keywords": ["tai dinh cu", "moc gioi", "ban do thu hoi"]
+    },
+    {
+      "name": "Đấu thầu",
+      "strong_keywords": ["ke hoach lua chon nha thau", "khlcnt", "ho so moi thau", "hsmt", "ket qua lua chon nha thau", "kqlcnt", "mo thau", "trung thau", "danh gia e-hsdt"],
+      "weak_keywords": ["goi thau", "nha thau", "dau thau"]
+    },
+    {
+      "name": "Hợp đồng",
+      "strong_keywords": ["hop dong", "phu luc hop dong", "thuong thao hop dong", "ky ket hop dong", "gia han hop dong", "dieu chinh gia hop dong"],
+      "weak_keywords": ["bao lanh thuc hien", "dieu khoan hop dong"]
+    },
+    {
+      "name": "Thi công",
+      "strong_keywords": ["bien phap thi cong", "nhat ky thi cong", "khoi cong", "trien khai thi cong", "an toan thi cong", "to chuc thi cong", "mat bang thi cong"],
+      "weak_keywords": ["cong truong", "hang muc thi cong", "lap dat"]
+    },
+    {
+      "name": "Chất lượng/Nghiệm thu",
+      "strong_keywords": ["nghiem thu", "bien ban nghiem thu", "kiem tra cong tac nghiem thu", "quan ly chat luong", "thi nghiem", "kiem dinh chat luong", "hoan cong"],
+      "weak_keywords": ["chat luong cong trinh", "tieu chuan ky thuat"]
+    },
+    {
+      "name": "An toàn/RAMS",
+      "strong_keywords": ["rams", "an toan chay tau", "danh gia an toan he thong", "isa", "an toan tin hieu", "phong chay chua chay", "pccc", "an toan lao dong"],
+      "weak_keywords": ["an toan van hanh", "do tin cay", "bao tri"]
+    },
+    {
+      "name": "Tài chính/Thanh toán",
+      "strong_keywords": ["thanh toan", "tam ung", "giai ngan", "ke hoach von", "de nghi thanh toan", "khoi luong hoan thanh", "hoa don", "oda"],
+      "weak_keywords": ["von ngan sach", "ngan sach", "tai chinh"]
+    },
+    {
+      "name": "Quyết toán",
+      "strong_keywords": ["quyet toan", "quyet toan von dau tu", "tham tra quyet toan", "phe duyet quyet toan", "kiem toan quyet toan"],
+      "weak_keywords": ["hoan thanh du an", "gia tri quyet toan"]
+    },
+    {
+      "name": "Báo cáo",
+      "strong_keywords": ["bao cao tinh hinh", "bao cao tien do", "bao cao tuan", "bao cao thang", "bao cao quy", "bao cao nam", "bao cao dinh ky"],
+      "weak_keywords": ["tong hop tinh hinh", "kien nghi"]
+    },
+    {
+      "name": "Khác",
+      "strong_keywords": ["giay moi", "giay gioi thieu", "lich lam viec", "thong bao hop"],
+      "weak_keywords": []
+    }
+  ]
+}

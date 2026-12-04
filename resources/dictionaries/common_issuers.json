@@ -1,0 +1,85 @@
+{
+  "version": "1.1",
+  "issuers": [
+    {
+      "canonical_name": "CHÍNH PHỦ",
+      "short_name": "CP",
+      "aliases": ["CHINH PHU", "THU TUONG CHINH PHU", "VAN PHONG CHINH PHU"]
+    },
+    {
+      "canonical_name": "BỘ GIAO THÔNG VẬN TẢI",
+      "short_name": "BGTVT",
+      "aliases": ["BO GIAO THONG VAN TAI", "BGTVT", "BO GTVT"]
+    },
+    {
+      "canonical_name": "BỘ XÂY DỰNG",
+      "short_name": "BXD",
+      "aliases": ["BO XAY DUNG", "BXD"]
+    },
+    {
+      "canonical_name": "BỘ KẾ HOẠCH VÀ ĐẦU TƯ",
+      "short_name": "BKHĐT",
+      "aliases": ["BO KE HOACH VA DAU TU", "BKHDT", "BKHĐT"]
+    },
+    {
+      "canonical_name": "BỘ TÀI CHÍNH",
+      "short_name": "BTC",
+      "aliases": ["BO TAI CHINH", "BTC"]
+    },
+    {
+      "canonical_name": "CỤC ĐƯỜNG SẮT VIỆT NAM",
+      "short_name": "CĐSVN",
+      "aliases": ["CUC DUONG SAT VIET NAM", "VNRA", "CUC DUONG SAT"]
+    },
+    {
+      "canonical_name": "CỤC ĐƯỜNG BỘ VIỆT NAM",
+      "short_name": "CĐBVN",
+      "aliases": ["CUC DUONG BO VIET NAM", "CUC DUONG BO"]
+    },
+    {
+      "canonical_name": "CỤC QUẢN LÝ ĐẦU TƯ XÂY DỰNG",
+      "short_name": "CQLĐTXD",
+      "aliases": ["CUC QUAN LY DAU TU XAY DUNG", "CUC QLXD", "CQLDTXD"]
+    },
+    {
+      "canonical_name": "BAN QUẢN LÝ DỰ ÁN ĐƯỜNG SẮT",
+      "short_name": "BQLDAĐS",
+      "aliases": ["BAN QUAN LY DU AN DUONG SAT", "BQLDA DUONG SAT", "BQLDADS", "RPMU"]
+    },
+    {
+      "canonical_name": "TỔNG CÔNG TY ĐƯỜNG SẮT VIỆT NAM",
+      "short_name": "VNR",
+      "aliases": ["TONG CONG TY DUONG SAT VIET NAM", "VNR", "DSVN"]
+    },
+    {
+      "canonical_name": "ỦY BAN NHÂN DÂN THÀNH PHỐ HÀ NỘI",
+      "short_name": "UBND TP Hà Nội",
+      "aliases": ["UY BAN NHAN DAN THANH PHO HA NOI", "UBND THANH PHO HA NOI", "UBND TP HA NOI"]
+    },
+    {
+      "canonical_name": "ỦY BAN NHÂN DÂN THÀNH PHỐ HỒ CHÍ MINH",
+      "short_name": "UBND TP.HCM",
+      "aliases": ["UY BAN NHAN DAN THANH PHO HO CHI MINH", "UBND THANH PHO HO CHI MINH", "UBND TP HCM", "UBND TPHCM"]
+    },
+    {
+      "canonical_name": "SỞ XÂY DỰNG THÀNH PHỐ HỒ CHÍ MINH",
+      "short_name": "SXD TP.HCM",
+      "aliases": ["SO XAY DUNG THANH PHO HO CHI MINH", "SO XAY DUNG TPHCM"]
+    },
+    {
+      "canonical_name": "ỦY BAN NHÂN DÂN TỈNH BẮC NINH",
+      "short_name": "UBND tỉnh Bắc Ninh",
+      "aliases": ["UY BAN NHAN DAN TINH BAC NINH", "UBND TINH BAC NINH"]
+    },
+    {
+      "canonical_name": "ỦY BAN NHÂN DÂN TỈNH BẮC GIANG",
+      "short_name": "UBND tỉnh Bắc Giang",
+      "aliases": ["UY BAN NHAN DAN TINH BAC GIANG", "UBND TINH BAC GIANG"]
+    },
+    {
+      "canonical_name": "SỞ GIAO THÔNG VẬN TẢI HÀ NỘI",
+      "short_name": "SGTVT Hà Nội",
+      "aliases": ["SO GIAO THONG VAN TAI HA NOI", "SO GTVT HA NOI"]
+    }
+  ]
+}

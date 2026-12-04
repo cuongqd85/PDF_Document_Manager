@@ -1,0 +1,732 @@
+"""Phase 1 scan orchestration service (incremental, dedup, move, and Drive states)."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pdf_doc_manager.application.notification_service import (
+    CompletionAlertPayload,
+    NotificationService,
+)
+
+from pdf_doc_manager.domain.enums import (
+    FileSyncState,
+    PdfType,
+    ReviewStatus,
+    ScanItemAction,
+    ScanJobStatus,
+    TextQualityStatus,
+    WarningCode,
+)
+from pdf_doc_manager.domain.interfaces import IPdfEngine
+from pdf_doc_manager.domain.models import (
+    DocumentRecord,
+    FileDiscoveryEntry,
+    FileFingerprint,
+    PageContent,
+    ScanJobItemRecord,
+    ScanJobRecord,
+    WatchedFolder,
+)
+from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
+from pdf_doc_manager.infrastructure.db.repositories import (
+    AuditRepository,
+    DocumentRepository,
+    FolderRepository,
+    JobRepository,
+)
+from pdf_doc_manager.infrastructure.pdf.factory import create_pdf_engine
+from pdf_doc_manager.infrastructure.pdf.text_quality import TextQualityChecker
+from pdf_doc_manager.infrastructure.watcher.fingerprint import (
+    compute_sha256,
+    is_file_unchanged,
+)
+from pdf_doc_manager.infrastructure.watcher.scanner import FolderScanner
+from pdf_doc_manager.infrastructure.watcher.win_fs_utils import (
+    detect_google_drive_path,
+    is_network_or_cloud_stream_path,
+    normalize_scan_root,
+)
+from pdf_doc_manager.logging_setup import get_logger
+
+logger = get_logger("app.scan_service")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class ScanService:
+    """Coordinates recursive scanning, incremental hashing, PDF reading, and persistence."""
+
+    def __init__(
+        self,
+        db: DatabaseManager,
+        *,
+        pdf_engine: IPdfEngine | None = None,
+        text_quality_checker: TextQualityChecker | None = None,
+        scanner: FolderScanner | None = None,
+        notification_service: NotificationService | None = None,
+    ) -> None:
+        self.db = db
+        self.pdf_engine = pdf_engine or create_pdf_engine()
+        self.text_quality = text_quality_checker or TextQualityChecker()
+        self.scanner = scanner or FolderScanner()
+        self.notification_service = notification_service
+        self.folder_repo = FolderRepository(db)
+        self.doc_repo = DocumentRepository(db)
+        self.job_repo = JobRepository(db)
+        self.audit_repo = AuditRepository(db)
+
+    def scan_folder_path(
+        self,
+        folder_path: Path,
+        *,
+        exclude_patterns: list[str] | None = None,
+        trigger_type: str = "MANUAL",
+        force_rescan: bool = False,
+        resume_job_id: int | None = None,
+        defer_fts_sync: bool = False,
+        batch_commit_size: int = 25,
+        cancellation_token: object | None = None,
+    ) -> ScanJobRecord:
+        """Ensure folder is registered and run a complete incremental scan job."""
+        resolved = normalize_scan_root(folder_path)
+        folder = self.folder_repo.ensure_folder(
+            WatchedFolder(
+                path=str(resolved),
+                display_name=resolved.name or str(resolved),
+                is_google_drive=detect_google_drive_path(resolved),
+                exclude_patterns=exclude_patterns or [],
+            )
+        )
+        if exclude_patterns is not None and folder.exclude_patterns != exclude_patterns:
+            folder.exclude_patterns = list(exclude_patterns)
+            self.folder_repo.update_folder(folder)
+
+        return self.scan_folder(
+            folder,
+            trigger_type=trigger_type,
+            force_rescan=force_rescan,
+            resume_job_id=resume_job_id,
+            defer_fts_sync=defer_fts_sync,
+            batch_commit_size=batch_commit_size,
+            cancellation_token=cancellation_token,
+        )
+
+    def scan_folder(
+        self,
+        folder: WatchedFolder,
+        *,
+        trigger_type: str = "MANUAL",
+        force_rescan: bool = False,
+        resume_job_id: int | None = None,
+        defer_fts_sync: bool = False,
+        batch_commit_size: int = 25,
+        cancellation_token: object | None = None,
+    ) -> ScanJobRecord:
+        """Scan a configured WatchedFolder and persist documents, duplicates, and job items."""
+        if folder.id is None:
+            folder = self.folder_repo.ensure_folder(folder)
+        assert folder.id is not None
+
+        root_path = Path(folder.path)
+        already_processed_paths: set[str] = set()
+
+        if resume_job_id is not None:
+            existing_job = self.job_repo.get_job(resume_job_id)
+            if existing_job is None:
+                raise KeyError(f"Không tìm thấy scan job #{resume_job_id} để tiếp tục.")
+            job = existing_job
+            job.status = ScanJobStatus.RUNNING
+            job.finished_at = None
+            already_processed_paths = self.job_repo.get_processed_paths(resume_job_id)
+        else:
+            job = ScanJobRecord(
+                folder_id=folder.id,
+                trigger_type=trigger_type,
+                status=ScanJobStatus.RUNNING,
+            )
+            self.job_repo.create_job(job)
+
+        assert job.id is not None
+        prior_duration_ms = int(job.duration_ms or 0)
+        job_started_perf = time.perf_counter()
+        logger.info(
+            "Bắt đầu scan job #%d cho thư mục: %s (force_rescan=%s, resume=%s)",
+            job.id,
+            root_path,
+            force_rescan,
+            resume_job_id is not None,
+        )
+
+        chunk_size = max(1, int(batch_commit_size))
+        pending_job_items: list[ScanJobItemRecord] = []
+        pending_touch_ids: list[int] = []
+        pending_upserts: list[tuple[DocumentRecord, list[PageContent] | None]] = []
+        pending_sha256s: set[str] = set()
+
+        def _flush_upserts() -> None:
+            if pending_upserts:
+                self.doc_repo.upsert_documents_batch(
+                    pending_upserts,
+                    sync_fts=not defer_fts_sync,
+                )
+                pending_upserts.clear()
+                pending_sha256s.clear()
+
+        def _flush_batch() -> None:
+            _flush_upserts()
+            if pending_touch_ids:
+                self.doc_repo.touch_scanned_many(pending_touch_ids, FileSyncState.READY)
+                pending_touch_ids.clear()
+            if pending_job_items:
+                self.job_repo.add_items_and_update_job(pending_job_items, job)
+                pending_job_items.clear()
+
+        try:
+            entries = self.scanner.scan_folder(
+                root_path,
+                exclude_patterns=folder.exclude_patterns,
+            )
+            job.total_files = len(entries)
+            self.job_repo.update_job(job)
+
+            discovered_paths = {str(entry.file_path) for entry in entries}
+            existing_by_path: dict[str, DocumentRecord] = {
+                d.file_path: d for d in self.doc_repo.list_by_folder(folder.id)
+            }
+            prehashed_sha256: dict[str, str] = {}
+            if len(entries) >= 6 and not is_network_or_cloud_stream_path(root_path):
+                hash_targets = [
+                    entry.file_path
+                    for entry in entries
+                    if entry.sync_state == FileSyncState.READY
+                    and str(entry.file_path) not in already_processed_paths
+                    and (
+                        force_rescan
+                        or existing_by_path.get(str(entry.file_path)) is None
+                        or existing_by_path[str(entry.file_path)].content_extracted_at is None
+                        or not is_file_unchanged(
+                            existing_by_path[str(entry.file_path)].file_size,
+                            existing_by_path[str(entry.file_path)].mtime_ns,
+                            FileFingerprint(
+                                file_path=entry.file_path,
+                                file_size=entry.file_size,
+                                mtime_ns=entry.mtime_ns,
+                            ),
+                        )
+                    )
+                ]
+                if len(hash_targets) >= 4:
+                    def _safe_hash(p: Path) -> tuple[str, str | None]:
+                        try:
+                            return str(p), compute_sha256(p, sync_state=FileSyncState.READY)
+                        except OSError:
+                            return str(p), None
+
+                    with ThreadPoolExecutor(max_workers=4) as hash_pool:
+                        for p_str, digest in hash_pool.map(_safe_hash, hash_targets):
+                            if digest:
+                                prehashed_sha256[p_str] = digest
+
+            for entry in entries:
+                if cancellation_token is not None:
+                    is_paused_fn = getattr(cancellation_token, "is_paused", None)
+                    wait_pause_fn = getattr(cancellation_token, "wait_if_paused", None)
+                    is_cancel_fn = getattr(cancellation_token, "is_cancelled", None)
+                    if callable(is_paused_fn) and is_paused_fn():
+                        _flush_batch()
+                        job.status = ScanJobStatus.PAUSED
+                        self.job_repo.update_job(job)
+                        if callable(wait_pause_fn):
+                            wait_pause_fn()
+                        if not (callable(is_cancel_fn) and is_cancel_fn()):
+                            job.status = ScanJobStatus.RUNNING
+                            self.job_repo.update_job(job)
+                    if callable(is_cancel_fn) and is_cancel_fn():
+                        _flush_batch()
+                        job.duration_ms = prior_duration_ms + int(
+                            (time.perf_counter() - job_started_perf) * 1000
+                        )
+                        self.job_repo.finish_job(job, status=ScanJobStatus.CANCELLED)
+                        logger.info("Scan job #%d đã bị hủy giữa chừng.", job.id)
+                        return job
+
+                entry_path_str = str(entry.file_path)
+                if entry_path_str in already_processed_paths:
+                    continue
+
+                item_start = time.perf_counter()
+                item = self._process_entry(
+                    job_id=job.id,
+                    folder=folder,
+                    entry=entry,
+                    discovered_paths=discovered_paths,
+                    force_rescan=force_rescan,
+                    existing_by_path=existing_by_path,
+                    pending_touch_ids=pending_touch_ids,
+                    pending_upserts=pending_upserts,
+                    pending_sha256s=pending_sha256s,
+                    flush_upserts_cb=_flush_upserts,
+                    defer_fts_sync=defer_fts_sync,
+                    prehashed_sha256=prehashed_sha256,
+                )
+                item.duration_ms = int((time.perf_counter() - item_start) * 1000)
+                pending_job_items.append(item)
+
+                job.processed_files += 1
+                job.last_processed_path = entry_path_str
+                self._increment_job_counter(job, item.action)
+                if len(pending_job_items) >= chunk_size:
+                    _flush_batch()
+
+            _flush_batch()
+            missing_count = self.doc_repo.mark_missing_not_in_paths(
+                folder.id, discovered_paths
+            )
+            job.missing_files += missing_count
+            self.folder_repo.mark_scanned(folder.id, _utc_now_iso())
+            job.duration_ms = prior_duration_ms + int(
+                (time.perf_counter() - job_started_perf) * 1000
+            )
+            self.job_repo.finish_job(job, status=ScanJobStatus.COMPLETED)
+            if self.notification_service is not None:
+                folder_docs = self.doc_repo.list_by_folder(folder.id)
+                needs_rev = sum(
+                    1
+                    for d in folder_docs
+                    if d.review_status in (ReviewStatus.NEEDS_REVIEW, ReviewStatus.REVIEW_REQUIRED)
+                )
+                self.notification_service.notify_completion(
+                    CompletionAlertPayload(
+                        source="manual_scan",
+                        title=f"Hoàn tất quét thư mục: {folder.display_name or root_path.name}",
+                        succeeded_count=max(0, job.processed_files - job.error_files),
+                        needs_review_count=needs_rev,
+                        failed_count=job.error_files,
+                        duration_ms=int(job.duration_ms or 0),
+                        folder_id=folder.id,
+                    )
+                )
+            logger.info(
+                "Hoàn tất scan job #%d (%dms): tổng=%d, mới=%d, cập nhật=%d, bỏ qua=%d, trùng=%d, online_only=%d, syncing=%d, locked=%d, missing=%d, lỗi=%d",
+                job.id,
+                job.duration_ms or 0,
+                job.total_files,
+                job.new_files,
+                job.updated_files,
+                job.skipped_files,
+                job.duplicate_files,
+                job.online_only_files,
+                job.syncing_files,
+                job.locked_files,
+                job.missing_files,
+                job.error_files,
+            )
+            return job
+        except Exception as exc:
+            try:
+                _flush_batch()
+            except Exception:
+                pass
+            logger.error("Scan job #%d thất bại: %s", job.id, exc)
+            job.duration_ms = prior_duration_ms + int(
+                (time.perf_counter() - job_started_perf) * 1000
+            )
+            self.job_repo.finish_job(
+                job,
+                status=ScanJobStatus.FAILED,
+                error_message=str(exc),
+            )
+            raise
+
+    @staticmethod
+    def _increment_job_counter(job: ScanJobRecord, action: ScanItemAction) -> None:
+        if action == ScanItemAction.SKIPPED:
+            job.skipped_files += 1
+        elif action == ScanItemAction.INSERTED:
+            job.new_files += 1
+        elif action in (ScanItemAction.UPDATED, ScanItemAction.MOVED):
+            job.updated_files += 1
+        elif action == ScanItemAction.DUPLICATED:
+            job.duplicate_files += 1
+        elif action == ScanItemAction.ONLINE_ONLY:
+            job.online_only_files += 1
+        elif action == ScanItemAction.SYNCING:
+            job.syncing_files += 1
+        elif action == ScanItemAction.LOCKED:
+            job.locked_files += 1
+        elif action == ScanItemAction.MISSING:
+            job.missing_files += 1
+        elif action == ScanItemAction.FAILED:
+            job.error_files += 1
+
+    def _handle_non_ready_entry(
+        self,
+        *,
+        job_id: int,
+        folder: WatchedFolder,
+        entry: FileDiscoveryEntry,
+        existing: DocumentRecord | None = None,
+        existing_by_path: dict[str, DocumentRecord] | None = None,
+    ) -> ScanJobItemRecord:
+        assert folder.id is not None
+        path_str = str(entry.file_path)
+        if existing is None and existing_by_path is None:
+            existing = self.doc_repo.get_by_path(path_str)
+
+        if existing is not None:
+            if existing.id is not None:
+                self.doc_repo.update_sync_state(
+                    existing.id,
+                    entry.sync_state,
+                    note=entry.error_message,
+                )
+        elif entry.sync_state == FileSyncState.ONLINE_ONLY:
+            # Record lightweight cloud placeholder without treating ONLINE_ONLY as error
+            placeholder = DocumentRecord(
+                folder_id=folder.id,
+                file_path=path_str,
+                folder_path=folder.path,
+                relative_path=entry.relative_path,
+                file_name=entry.file_name,
+                file_size=entry.file_size,
+                mtime_ns=entry.mtime_ns,
+                sha256="",
+                file_sync_state=FileSyncState.ONLINE_ONLY,
+                pdf_type=PdfType.UNKNOWN,
+                review_status=ReviewStatus.NEEDS_REVIEW,
+                review_reasons=[WarningCode.ONLINE_ONLY_SKIPPED.value],
+                last_error_message=entry.error_message,
+            )
+            self.doc_repo.upsert_document(placeholder)
+            if existing_by_path is not None:
+                existing_by_path[path_str] = placeholder
+
+        action_map = {
+            FileSyncState.ONLINE_ONLY: ScanItemAction.ONLINE_ONLY,
+            FileSyncState.SYNCING: ScanItemAction.SYNCING,
+            FileSyncState.LOCKED: ScanItemAction.LOCKED,
+            FileSyncState.MISSING: ScanItemAction.MISSING,
+            FileSyncState.ERROR: ScanItemAction.FAILED,
+        }
+        action = action_map.get(entry.sync_state, ScanItemAction.FAILED)
+        return ScanJobItemRecord(
+            job_id=job_id,
+            file_path=path_str,
+            file_sync_state=entry.sync_state,
+            action=action,
+            error_code=entry.sync_state.value if action == ScanItemAction.FAILED else None,
+            error_message=entry.error_message,
+        )
+
+    def _process_entry(
+        self,
+        *,
+        job_id: int,
+        folder: WatchedFolder,
+        entry: FileDiscoveryEntry,
+        discovered_paths: set[str],
+        force_rescan: bool,
+        existing_by_path: dict[str, DocumentRecord] | None = None,
+        pending_touch_ids: list[int] | None = None,
+        pending_upserts: list[tuple[DocumentRecord, list[PageContent] | None]] | None = None,
+        pending_sha256s: set[str] | None = None,
+        flush_upserts_cb: object | None = None,
+        defer_fts_sync: bool = False,
+        prehashed_sha256: dict[str, str] | None = None,
+    ) -> ScanJobItemRecord:
+        assert folder.id is not None
+        path_str = str(entry.file_path)
+        existing = (
+            existing_by_path.get(path_str)
+            if existing_by_path is not None
+            else self.doc_repo.get_by_path(path_str)
+        )
+        if entry.sync_state != FileSyncState.READY:
+            return self._handle_non_ready_entry(
+                job_id=job_id,
+                folder=folder,
+                entry=entry,
+                existing=existing,
+                existing_by_path=existing_by_path,
+            )
+
+        current_fp = FileFingerprint(
+            file_path=entry.file_path,
+            file_size=entry.file_size,
+            mtime_ns=entry.mtime_ns,
+        )
+
+        # 1. Incremental fast-path: skip unchanged READY files without recomputing SHA-256
+        if (
+            not force_rescan
+            and existing is not None
+            and existing.content_extracted_at is not None
+            and is_file_unchanged(existing.file_size, existing.mtime_ns, current_fp)
+            and existing.sha256
+        ):
+            if existing.id is not None:
+                if pending_touch_ids is not None:
+                    pending_touch_ids.append(existing.id)
+                else:
+                    self.doc_repo.touch_scanned(existing.id, FileSyncState.READY)
+            return ScanJobItemRecord(
+                job_id=job_id,
+                file_path=path_str,
+                file_sync_state=FileSyncState.READY,
+                action=ScanItemAction.SKIPPED,
+            )
+
+        # 2. Compute SHA-256 in read-only mode (only when READY and needed)
+        try:
+            sha256 = (
+                prehashed_sha256[path_str]
+                if (prehashed_sha256 is not None and path_str in prehashed_sha256)
+                else compute_sha256(entry.file_path, sync_state=FileSyncState.READY)
+            )
+        except OSError as exc:
+            logger.error("Không thể đọc SHA-256 cho %s: %s", path_str, exc)
+            if existing is not None and existing.id is not None:
+                self.doc_repo.update_sync_state(
+                    existing.id,
+                    FileSyncState.LOCKED if isinstance(exc, PermissionError) else FileSyncState.ERROR,
+                    note=str(exc),
+                )
+            return ScanJobItemRecord(
+                job_id=job_id,
+                file_path=path_str,
+                file_sync_state=FileSyncState.ERROR,
+                action=ScanItemAction.FAILED,
+                error_code="HASH_READ_ERROR",
+                error_message=str(exc),
+            )
+
+        # 3. Same path & same SHA-256 (e.g. mtime changed during sync) -> skip extraction
+        if (
+            not force_rescan
+            and existing is not None
+            and existing.sha256 == sha256
+            and existing.content_extracted_at is not None
+        ):
+            existing.file_size = entry.file_size
+            existing.mtime_ns = entry.mtime_ns
+            existing.file_sync_state = FileSyncState.READY
+            existing.last_scanned_at = _utc_now_iso()
+            self.doc_repo.upsert_document(existing, sync_fts=not defer_fts_sync)
+            return ScanJobItemRecord(
+                job_id=job_id,
+                file_path=path_str,
+                file_sync_state=FileSyncState.READY,
+                action=ScanItemAction.SKIPPED,
+            )
+
+        # 4. Check existing documents with identical SHA-256 for move/rename or duplicate content
+        if existing is None:
+            if pending_sha256s is not None and sha256 in pending_sha256s and callable(flush_upserts_cb):
+                flush_upserts_cb()
+            sha_matches = self.doc_repo.find_by_sha256(sha256)
+            moved_candidate = next(
+                (
+                    m
+                    for m in sha_matches
+                    if not m.is_duplicate_content
+                    and m.file_path not in discovered_paths
+                    and not Path(m.file_path).exists()
+                ),
+                None,
+            )
+            if moved_candidate is not None and moved_candidate.id is not None:
+                old_path = moved_candidate.file_path
+                self.doc_repo.mark_moved(
+                    moved_candidate.id,
+                    new_folder_id=folder.id,
+                    new_file_path=path_str,
+                    new_folder_path=folder.path,
+                    new_relative_path=entry.relative_path,
+                    new_file_name=entry.file_name,
+                    file_size=entry.file_size,
+                    mtime_ns=entry.mtime_ns,
+                )
+                if existing_by_path is not None:
+                    existing_by_path.pop(old_path, None)
+                    moved_candidate.file_path = path_str
+                    existing_by_path[path_str] = moved_candidate
+                return ScanJobItemRecord(
+                    job_id=job_id,
+                    file_path=path_str,
+                    file_sync_state=FileSyncState.READY,
+                    action=ScanItemAction.MOVED,
+                )
+
+            active_original = next(
+                (
+                    m
+                    for m in sha_matches
+                    if not m.is_duplicate_content and Path(m.file_path).exists()
+                ),
+                None,
+            )
+            if active_original is not None and active_original.id is not None:
+                orig_pages = self.doc_repo.get_pages(active_original.id)
+                dup_record = DocumentRecord(
+                    folder_id=folder.id,
+                    file_path=path_str,
+                    folder_path=folder.path,
+                    relative_path=entry.relative_path,
+                    file_name=entry.file_name,
+                    file_size=entry.file_size,
+                    mtime_ns=entry.mtime_ns,
+                    sha256=sha256,
+                    is_duplicate_content=True,
+                    duplicate_of_doc_id=active_original.id,
+                    file_sync_state=FileSyncState.READY,
+                    page_count=active_original.page_count,
+                    pdf_type=active_original.pdf_type,
+                    pdf_engine=active_original.pdf_engine,
+                    pdf_metadata=dict(active_original.pdf_metadata),
+                    text_quality_status=active_original.text_quality_status,
+                    needs_ocr=active_original.needs_ocr,
+                    char_count=active_original.char_count,
+                    word_count=active_original.word_count,
+                    abnormal_char_ratio=active_original.abnormal_char_ratio,
+                    review_status=ReviewStatus.NEEDS_REVIEW,
+                    review_reasons=[WarningCode.DUPLICATE_CONTENT.value],
+                    content_extracted_at=_utc_now_iso(),
+                )
+                self.doc_repo.upsert_document(dup_record, pages=orig_pages)
+                if existing_by_path is not None:
+                    existing_by_path[path_str] = dup_record
+                return ScanJobItemRecord(
+                    job_id=job_id,
+                    file_path=path_str,
+                    file_sync_state=FileSyncState.READY,
+                    action=ScanItemAction.DUPLICATED,
+                )
+
+        # 5. Read PDF via IPdfEngine and evaluate native text quality
+        pdf_info = self.pdf_engine.inspect_document(entry.file_path)
+        now = _utc_now_iso()
+
+        if pdf_info.pdf_type == PdfType.ENCRYPTED:
+            err_record = DocumentRecord(
+                folder_id=folder.id,
+                file_path=path_str,
+                folder_path=folder.path,
+                relative_path=entry.relative_path,
+                file_name=entry.file_name,
+                file_size=entry.file_size,
+                mtime_ns=entry.mtime_ns,
+                sha256=sha256,
+                file_sync_state=FileSyncState.READY,
+                page_count=0,
+                pdf_type=PdfType.ENCRYPTED,
+                pdf_engine=pdf_info.engine_name,
+                pdf_metadata=pdf_info.metadata,
+                text_quality_status=TextQualityStatus.UNKNOWN,
+                needs_ocr=False,
+                last_error_message=pdf_info.error_message,
+                review_status=ReviewStatus.ERROR,
+                review_reasons=[WarningCode.ENCRYPTED_PDF.value],
+                content_extracted_at=now,
+            )
+            self.doc_repo.upsert_document(err_record, pages=[])
+            return ScanJobItemRecord(
+                job_id=job_id,
+                file_path=path_str,
+                file_sync_state=FileSyncState.READY,
+                action=ScanItemAction.FAILED,
+                error_code=WarningCode.ENCRYPTED_PDF.value,
+                error_message=pdf_info.error_message,
+            )
+
+        if pdf_info.pdf_type == PdfType.CORRUPTED:
+            err_record = DocumentRecord(
+                folder_id=folder.id,
+                file_path=path_str,
+                folder_path=folder.path,
+                relative_path=entry.relative_path,
+                file_name=entry.file_name,
+                file_size=entry.file_size,
+                mtime_ns=entry.mtime_ns,
+                sha256=sha256,
+                file_sync_state=FileSyncState.READY,
+                page_count=pdf_info.page_count,
+                pdf_type=PdfType.CORRUPTED,
+                pdf_engine=pdf_info.engine_name,
+                pdf_metadata=pdf_info.metadata,
+                text_quality_status=TextQualityStatus.UNKNOWN,
+                needs_ocr=False,
+                last_error_message=pdf_info.error_message,
+                review_status=ReviewStatus.ERROR,
+                review_reasons=[WarningCode.CORRUPTED_PDF.value],
+                content_extracted_at=now,
+            )
+            self.doc_repo.upsert_document(err_record, pages=[])
+            return ScanJobItemRecord(
+                job_id=job_id,
+                file_path=path_str,
+                file_sync_state=FileSyncState.READY,
+                action=ScanItemAction.FAILED,
+                error_code=WarningCode.CORRUPTED_PDF.value,
+                error_message=pdf_info.error_message,
+            )
+
+        pages: list[PageContent] = self.pdf_engine.extract_all_pages(entry.file_path)
+        quality = self.text_quality.evaluate_pages(pages, page_count=pdf_info.page_count)
+
+        review_reasons: list[str] = []
+        if quality.needs_ocr:
+            review_reasons.append(WarningCode.LOW_OCR_QUALITY.value)
+
+        record = DocumentRecord(
+            folder_id=folder.id,
+            file_path=path_str,
+            folder_path=folder.path,
+            relative_path=entry.relative_path,
+            file_name=entry.file_name,
+            file_size=entry.file_size,
+            mtime_ns=entry.mtime_ns,
+            sha256=sha256,
+            file_sync_state=FileSyncState.READY,
+            page_count=pdf_info.page_count,
+            pdf_type=pdf_info.pdf_type,
+            pdf_engine=pdf_info.engine_name,
+            pdf_metadata=pdf_info.metadata,
+            text_quality_status=quality.status,
+            needs_ocr=quality.needs_ocr,
+            char_count=quality.char_count,
+            word_count=quality.word_count,
+            abnormal_char_ratio=quality.abnormal_char_ratio,
+            review_status=ReviewStatus.NEEDS_REVIEW,
+            review_reasons=review_reasons,
+            content_extracted_at=now,
+        )
+        if pending_upserts is not None:
+            pending_upserts.append((record, pages))
+            if pending_sha256s is not None:
+                pending_sha256s.add(sha256)
+            if existing_by_path is not None:
+                existing_by_path[path_str] = record
+        else:
+            self.doc_repo.upsert_document(
+                record,
+                pages=pages,
+                sync_fts=not defer_fts_sync,
+            )
+            if existing_by_path is not None:
+                existing_by_path[path_str] = record
+
+        action = (
+            ScanItemAction.UPDATED if existing is not None else ScanItemAction.INSERTED
+        )
+        return ScanJobItemRecord(
+            job_id=job_id,
+            file_path=path_str,
+            file_sync_state=FileSyncState.READY,
+            action=action,
+        )

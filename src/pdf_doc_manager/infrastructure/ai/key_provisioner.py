@@ -1,0 +1,528 @@
+"""Automated Multi-Project Gemini API Key Provisioner using Playwright with graceful fallback."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from pdf_doc_manager.config import AiConfig, AppConfig, parse_api_keys
+from pdf_doc_manager.constants import DEFAULT_GEMINI_MODEL
+from pdf_doc_manager.logging_setup import get_logger
+
+logger = get_logger("infrastructure.ai.key_provisioner")
+
+AI_STUDIO_APIKEY_URL = "https://aistudio.google.com/apikey"
+API_KEY_PATTERN = re.compile(r"\bAIzaSy[A-Za-z0-9_\-]{20,60}\b")
+
+
+@dataclass(slots=True)
+class KeyProvisionConfig:
+    """Configuration for automated multi-project Gemini API key creation."""
+
+    target_count: int = 3
+    browser_channel: str = "auto"  # "auto" | "msedge" | "chrome" | "chromium"
+    user_data_dir: Path | None = None
+    headless: bool = False
+    login_timeout_seconds: int = 180
+    step_timeout_ms: int = 15_000
+    validate_live: bool = True
+
+    def __post_init__(self) -> None:
+        self.target_count = max(1, min(5, int(self.target_count or 3)))
+        self.login_timeout_seconds = max(10, int(self.login_timeout_seconds or 180))
+        self.step_timeout_ms = max(2_000, int(self.step_timeout_ms or 15_000))
+
+
+@dataclass(slots=True)
+class ProvisionedKeyResult:
+    """Structured result returned by `ApiKeyProvisioner.provision_keys`."""
+
+    ok: bool
+    captured_keys: list[str] = field(default_factory=list)
+    added_keys: list[str] = field(default_factory=list)
+    duplicate_keys: list[str] = field(default_factory=list)
+    validated_keys: list[str] = field(default_factory=list)
+    invalid_keys: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    used_fallback: bool = False
+    fallback_instructions: str = ""
+    logs: list[str] = field(default_factory=list)
+
+
+def is_playwright_available() -> bool:
+    """Return True if the `playwright` Python package is installed."""
+    try:
+        return importlib.util.find_spec("playwright") is not None
+    except Exception:
+        return False
+
+
+def detect_local_browser_executable() -> tuple[str | None, Path | None]:
+    """Locate Microsoft Edge or Google Chrome on Windows to avoid extra Chromium downloads."""
+    candidates: list[tuple[str, Path]] = []
+    prog_files = [
+        os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+        os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+        os.environ.get("LOCALAPPDATA", ""),
+    ]
+    rel_paths = [
+        ("msedge", Path("Microsoft") / "Edge" / "Application" / "msedge.exe"),
+        ("chrome", Path("Google") / "Chrome" / "Application" / "chrome.exe"),
+    ]
+    for base in prog_files:
+        if not base:
+            continue
+        for channel, rel in rel_paths:
+            candidates.append((channel, Path(base) / rel))
+
+    for channel, exe in candidates:
+        if exe.is_file():
+            return channel, exe
+    return None, None
+
+
+def extract_api_keys_from_text(text: str | None) -> list[str]:
+    """Extract unique `AIzaSy...` Gemini API keys preserving order."""
+    if not text:
+        return []
+    found: list[str] = []
+    for match in API_KEY_PATTERN.findall(text):
+        if match not in found:
+            found.append(match)
+    return found
+
+
+def build_manual_fallback_instructions(target_count: int, reason: str) -> str:
+    """Build clear Vietnamese fallback instructions when Playwright or browsers are unavailable."""
+    return (
+        f"Không thể chạy tự động hóa trình duyệt ({reason}).\n\n"
+        f"Cách 1 — Cài Playwright để dùng trình tạo tự động:\n"
+        f"  pip install playwright\n"
+        f"  playwright install chromium\n\n"
+        f"Cách 2 — Tạo nhanh {target_count} API Key thủ công (mỗi Key 1 Project riêng, mất ~1 phút):\n"
+        f"  1. Mở {AI_STUDIO_APIKEY_URL} và đăng nhập Google / 2FA.\n"
+        f"  2. Lặp lại {target_count} lần: bấm 'Create API key' -> chọn 'Create API key in new project'.\n"
+        f"  3. Sao chép các mã AIzaSy... và dán vào ô 'Gemini API Key(s)' (mỗi dòng 1 key) rồi bấm 'Lưu cài đặt'."
+    )
+
+
+def _default_validate_key(api_key: str, *, model: str = DEFAULT_GEMINI_MODEL) -> tuple[bool, str]:
+    """Validate one Gemini API key via a live lightweight API ping."""
+    from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
+        API_TEST_TIMEOUT_SECONDS,
+        GeminiVisionClient,
+    )
+
+    cfg = AiConfig(enabled=True, api_keys=[api_key], model=model, timeout_seconds=10)
+    st = GeminiVisionClient(cfg).test_connection(timeout_seconds=API_TEST_TIMEOUT_SECONDS)
+    return st.ok, st.message
+
+
+def _is_login_or_2fa_url(url: str) -> bool:
+    low = (url or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "accounts.google.com",
+            "signin",
+            "servicelogin",
+            "challenge/",
+            "v3/signin",
+        )
+    )
+
+
+class ApiKeyProvisioner:
+    """Drives Google AI Studio via Playwright to create N multi-project Gemini API keys."""
+
+    def __init__(
+        self,
+        *,
+        playwright_factory: Callable[[], Any] | None = None,
+        validator_fn: Callable[[str], tuple[bool, str]] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+    ) -> None:
+        self._playwright_factory = playwright_factory
+        self._validator_fn = validator_fn or _default_validate_key
+        self._sleep_fn = sleep_fn or time.sleep
+
+    def _emit_log(
+        self,
+        logs: list[str],
+        msg: str,
+        log_cb: Callable[[str], None] | None,
+    ) -> None:
+        logs.append(msg)
+        if log_cb is not None:
+            try:
+                log_cb(msg)
+            except Exception:
+                pass
+
+    def _emit_status(
+        self,
+        msg: str,
+        status_cb: Callable[[str], None] | None,
+    ) -> None:
+        if status_cb is not None:
+            try:
+                status_cb(msg)
+            except Exception:
+                pass
+
+    def _resolve_playwright_factory(self) -> tuple[Callable[[], Any] | None, str | None]:
+        if self._playwright_factory is not None:
+            return self._playwright_factory, None
+        if not is_playwright_available():
+            return None, "Chưa cài thư viện Playwright trong môi trường Python"
+        try:
+            from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
+
+            return sync_playwright, None
+        except Exception as exc:
+            return None, f"Không nạp được Playwright: {exc}"
+
+    @staticmethod
+    def _click_first_visible(page: Any, selectors: list[str], timeout_ms: int) -> bool:
+        for sel in selectors:
+            try:
+                locator = page.locator(sel)
+                if locator is None:
+                    continue
+                first = getattr(locator, "first", locator)
+                first.click(timeout=timeout_ms)
+                return True
+            except Exception:
+                continue
+        return False
+
+    @staticmethod
+    def _read_page_text_for_keys(page: Any) -> str:
+        chunks: list[str] = []
+        for fn_name in ("content",):
+            fn = getattr(page, fn_name, None)
+            if callable(fn):
+                try:
+                    chunks.append(str(fn() or ""))
+                except Exception:
+                    pass
+        try:
+            body_loc = page.locator("body")
+            if body_loc is not None and hasattr(body_loc, "inner_text"):
+                chunks.append(str(body_loc.inner_text(timeout=3000) or ""))
+        except Exception:
+            pass
+        return "\n".join(chunks)
+
+    def provision_keys(
+        self,
+        prov_config: KeyProvisionConfig,
+        *,
+        existing_keys: list[str] | tuple[str, ...] = (),
+        status_cb: Callable[[str], None] | None = None,
+        log_cb: Callable[[str], None] | None = None,
+        progress_cb: Callable[[int, int], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ProvisionedKeyResult:
+        """Open Google AI Studio, pause for login/2FA if needed, create N keys, validate & deduplicate."""
+        logs: list[str] = []
+        errors: list[str] = []
+        existing_set = set(parse_api_keys(list(existing_keys)))
+        target_n = prov_config.target_count
+
+        factory, err_reason = self._resolve_playwright_factory()
+        if factory is None:
+            reason = err_reason or "Playwright chưa sẵn sàng"
+            self._emit_log(logs, f"⚠ {reason}", log_cb)
+            return ProvisionedKeyResult(
+                ok=False,
+                errors=[reason],
+                used_fallback=True,
+                fallback_instructions=build_manual_fallback_instructions(target_n, reason),
+                logs=logs,
+            )
+
+        captured_keys: list[str] = []
+        duplicate_keys: list[str] = []
+
+        profile_dir = (
+            prov_config.user_data_dir
+            if prov_config.user_data_dir is not None
+            else (Path.home() / ".pdfdocumentmanager" / "playwright_aistudio_profile")
+        )
+        profile_dir.mkdir(parents=True, exist_ok=True)
+
+        launch_kwargs: dict[str, Any] = {
+            "user_data_dir": str(profile_dir),
+            "headless": prov_config.headless,
+        }
+        if prov_config.browser_channel == "auto":
+            detected_chan, _ = detect_local_browser_executable()
+            if detected_chan:
+                launch_kwargs["channel"] = detected_chan
+        elif prov_config.browser_channel in ("msedge", "chrome"):
+            launch_kwargs["channel"] = prov_config.browser_channel
+
+        self._emit_status("Đang mở trình duyệt Google AI Studio...", status_cb)
+        self._emit_log(
+            logs,
+            f"Khởi chạy phiên trình duyệt bền vững (mục tiêu: {target_n} API Key / Project riêng)...",
+            log_cb,
+        )
+
+        try:
+            with factory() as pw:
+                try:
+                    context = pw.chromium.launch_persistent_context(**launch_kwargs)
+                except Exception as first_exc:
+                    if "channel" in launch_kwargs:
+                        launch_kwargs.pop("channel", None)
+                        context = pw.chromium.launch_persistent_context(**launch_kwargs)
+                    else:
+                        raise first_exc
+
+                try:
+                    pages = getattr(context, "pages", None) or []
+                    page = pages[0] if pages else context.new_page()
+                    page.goto(AI_STUDIO_APIKEY_URL, timeout=prov_config.step_timeout_ms)
+
+                    # Pause cleanly if Google Login / 2FA is required
+                    deadline = time.monotonic() + prov_config.login_timeout_seconds
+                    notified_login = False
+                    while _is_login_or_2fa_url(str(getattr(page, "url", ""))):
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise RuntimeError("Người dùng đã hủy quá trình tạo API Key.")
+                        if not notified_login:
+                            notified_login = True
+                            self._emit_status(
+                                "Đang chờ đăng nhập Google / xác thực 2FA trên trình duyệt...",
+                                status_cb,
+                            )
+                            self._emit_log(
+                                logs,
+                                "Phát hiện trang đăng nhập Google / 2FA — vui lòng hoàn tất đăng nhập trên trình duyệt vừa mở.",
+                                log_cb,
+                            )
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                "Hết thời gian chờ đăng nhập Google / xác thực 2FA."
+                            )
+                        self._sleep_fn(1.0)
+
+                    if notified_login:
+                        self._emit_log(logs, "✓ Đã vượt qua bước đăng nhập Google AI Studio.", log_cb)
+
+                    seen_on_page = set(
+                        extract_api_keys_from_text(self._read_page_text_for_keys(page))
+                    )
+
+                    for step_idx in range(1, target_n + 1):
+                        if cancel_event is not None and cancel_event.is_set():
+                            self._emit_log(logs, "Đã dừng theo yêu cầu người dùng.", log_cb)
+                            break
+
+                        self._emit_status(
+                            f"Đang tạo API Key {step_idx}/{target_n} (Project mới)...",
+                            status_cb,
+                        )
+                        if progress_cb is not None:
+                            progress_cb(step_idx - 1, target_n)
+
+                        clicked_create = self._click_first_visible(
+                            page,
+                            [
+                                "button:has-text('Create API key')",
+                                "text=Create API key",
+                                "[data-test-id='create-api-key']",
+                            ],
+                            prov_config.step_timeout_ms,
+                        )
+                        if not clicked_create:
+                            errors.append(
+                                f"Bước {step_idx}: Không tìm thấy nút 'Create API key'."
+                            )
+                            self._emit_log(logs, f"✗ {errors[-1]}", log_cb)
+                            break
+
+                        self._sleep_fn(0.5)
+                        clicked_new_proj = self._click_first_visible(
+                            page,
+                            [
+                                "button:has-text('Create API key in new project')",
+                                "text=Create API key in new project",
+                                "[data-test-id='create-api-key-new-project']",
+                            ],
+                            prov_config.step_timeout_ms,
+                        )
+                        if not clicked_new_proj:
+                            errors.append(
+                                f"Bước {step_idx}: Không tìm thấy tùy chọn 'Create API key in new project'."
+                            )
+                            self._emit_log(logs, f"✗ {errors[-1]}", log_cb)
+                            break
+
+                        # Wait for a fresh AIzaSy... key to appear
+                        key_found: str | None = None
+                        poll_end = time.monotonic() + max(5.0, prov_config.step_timeout_ms / 1000.0)
+                        while time.monotonic() < poll_end:
+                            if cancel_event is not None and cancel_event.is_set():
+                                break
+                            page_keys = extract_api_keys_from_text(
+                                self._read_page_text_for_keys(page)
+                            )
+                            fresh = [
+                                k
+                                for k in page_keys
+                                if k not in seen_on_page and k not in captured_keys
+                            ]
+                            if fresh:
+                                key_found = fresh[0]
+                                seen_on_page.add(key_found)
+                                break
+                            if page_keys and not fresh:
+                                # In case AI Studio returned an existing key
+                                key_found = page_keys[-1]
+                                break
+                            self._sleep_fn(0.4)
+
+                        if key_found:
+                            if key_found in existing_set or key_found in captured_keys:
+                                if key_found not in duplicate_keys:
+                                    duplicate_keys.append(key_found)
+                                self._emit_log(
+                                    logs,
+                                    f"↷ Key bước {step_idx} bị trùng ({key_found[:10]}...), bỏ qua.",
+                                    log_cb,
+                                )
+                            else:
+                                captured_keys.append(key_found)
+                                self._emit_log(
+                                    logs,
+                                    f"✓ Thu thập thành công Key #{step_idx}: {key_found[:10]}...{key_found[-4:]}",
+                                    log_cb,
+                                )
+                        else:
+                            msg = f"Bước {step_idx}: Chưa đọc được mã AIzaSy... sau khi bấm tạo Project mới."
+                            errors.append(msg)
+                            self._emit_log(logs, f"⚠ {msg}", log_cb)
+
+                        # Close modal dialog cleanly before next iteration
+                        self._click_first_visible(
+                            page,
+                            [
+                                "button:has-text('Close')",
+                                "button[aria-label='Close']",
+                                "button:has-text('Done')",
+                            ],
+                            3000,
+                        )
+                        if progress_cb is not None:
+                            progress_cb(step_idx, target_n)
+                        self._sleep_fn(0.4)
+                finally:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+        except Exception as exc:
+            err_msg = str(exc)
+            is_binary_missing = any(
+                tok in err_msg.lower()
+                for tok in ("executable doesn't exist", "browser", "playwright install", "not found")
+            )
+            errors.append(err_msg)
+            self._emit_log(logs, f"✗ Lỗi phiên trình duyệt: {err_msg}", log_cb)
+            if is_binary_missing and not captured_keys:
+                return ProvisionedKeyResult(
+                    ok=False,
+                    errors=errors,
+                    used_fallback=True,
+                    fallback_instructions=build_manual_fallback_instructions(target_n, err_msg),
+                    logs=logs,
+                )
+
+        # Deduplicate & live API ping validation
+        deduped = [k for k in parse_api_keys(captured_keys) if k not in existing_set]
+        validated_keys: list[str] = []
+        invalid_keys: list[str] = []
+
+        if prov_config.validate_live and deduped:
+            self._emit_status(
+                f"Đang kiểm tra kết nối live (API ping) cho {len(deduped)} key...",
+                status_cb,
+            )
+            for idx, key in enumerate(deduped, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                ok_ping, ping_msg = self._validator_fn(key)
+                if ok_ping:
+                    validated_keys.append(key)
+                    self._emit_log(
+                        logs,
+                        f"✓ Ping Key #{idx} ({key[:10]}...): Hợp lệ ({ping_msg})",
+                        log_cb,
+                    )
+                else:
+                    invalid_keys.append(key)
+                    errors.append(f"Key {key[:10]}... thất bại ping: {ping_msg}")
+                    self._emit_log(
+                        logs,
+                        f"✗ Ping Key #{idx} ({key[:10]}...): Không hợp lệ ({ping_msg})",
+                        log_cb,
+                    )
+        else:
+            validated_keys = list(deduped)
+
+        added_keys = list(validated_keys)
+        ok = len(added_keys) > 0
+        self._emit_status(
+            f"Hoàn tất: thu thập {len(captured_keys)} key, hợp lệ & thêm mới {len(added_keys)} key.",
+            status_cb,
+        )
+        return ProvisionedKeyResult(
+            ok=ok,
+            captured_keys=captured_keys,
+            added_keys=added_keys,
+            duplicate_keys=duplicate_keys,
+            validated_keys=validated_keys,
+            invalid_keys=invalid_keys,
+            errors=errors,
+            used_fallback=False,
+            logs=logs,
+        )
+
+    def provision_and_save(
+        self,
+        app_config: AppConfig,
+        prov_config: KeyProvisionConfig,
+        *,
+        status_cb: Callable[[str], None] | None = None,
+        log_cb: Callable[[str], None] | None = None,
+        progress_cb: Callable[[int, int], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ProvisionedKeyResult:
+        """Provision keys, merge deduplicated valid keys into `app_config.ai.api_keys`, and save."""
+        if prov_config.user_data_dir is None:
+            prov_config.user_data_dir = (
+                app_config.paths.cache_dir / "playwright_aistudio_profile"
+            )
+        result = self.provision_keys(
+            prov_config,
+            existing_keys=app_config.ai.api_keys,
+            status_cb=status_cb,
+            log_cb=log_cb,
+            progress_cb=progress_cb,
+            cancel_event=cancel_event,
+        )
+        if result.added_keys:
+            merged = parse_api_keys([*app_config.ai.api_keys, *result.added_keys])
+            app_config.ai.api_keys = merged
+            app_config.ai.enabled = True
+            app_config.save()
+        return result

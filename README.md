@@ -1,91 +1,125 @@
-# PDF Document Manager (v1.0.0)
+# PDF Document Manager v1.1.0
 
-Phần mềm Windows Desktop (giao diện tiếng Việt hoàn toàn bằng **PySide6**, chạy **100% offline**) phục vụ quét thư mục PDF (kể cả thư mục đồng bộ Google Drive cục bộ), phân tích chất lượng text và OCR tiếng Việt ngoại tuyến, tự động xác định phạm vi **văn bản chính** (bỏ qua phụ lục/tài liệu đính kèm nhưng giữ nguyên PDF gốc), trích xuất metadata văn bản hành chính Việt Nam, kiểm duyệt + **khóa trường thủ công**, lưu trữ trong **SQLite (WAL + FTS5)**, sao lưu/khôi phục an toàn với WAL và xuất **Excel (.xlsx)** kèm hyperlink mở PDF gốc.
+[![Version](https://img.shields.io/badge/version-v1.1.0-1B3A5C.svg)](pyproject.toml)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#huong-dan-su-dung-nhanh-4-buoc)
+[![UI](https://img.shields.io/badge/UI-PySide6%20(Qt6)%20Ti%E1%BA%BFng%20Vi%E1%BB%87t-41CD52.svg)](#giao-dien-thuc-te)
+[![Mode](https://img.shields.io/badge/mode-AI%20Dynamic%20Router%20%2B%20100%25%20Offline-0F766E.svg)](#tinh-nang-noi-bat-v110)
+[![Tests](https://img.shields.io/badge/pytest-277%20passed-16A34A.svg)](#kiem-thu-va-dong-goi-tu-ma-nguon)
 
-> **Phiên bản phát hành:** `1.0.0` (Hoàn thành Phase 0–6).
+Phần mềm Windows Desktop (giao diện **100% Tiếng Việt** xây dựng bằng **PySide6**) chuyên dụng cho **Ban Quản lý dự án đầu tư xây dựng (Ban QLDA)** giúp **quét, phân loại văn bản hành chính (NĐ 30/2020/NĐ-CP) & hồ sơ kỹ thuật xây dựng, tổng hợp ý chính AI, theo dõi chuỗi Hỏi – Trả lời / Căn cứ, đổi tên & lưu trữ chuẩn Ban QLDA và xuất Excel điều hành**.
 
----
-
-## Nguyên tắc bảo mật & an toàn dữ liệu
-
-- **100% Offline:** Không gọi API ngoài, không gửi PDF/ảnh/text lên Cloud AI, không mở kết nối mạng trong mã nguồn ứng dụng (`test_project_is_100_percent_offline_no_network_imports`).
-- **PDF gốc chỉ đọc (Read-Only):** Tuyệt đối không sửa, xóa, di chuyển, cắt ghép hay đổi tên file PDF gốc trên ổ đĩa.
-- **Xử lý an toàn với Google Drive:** Nhận diện 6 trạng thái (`READY`, `SYNCING`, `ONLINE_ONLY`, `LOCKED`, `ERROR`, `MISSING`); mặc định bỏ qua file `ONLINE_ONLY` để không kích hoạt tải xuống hàng loạt ngoài ý muốn.
-- **SQLite an toàn dữ liệu:** Chạy `WAL` mode, `PRAGMA foreign_keys = ON`, mô hình `Single-Writer + Read connections`, kiểm tra `PRAGMA integrity_check`, `AuditLog` từng trường và sao lưu qua **SQLite Online Backup API**.
+> 📘 **Đọc bản hướng dẫn offline đầy đủ (1 file HTML duy nhất, kèm sẵn ảnh minh họa v1.1.0):** mở trực tiếp [`docs/Huong_dan_su_dung.html`](docs/Huong_dan_su_dung.html) bằng trình duyệt bất kỳ.
 
 ---
 
-## Tính năng chính (v1.0.0)
+## Giao diện thực tế (v1.1.0)
 
-1. **Quét & Quản lý thư mục PDF:** Quét đệ quy, phát hiện file mới/thay đổi qua fingerprint + SHA-256, chống trùng nội dung, theo dõi 6 trạng thái đồng bộ Windows/Google Drive.
-2. **PDF Engine & OCR Tiếng Việt Offline:** Sử dụng `pypdfium2` kết hợp `Tesseract OCR 5` (`vie`, `eng`) và tiền xử lý `OpenCV` (lọc dấu đỏ HSV, khử nghiêng, CLAHE), lưu cache theo trang (`ocr_cache`) và có cơ chế thử lại thông minh.
-3. **Tách Văn Bản Chính & OCR Dừng Sớm:** Tự động xác định trang kết thúc của văn bản hành chính chính thức đầu tiên (bỏ qua *Phụ lục*, *Kèm theo*, *Đính kèm* hoặc văn bản thứ 2), dừng OCR tuần tự ngay khi qua ranh giới văn bản chính.
-4. **Trích xuất Metadata Hành chính VN:** Số văn bản (kèm chuẩn hóa), Ngày văn bản, Loại văn bản (Nghị định 30/2020/NĐ-CP), Cơ quan ban hành, Người ký, Trích yếu, **Kính gửi** (tách biệt với *Nơi nhận*, giữ nguyên dấu phẩy/chấm phẩy và thứ tự), Dự án (Project Matcher + Aliases), 15 Nhóm hồ sơ đường sắt, Confidence 5 thành phần & Traceability từng trường.
-5. **Giao diện Windows Desktop Tiếng Việt (7 màn hình):**
-   - `DASHBOARD`: Tổng quan KPI, tác vụ nền, văn bản mới/cần rà soát.
-   - `DANH MỤC VĂN BẢN`: Bảng dữ liệu lọc nâng cao, sắp xếp, phân trang, kích hoạt OCR/Trích xuất/Xuất Excel.
-   - `TÌM KIẾM`: Tìm kiếm toàn văn **SQLite FTS5** tiếng Việt có dấu và không dấu.
-   - `CẦN RÀ SOÁT`: Chia 3 cột (Danh sách | Trình xem PDF nội bộ | Chỉnh sửa & Khóa trường).
-   - `THƯ MỤC QUÉT`: Thêm/tạm dừng thư mục, xem trạng thái Google Drive, quét & trích xuất.
-   - `THỐNG KÊ`: Biểu đồ phân bố theo loại văn bản, trạng thái kiểm tra, dự án, nhóm hồ sơ.
-   - `CÀI ĐẶT`: Đường dẫn lưu trữ, cấu hình Tesseract OCR, cỡ chữ, Dự án/Aliases, **Sao lưu & Khôi phục dữ liệu (Backup / Restore)**.
-6. **Xuất Excel (`.xlsx`):** 18 cột cấu hình linh hoạt (vượt phân trang UI để xuất toàn bộ kết quả lọc), giữ nguyên sắp xếp, hyperlink mở trực tiếp file PDF hoặc thư mục.
-7. **Sao lưu & Khôi phục an toàn WAL:** Gói `.zip` gồm snapshot SQLite nhất quán + `config.json` + `manifest.json` (SHA-256 checksums, kiểm tra tương thích schema, tự động tạo bản dự phòng `pre_restore_*.zip` và rollback nếu lỗi).
+| Danh mục văn bản, Checkbox `[✓]` & Tổng hợp ý chính (AI) | Quét thư mục, Google Drive & Giám sát tự động |
+| :---: | :---: |
+| ![Danh mục văn bản](docs/screenshots/01_main_documents.png) | ![Quét thư mục và Giám sát tự động](docs/screenshots/02_scan_and_watcher.png) |
+
+| Review & Liên kết Văn bản 3 cột (PDF + Summary + Chuỗi Căn cứ / Phúc đáp) | Tab riêng Đổi tên chuẩn & Lưu trữ cây thư mục Ban QLDA |
+| :---: | :---: |
+| ![Review và Liên kết VB](docs/screenshots/03_review_split_view.png) | ![Đổi tên và Lưu trữ Ban QLDA](docs/screenshots/04_rename_preview.png) |
+
+| Cài đặt Dynamic Model Router & Trình tự động tạo nhiều API Key (Multi-Project) |
+| :---: |
+| ![Cài đặt AI Dynamic Router và Multi-Key](docs/screenshots/05_settings_multikey.png) |
 
 ---
 
-## Cách sử dụng
+## Kiến trúc luồng xử lý v1.1.0 (Workflow)
 
-### Phương án A: Bản Portable Windows (`release/PDFDocumentManager-1.0.0-Portable/`)
-1. Giải nén hoặc mở thư mục `PDFDocumentManager-1.0.0-Portable\`.
-2. Nhấp đúp **`PDFDocumentManager.exe`** để mở giao diện chính (dữ liệu tự lưu trong `portable_data\` nhờ tệp `portable.flag`, đi kèm sẵn Tesseract 5 `vie` + `eng`).
-3. Hoặc dùng **`PDFDocumentManagerCLI.exe`** cho kiểm tra/tự động hóa dòng lệnh:
-   ```powershell
-   .\PDFDocumentManagerCLI.exe --check --check-ocr
-   .\PDFDocumentManagerCLI.exe --scan-folder "D:\HoSoPDF"
-   .\PDFDocumentManagerCLI.exe --extract-folder "D:\HoSoPDF" --auto-ocr-main
-   .\PDFDocumentManagerCLI.exe --backup ".\portable_data\backups\backup.zip"
-   ```
-
-### Phương án B: Chạy từ mã nguồn (`.venv`)
-```powershell
-# Mở giao diện Windows PySide6
-.\.venv\Scripts\python.exe -m pdf_doc_manager
-
-# Kiểm tra hệ thống & Tesseract OCR
-.\.venv\Scripts\python.exe -m pdf_doc_manager --check --check-ocr --data-dir .\portable_data
-
-# Quét, trích xuất, sao lưu qua CLI
-.\.venv\Scripts\python.exe -m pdf_doc_manager --scan-folder .\thu_muc_test --data-dir .\portable_data
-.\.venv\Scripts\python.exe -m pdf_doc_manager --extract-folder .\thu_muc_test --auto-ocr-main --data-dir .\portable_data
-.\.venv\Scripts\python.exe -m pdf_doc_manager --backup .\portable_data\backup.zip --data-dir .\portable_data
-.\.venv\Scripts\python.exe -m pdf_doc_manager --verify-backup .\portable_data\backup.zip --data-dir .\portable_data
-.\.venv\Scripts\python.exe -m pdf_doc_manager --restore .\portable_data\backup.zip --data-dir .\portable_data
+```mermaid
+flowchart LR
+    A["Thư mục Local / Google Drive / subst"] --> B["Quét tăng dần (SHA-256) &<br/>Watchdog + Polling 30s"]
+    B --> C{"Dynamic Model Router<br/>(Auto / Manual)"}
+    C -->|"fast_scan & phân loại kỹ thuật"| D["gemini-3.8-flash /<br/>gemini-3.5-flash-lite<br/>(Multi-Key 8 luồng)"]
+    C -->|"executive_summary & chuỗi liên kết"| R["gemini-4-hydrogen / gemini-4-neon<br/>(Fallback gemini-3.8-flash)"]
+    C -->|"100% Offline / Mất mạng"| E["Windows Native OCR (WinRT)<br/>/ Tesseract 5 (vie+eng) + Lọc dấu đỏ"]
+    D --> F["Phân loại NĐ 30 + 9 loại Hồ sơ kỹ thuật<br/>(HĐ, PLHĐ, Bản vẽ khung tên, CDKT, DT, BBNT, CO-CQ...)"]
+    E --> F
+    R --> G["SQLite WAL + FTS5<br/>Executive Summary + Chuỗi Căn cứ / Phúc đáp"]
+    F --> G
+    G --> H["Tab Đổi tên & Lưu trữ Ban QLDA<br/>(In-place / Copy / 01_Phap_ly .. 06_GPMB)"]
+    G --> I["Tab Review & Liên kết VB (3 cột)<br/>Tự đánh dấu Đã trả lời / Quá hạn"]
+    G --> J["Xuất Excel (.xlsx) 24 cột<br/>Độ khẩn, Chiều VB, Ý chính AI & Hyperlink"]
 ```
 
 ---
 
-## Chế độ lưu trữ dữ liệu
-- **Portable Mode** (khi có tệp `portable.flag`, biến môi trường `PDF_DOC_MANAGER_PORTABLE=1`, hoặc tham số `--portable`): lưu DB, logs, cache, backups, `config.json` tại `portable_data\`.
-- **Standard Windows Mode** (mặc định khi cài đặt không có `portable.flag`): lưu tại `%LOCALAPPDATA%\PDFDocumentManager\`.
-- **Tùy chỉnh trực tiếp:** truyền `--data-dir <đường dẫn>` hoặc biến môi trường `PDF_DOC_MANAGER_DATA_DIR`.
+## Tính năng nổi bật v1.1.0
+
+1. **Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng — `key_provisioner.py`):**
+   - Trình hướng dẫn ngay trong tab **CÀI ĐẶT** cho phép chọn **1–5 API Key (mặc định 3)**, dùng **Playwright** mở hồ sơ trình duyệt Chrome/Edge bền vững tới `aistudio.google.com/apikey`, tự tạm dừng chờ đăng nhập Google / 2FA, lặp *N* lần bấm *Create API key → Create API key in new project*, lọc trùng, kiểm tra **live API ping** và tự lưu vào `config.ai.api_keys` (kèm hướng dẫn dự phòng chi tiết nếu máy chưa cài trình duyệt Playwright).
+2. **Điều phối Model thông minh theo tính chất công việc (`model_router.py`):**
+   - Tự động dò danh sách model đang hoạt động qua `client.models.list()` và loại bỏ hoàn toàn các model `gemini-2.5-*` đã cũ.
+   - `fast_scan` & `non_standard_classification`: tự động chọn `gemini-3.8-flash` / `gemini-3.5-flash-lite` tốc độ cao.
+   - `executive_summary` & `reference_chain_analysis`: tự động chọn `gemini-4-hydrogen` / `gemini-4-neon` suy luận sâu (tự động fallback sang `gemini-3.8-flash` nếu bị giới hạn Free Tier).
+   - Hỗ trợ chuyển linh hoạt giữa **`Tự động theo tính chất công việc (Khuyên dùng)`** và chọn thủ công 1 model cố định trong Cài đặt.
+3. **Tab chuyên biệt `ĐỔI TÊN & LƯU TRỮ` & Cây thư mục chuẩn Ban QLDA (`rename_view.py`, `file_renamer.py`):**
+   - Tách toàn bộ cấu hình đổi tên ra khỏi Cài đặt sang tab riêng trực quan với checkbox từng file `[✓]`, cho phép nhấp đúp chỉnh sửa trực tiếp từng tên file đích.
+   - Tùy chọn thành phần đặt tên: `[Ngày]`, `[Loại VB]`, `[Số hiệu]`, `[Cơ quan]`, `[Trích yếu]`.
+   - 3 chế độ lưu an toàn: **(1) Đổi tên trực tiếp (In-place)**, **(2) Sao chép & đổi tên sang thư mục đích**, **(3) Lưu trữ (Copy/Move) vào cây thư mục chuẩn Ban QLDA**: `01_Phap_ly`, `02_Thiet_ke_Du_toan`, `03_Dau_thau_Hop_dong`, `04_Thi_cong_QLCL`, `05_Thanh_quyet_toan`, `06_GPMB`.
+4. **Tổng hợp ý chính điều hành & Nhận diện Độ khẩn / Thời hạn (`summary_service.py`):**
+   - Bổ sung cột tích chọn `[✓]` và nút **`✨ Tổng hợp ý chính (AI)`** ngay trên `DANH MỤC VĂN BẢN`.
+   - Trích xuất JSON cấu trúc gồm: `executive_summary` (tóm tắt cho Lãnh đạo), `key_requests_or_decisions` (yêu cầu / quyết định chính), `deadlines_or_assignees` (thời hạn / đơn vị thực hiện), `urgency_level` (`Hỏa tốc` / `Thượng khẩn` / `Khẩn` / `Thường`), `direction` (`Văn bản Đến` / `Văn bản Đi` / `Nội bộ`), lưu SQLite và xuất ra **24 cột Excel** có tô màu cảnh báo trực quan.
+5. **Review 3 cột & Theo dõi chuỗi Hỏi – Trả lời / Căn cứ (`review_view.py`, `reference_linker.py`):**
+   - Tab **`REVIEW & LIÊN KẾT VB`** chia 3 cột: **(Trái)** danh sách lọc kèm huy hiệu `Đã trả lời` / `Chờ xử lý` / `Quá hạn`; **(Giữa)** trình xem PDF độ phân giải cao + biểu mẫu sửa/khóa trường & thẻ Tóm tắt điều hành; **(Phải)** **Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)**.
+   - Tự động trích xuất toàn bộ số văn bản viện dẫn (`Căn cứ...`, `Phúc đáp / Trả lời công văn số...`, `Kèm theo...`), liên kết trong SQLite cho phép bấm nhảy nhanh giữa văn bản gốc và văn bản trả lời, đồng thời tự động đánh dấu văn bản đến là **`Đã trả lời`** khi có văn bản đi phúc đáp khớp số.
+6. **Phân loại nâng cao Hồ sơ Kỹ thuật Xây dựng (`document_classifier.py`):**
+   - Nâng cấp luật trích xuất & prompt Gemini Vision cho 9+ loại hồ sơ phi hành chính phổ biến tại Ban QLDA: **Hợp đồng (`HĐ`)**, **Phụ lục hợp đồng (`PLHĐ`)**, **Bản vẽ (`BV`)** (tự đọc khung tên góc dưới-phải bản vẽ khổ ngang lấy Mã bản vẽ làm `doc_number` và Tên bản vẽ làm `summary`), **Chỉ dẫn kỹ thuật (`CDKT`)**, **Dự toán / Bảng giá (`DT`)**, **HSMT / HSDT**, **Báo cáo khảo sát / Thẩm tra (`BCKS`/`BCTT`)**, **Biên bản nghiệm thu (`BBNT`)**, **Chứng chỉ / CO-CQ (`CC`)**, kèm trình quản lý **Quy tắc tùy chỉnh (Custom Rules)** trong Cài đặt.
 
 ---
 
-## Kiểm thử & Đóng gói Windows
+## Hướng dẫn sử dụng nhanh (4 bước)
+
+### Bước 1: Khởi chạy ứng dụng
+- Chạy bản Portable (`PDFDocumentManager.exe`) hoặc khởi chạy từ mã nguồn: `.\.venv\Scripts\python.exe -m pdf_doc_manager`.
+
+### Bước 2: Thiết lập Multi-Key Gemini AI (Tự động hoặc Thủ công)
+- Vào tab **CÀI ĐẶT** → chọn chế độ model **`Tự động theo tính chất công việc (Khuyên dùng)`**.
+- Bấm **`⚡ Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng)`**, chọn số lượng (1–5, mặc định 3) và làm theo hướng dẫn đăng nhập Google/2FA (hoặc dán thủ công từ [aistudio.google.com/apikey](https://aistudio.google.com/apikey)).
+- *(Nếu bỏ trống API Key, ứng dụng vẫn chạy 100% Offline bằng Windows OCR / Tesseract 5 và bộ tóm tắt Offline Heuristic.)*
+
+### Bước 3: Quét thư mục, Tổng hợp ý chính & Review chuỗi văn bản
+- Thêm thư mục Local / Google Drive trong **THƯ MỤC QUÉT** → bấm **Quét & Trích xuất**.
+- Tại **DANH MỤC VĂN BẢN**, tích chọn `[✓]` các văn bản quan trọng → bấm **`✨ Tổng hợp ý chính (AI)`** → bấm **Xuất Excel**.
+- Mở tab **REVIEW & LIÊN KẾT VB** để kiểm tra chuỗi **Căn cứ / Hỏi – Trả lời**, bấm nhảy nhanh giữa các văn bản liên quan và theo dõi trạng thái `Đã trả lời` / `Chờ xử lý` / `Quá hạn`.
+
+### Bước 4: Đổi tên chuẩn & Lưu trữ Ban QLDA
+- Mở tab **ĐỔI TÊN & LƯU TRỮ**, chọn thành phần tên file (`[Ngày]`, `[Loại VB]`, `[Số hiệu]`, `[Cơ quan]`, `[Trích yếu]`), chỉnh sửa trực tiếp tên file nếu cần, chọn 1 trong 3 chế độ lưu (In-place / Copy / Lưu trữ cây `01_Phap_ly` .. `06_GPMB`) và bấm **Thực thi**.
+
+---
+
+## Kiểm thử và đóng gói từ mã nguồn
 
 ```powershell
-# Chạy toàn bộ test suite (Phase 0-6)
-.\.venv\Scripts\python.exe -m pytest -v -rs
+# Chạy giao diện Desktop từ .venv
+.\.venv\Scripts\python.exe -m pdf_doc_manager
 
-# Đóng gói bản Portable Windows (.exe) và cập nhật release_manifest.json
+# Chạy toàn bộ bộ kiểm thử (277 unit & integration tests)
+.\.venv\Scripts\pytest.exe -q
+
+# Tạo lại 5 ảnh minh họa UI v1.1.0 & biên dịch Hướng dẫn HTML
+.\.venv\Scripts\python.exe scripts\capture_screenshots.py
+.\.venv\Scripts\python.exe scripts\build_html_guide.py
+
+# Đóng gói bản Portable Windows (.exe + Tesseract 5 + ZIP)
 powershell -ExecutionPolicy Bypass -File .\packaging\build_windows.ps1
 ```
 
 ---
 
-## Tài liệu chi tiết
-- [Hướng dẫn sử dụng chi tiết (USER_GUIDE.md)](file:///f:/Projects/PDF_Document_Manager/USER_GUIDE.md)
-- [Hướng dẫn Sao lưu & Khôi phục (BACKUP_RESTORE_GUIDE.md)](file:///f:/Projects/PDF_Document_Manager/BACKUP_RESTORE_GUIDE.md)
-- [Xử lý sự cố thường gặp (TROUBLESHOOTING.md)](file:///f:/Projects/PDF_Document_Manager/TROUBLESHOOTING.md)
-- [Thông tin bản quyền mã nguồn mở (THIRD_PARTY_NOTICES.md)](file:///f:/Projects/PDF_Document_Manager/THIRD_PARTY_NOTICES.md)
+## Tài liệu tham khảo
+
+- [Hướng dẫn sử dụng trực quan v1.1.0 (HTML Offline — 1 file duy nhất)](docs/Huong_dan_su_dung.html)
+- [Hướng dẫn lấy Gemini API Key nhanh](HUONG_DAN_THEM_API_NHANH.txt)
+- [Hướng dẫn sử dụng chi tiết (Markdown)](USER_GUIDE.md)
+- [Hướng dẫn Sao lưu & Khôi phục dữ liệu](BACKUP_RESTORE_GUIDE.md)
+- [Xử lý sự cố thường gặp](TROUBLESHOOTING.md)
+- [Thông tin bản quyền & Mã nguồn mở](THIRD_PARTY_NOTICES.md)
+
+---
+
+*Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.*

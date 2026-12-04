@@ -1,0 +1,846 @@
+"""Document Catalog screen with 13 columns, async QThreadPool loading, 100-row cap, and pagination."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QTableView,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pdf_doc_manager.application.document_service import (
+    DocumentFilter,
+    DocumentService,
+    RenamePreviewItem,
+)
+from pdf_doc_manager.domain.models import DocumentRecord
+from pdf_doc_manager.ui.labels_vi import (
+    PDF_TYPE_LABELS,
+    REVIEW_STATUS_LABELS,
+    SYNC_STATE_LABELS,
+)
+from pdf_doc_manager.ui.models.document_table_model import DocumentTableModel
+from pdf_doc_manager.ui.workers.async_runner import (
+    MAX_UI_BATCH_ROWS,
+    UiTaskSlot,
+    suspend_widget_updates,
+)
+
+
+class RenamePreviewDialog(QDialog):
+    """Modal dialog previewing `Tên cũ/gốc -> Tên đề xuất chuẩn` before applying standardized file renames."""
+
+    def __init__(
+        self,
+        preview_items: list[RenamePreviewItem],
+        parent: QWidget | None = None,
+        *,
+        is_recommendation: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.preview_items = list(preview_items)
+        self.is_recommendation = bool(is_recommendation)
+        self.setWindowTitle(
+            "Kiến nghị đổi tên file chuẩn"
+            if self.is_recommendation
+            else "Xem trước Đổi tên file chuẩn"
+        )
+        self.resize(900, 480)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(10)
+
+        ready_cnt = sum(1 for it in self.preview_items if it.will_rename)
+        skip_cnt = len(self.preview_items) - ready_cnt
+
+        lead_line = (
+            "<b>💡 Kiến nghị đổi tên file cho văn bản mới phát hiện:</b><br>"
+            if self.is_recommendation
+            else ""
+        )
+        lbl_info = QLabel(
+            f"{lead_line}"
+            f"<b>Quy ước chuẩn:</b> <code>[YYYY-MM-DD]_[LoaiVB]_[SoVB]_[TrichYeuKhongDau].[ext]</code><br>"
+            f"• Sẵn sàng đổi tên: <b>{ready_cnt}</b> tệp &nbsp;|&nbsp; "
+            f"Giữ nguyên / đã đúng chuẩn (chống trùng lặp): <b>{skip_cnt}</b> tệp."
+        )
+        lbl_info.setWordWrap(True)
+        lbl_info.setTextFormat(Qt.TextFormat.RichText)
+        lbl_info.setStyleSheet("color: #1E293B;")
+        root.addWidget(lbl_info)
+
+        self.tbl_preview = QTableWidget(len(self.preview_items), 3)
+        self.tbl_preview.setHorizontalHeaderLabels(
+            [
+                "Tên gốc (Hiện tại)" if self.is_recommendation else "Tên cũ (Hiện tại)",
+                "Tên đề xuất chuẩn" if self.is_recommendation else "Tên mới (Chuẩn hóa)",
+                "Trạng thái / Ghi chú",
+            ]
+        )
+        self.tbl_preview.setAlternatingRowColors(True)
+        self.tbl_preview.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.tbl_preview.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_preview.verticalHeader().setVisible(False)
+        hdr = self.tbl_preview.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+
+        for r, item in enumerate(self.preview_items):
+            arrow_new = f"→ {item.new_name}" if item.will_rename else item.new_name
+            cells = [item.old_name, arrow_new, item.reason]
+            for c, val in enumerate(cells):
+                tw = QTableWidgetItem(val)
+                tw.setToolTip(val)
+                self.tbl_preview.setItem(r, c, tw)
+        root.addWidget(self.tbl_preview, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        confirm_label = (
+            f"Duyệt đổi tên ({ready_cnt} tệp)"
+            if self.is_recommendation
+            else f"Thực hiện đổi tên ({ready_cnt} tệp)"
+        )
+        cancel_label = "Bỏ qua" if self.is_recommendation else "Đóng / Hủy"
+        self.btn_confirm = QPushButton(confirm_label)
+        self.btn_confirm.setProperty("primary", True)
+        self.btn_confirm.setEnabled(ready_cnt > 0)
+        self.btn_cancel = QPushButton(cancel_label)
+        btn_row.addWidget(self.btn_confirm)
+        btn_row.addWidget(self.btn_cancel)
+        root.addLayout(btn_row)
+
+        self.btn_confirm.clicked.connect(self.accept)
+        self.btn_cancel.clicked.connect(self.reject)
+
+
+class DocumentsView(QWidget):
+    """Primary Document Catalog screen backed by non-blocking QThreadPool SQLite queries."""
+
+    MAX_PAGE_SIZE = MAX_UI_BATCH_ROWS
+
+    document_activated = Signal(int)
+    ocr_requested = Signal(list)
+    extract_requested = Signal(list)
+    delete_requested = Signal(list)
+    rename_requested = Signal(list)
+    summarize_requested = Signal(list)
+    open_rename_recommendation_requested = Signal()
+    dismiss_rename_recommendation_requested = Signal()
+    export_excel_requested = Signal()
+    data_loaded = Signal()
+
+    def __init__(
+        self,
+        doc_service: DocumentService,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.doc_service = doc_service
+        self._task_slot = UiTaskSlot(self)
+        self._page = 1
+        self._page_size = self.MAX_PAGE_SIZE
+        self._total = 0
+        self._sort_by = "issue_date"
+        self._sort_desc = True
+        self._filter_options_dirty = True
+        self._pending_preset: dict[str, object] | None = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+
+        # Header + toolbar
+        hdr = QHBoxLayout()
+        lbl_title = QLabel("Danh mục văn bản")
+        lbl_title.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
+        hdr.addWidget(lbl_title)
+        hdr.addStretch(1)
+
+        self.txt_quick = QLineEdit()
+        self.txt_quick.setPlaceholderText("Tìm nhanh số VB, trích yếu, kính gửi, file...")
+        self.txt_quick.setMinimumWidth(260)
+
+        self.btn_columns = QToolButton()
+        self.btn_columns.setText("Ẩn/hiện cột")
+        self.btn_columns.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.col_menu = QMenu(self.btn_columns)
+        self.btn_columns.setMenu(self.col_menu)
+
+        self.btn_summarize_ai = QPushButton("✨ Tổng hợp ý chính (AI)")
+        self.btn_summarize_ai.setProperty("primary", True)
+        self.btn_summarize_ai.setToolTip(
+            "Tổng hợp ý chính, yêu cầu/quyết định, thời hạn, độ khẩn và chiều văn bản cho các hồ sơ đã tích chọn [✓]"
+        )
+        self.btn_rename_std = QPushButton("Đổi tên file chuẩn")
+        self.btn_rename_std.setToolTip(
+            "Xem trước Tên cũ -> Tên mới và đổi tên tệp theo chuẩn [YYYY-MM-DD]_[LoaiVB]_[SoVB]_[TrichYeu]"
+        )
+        self.btn_export_excel = QPushButton("📊 Xuất Excel")
+        self.btn_delete = QPushButton("Xóa khỏi CSDL")
+        self.btn_delete.setProperty("danger", True)
+        self.btn_refresh = QPushButton("Làm mới")
+
+        hdr.addWidget(self.txt_quick)
+        hdr.addWidget(self.btn_columns)
+        hdr.addWidget(self.btn_summarize_ai)
+        hdr.addWidget(self.btn_rename_std)
+        hdr.addWidget(self.btn_export_excel)
+        hdr.addWidget(self.btn_delete)
+        hdr.addWidget(self.btn_refresh)
+        root.addLayout(hdr)
+
+        # Prominent 1-click Rename Recommendation Banner (shown when new non-standard files arrive)
+        self._recommended_items: list[RenamePreviewItem] = []
+        self.rename_recommend_banner = QFrame()
+        self.rename_recommend_banner.setObjectName("RenameRecommendBanner")
+        self.rename_recommend_banner.setStyleSheet(
+            "QFrame#RenameRecommendBanner {"
+            "  background-color: #FFFBEB; border: 1px solid #F59E0B; border-radius: 6px;"
+            "}"
+        )
+        rb_layout = QHBoxLayout(self.rename_recommend_banner)
+        rb_layout.setContentsMargins(12, 8, 12, 8)
+        rb_layout.setSpacing(10)
+        self.lbl_rename_recommend = QLabel("")
+        self.lbl_rename_recommend.setWordWrap(True)
+        self.lbl_rename_recommend.setStyleSheet("color: #92400E; font-weight: 600;")
+        self.btn_review_rename_recommend = QPushButton("Kiến nghị đổi tên ngay")
+        self.btn_review_rename_recommend.setProperty("primary", True)
+        self.btn_skip_rename_recommend = QPushButton("Bỏ qua")
+        rb_layout.addWidget(self.lbl_rename_recommend, 1)
+        rb_layout.addWidget(self.btn_review_rename_recommend)
+        rb_layout.addWidget(self.btn_skip_rename_recommend)
+        self.rename_recommend_banner.setVisible(False)
+        root.addWidget(self.rename_recommend_banner)
+
+        self.btn_review_rename_recommend.clicked.connect(
+            self.open_rename_recommendation_requested.emit
+        )
+        self.btn_skip_rename_recommend.clicked.connect(
+            self.dismiss_rename_recommendation_requested.emit
+        )
+
+        # Multi-criteria Filter Box
+        self.filter_box = QGroupBox("Bộ lọc nâng cao")
+        fg = QGridLayout(self.filter_box)
+        fg.setSpacing(6)
+
+        self.cmb_project = QComboBox()
+        self.cmb_doc_type = QComboBox()
+        self.cmb_issuer = QComboBox()
+        self.cmb_signer = QComboBox()
+        self.cmb_group = QComboBox()
+        self.cmb_review = QComboBox()
+        self.cmb_pdf_type = QComboBox()
+        self.cmb_ocr_state = QComboBox()
+        self.cmb_folder = QComboBox()
+        self.cmb_sync = QComboBox()
+        self.txt_date_from = QLineEdit()
+        self.txt_date_from.setPlaceholderText("Từ ngày (YYYY-MM-DD)")
+        self.txt_date_to = QLineEdit()
+        self.txt_date_to.setPlaceholderText("Đến ngày (YYYY-MM-DD)")
+
+        for c in (
+            self.cmb_project,
+            self.cmb_doc_type,
+            self.cmb_issuer,
+            self.cmb_signer,
+            self.cmb_group,
+            self.cmb_review,
+            self.cmb_pdf_type,
+            self.cmb_ocr_state,
+            self.cmb_folder,
+            self.cmb_sync,
+        ):
+            c.setMinimumWidth(140)
+
+        fg.addWidget(QLabel("Dự án:"), 0, 0)
+        fg.addWidget(self.cmb_project, 0, 1)
+        fg.addWidget(QLabel("Loại VB:"), 0, 2)
+        fg.addWidget(self.cmb_doc_type, 0, 3)
+        fg.addWidget(QLabel("Cơ quan:"), 0, 4)
+        fg.addWidget(self.cmb_issuer, 0, 5)
+        fg.addWidget(QLabel("Người ký:"), 0, 6)
+        fg.addWidget(self.cmb_signer, 0, 7)
+
+        fg.addWidget(QLabel("Nhóm hồ sơ:"), 1, 0)
+        fg.addWidget(self.cmb_group, 1, 1)
+        fg.addWidget(QLabel("Rà soát:"), 1, 2)
+        fg.addWidget(self.cmb_review, 1, 3)
+        fg.addWidget(QLabel("Loại PDF:"), 1, 4)
+        fg.addWidget(self.cmb_pdf_type, 1, 5)
+        fg.addWidget(QLabel("Trạng thái OCR:"), 1, 6)
+        fg.addWidget(self.cmb_ocr_state, 1, 7)
+
+        fg.addWidget(QLabel("Thư mục:"), 2, 0)
+        fg.addWidget(self.cmb_folder, 2, 1)
+        fg.addWidget(QLabel("Google Drive:"), 2, 2)
+        fg.addWidget(self.cmb_sync, 2, 3)
+        fg.addWidget(QLabel("Ngày từ:"), 2, 4)
+        fg.addWidget(self.txt_date_from, 2, 5)
+        fg.addWidget(QLabel("Đến:"), 2, 6)
+        fg.addWidget(self.txt_date_to, 2, 7)
+
+        btn_box = QHBoxLayout()
+        btn_box.addStretch(1)
+        self.btn_apply_filter = QPushButton("Áp dụng")
+        self.btn_apply_filter.setProperty("primary", True)
+        self.btn_clear_filter = QPushButton("Xóa bộ lọc")
+        btn_box.addWidget(self.btn_apply_filter)
+        btn_box.addWidget(self.btn_clear_filter)
+        fg.addLayout(btn_box, 3, 0, 1, 8)
+        root.addWidget(self.filter_box)
+
+        # Table View (13 columns)
+        self.model = DocumentTableModel(self)
+        self.table = QTableView()
+        self.table.setModel(self.model)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setWordWrap(False)
+
+        header = self.table.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.sectionClicked.connect(self._on_header_clicked)
+
+        default_widths = {
+            0: 36,
+            1: 45,
+            2: 120,
+            3: 95,
+            4: 115,
+            5: 180,
+            6: 130,
+            7: 250,
+            8: 190,
+            9: 150,
+            10: 130,
+            11: 95,
+            12: 105,
+            13: 240,
+            14: 150,
+            15: 160,
+            16: 230,
+        }
+        for col, w in default_widths.items():
+            self.table.setColumnWidth(col, w)
+
+        self._init_column_menu()
+        root.addWidget(self.table, 1)
+
+        # Pagination bar (capped at 100 rows per batch to prevent UI stutter)
+        pag = QHBoxLayout()
+        self.btn_check_all = QPushButton("Chọn tất cả [✓]")
+        self.btn_uncheck_all = QPushButton("Bỏ chọn")
+        self.lbl_count = QLabel("Tổng: 0 văn bản")
+        pag.addWidget(self.btn_check_all)
+        pag.addWidget(self.btn_uncheck_all)
+        pag.addSpacing(8)
+        pag.addWidget(self.lbl_count)
+        pag.addStretch(1)
+
+        pag.addWidget(QLabel("Số dòng/trang:"))
+        self.cmb_page_size = QComboBox()
+        for sz in (50, 100):
+            self.cmb_page_size.addItem(str(sz), sz)
+        self.cmb_page_size.setCurrentIndex(1)
+        pag.addWidget(self.cmb_page_size)
+
+        self.btn_prev_page = QPushButton("◀ Trang trước")
+        self.lbl_page = QLabel("Trang 1 / 1")
+        self.btn_next_page = QPushButton("Trang sau ▶")
+        pag.addWidget(self.btn_prev_page)
+        pag.addWidget(self.lbl_page)
+        pag.addWidget(self.btn_next_page)
+        root.addLayout(pag)
+
+        # Connect signals
+        self.btn_summarize_ai.clicked.connect(self._on_summarize_ai_clicked)
+        self.btn_check_all.clicked.connect(lambda: self.model.set_all_checked(True))
+        self.btn_uncheck_all.clicked.connect(lambda: self.model.set_all_checked(False))
+        self.model.checked_changed.connect(self._on_checked_count_changed)
+        self.btn_rename_std.clicked.connect(self._on_rename_std_clicked)
+        self.btn_export_excel.clicked.connect(self.export_excel_requested.emit)
+        self.btn_delete.clicked.connect(self._on_delete_clicked)
+        self.btn_refresh.clicked.connect(self._on_manual_refresh)
+        self.btn_apply_filter.clicked.connect(self._on_apply_filters)
+        self.btn_clear_filter.clicked.connect(self.clear_filters)
+        self.txt_quick.returnPressed.connect(self._on_apply_filters)
+        self.cmb_page_size.currentIndexChanged.connect(self._on_page_size_changed)
+        self.btn_prev_page.clicked.connect(self._prev_page)
+        self.btn_next_page.clicked.connect(self._next_page)
+        self.table.doubleClicked.connect(self._on_double_click)
+        self.table.customContextMenuRequested.connect(self._show_context_menu)
+
+        self._populate_static_combos()
+
+    def is_loading(self) -> bool:
+        return self._task_slot.is_loading()
+
+    def mark_filter_options_dirty(self) -> None:
+        self._filter_options_dirty = True
+
+    def set_rename_recommendations(self, items: list[RenamePreviewItem]) -> None:
+        """Show or hide the 1-click rename recommendation banner for newly detected files."""
+        actionable = [it for it in items if it.will_rename]
+        self._recommended_items = actionable
+        if not actionable:
+            self.rename_recommend_banner.setVisible(False)
+            self.lbl_rename_recommend.clear()
+            return
+        sample = actionable[0]
+        preview_hint = f" (VD: {sample.old_name} → {sample.new_name})"
+        self.lbl_rename_recommend.setText(
+            f"💡 Phát hiện {len(actionable)} văn bản mới chưa đạt chuẩn tên file{preview_hint}."
+        )
+        self.btn_review_rename_recommend.setText(
+            f"Kiến nghị đổi tên ({len(actionable)} tệp)"
+        )
+        self.rename_recommend_banner.setVisible(True)
+
+    def clear_rename_recommendations(self) -> None:
+        self.set_rename_recommendations([])
+
+    def shutdown_async(self) -> None:
+        self._task_slot.shutdown()
+
+    def _init_column_menu(self) -> None:
+        self.col_menu.clear()
+        for idx, title in enumerate(DocumentTableModel.HEADERS):
+            act = QAction(title, self.col_menu)
+            act.setCheckable(True)
+            act.setChecked(True)
+            act.toggled.connect(lambda checked, c=idx: self.table.setColumnHidden(c, not checked))
+            self.col_menu.addAction(act)
+
+    def _populate_static_combos(self) -> None:
+        self.cmb_review.clear()
+        self.cmb_review.addItem("Tất cả trạng thái", None)
+        for k, label in REVIEW_STATUS_LABELS.items():
+            self.cmb_review.addItem(label, k)
+
+        self.cmb_pdf_type.clear()
+        self.cmb_pdf_type.addItem("Tất cả loại PDF", None)
+        for k, label in PDF_TYPE_LABELS.items():
+            self.cmb_pdf_type.addItem(label, k)
+
+        self.cmb_ocr_state.clear()
+        self.cmb_ocr_state.addItem("Tất cả OCR", None)
+        self.cmb_ocr_state.addItem("Đã chạy OCR", "OCR_DONE")
+        self.cmb_ocr_state.addItem("Cần chạy OCR", "NEEDS_OCR")
+        self.cmb_ocr_state.addItem("Không cần OCR", "NO_OCR")
+
+        self.cmb_sync.clear()
+        self.cmb_sync.addItem("Tất cả trạng thái Drive", None)
+        for k, label in SYNC_STATE_LABELS.items():
+            self.cmb_sync.addItem(label, k)
+
+    def _apply_filter_options_dict(self, opts: dict[str, Any]) -> None:
+        def _refill(cmb: QComboBox, all_label: str, items: list[tuple[str, object]]) -> None:
+            cur = cmb.currentData()
+            cmb.blockSignals(True)
+            cmb.clear()
+            cmb.addItem(all_label, None)
+            for label, data in items:
+                cmb.addItem(label, data)
+            idx = cmb.findData(cur)
+            if idx >= 0:
+                cmb.setCurrentIndex(idx)
+            cmb.blockSignals(False)
+
+        with suspend_widget_updates(self.filter_box):
+            _refill(
+                self.cmb_project,
+                "Tất cả dự án",
+                [("Chưa gán dự án", -1)]
+                + [(f"{p.code} — {p.name}", p.id) for p in opts["projects"]],
+            )
+            _refill(
+                self.cmb_doc_type,
+                "Tất cả loại VB",
+                [(v, v) for v in opts["doc_type"]],
+            )
+            _refill(
+                self.cmb_issuer,
+                "Tất cả cơ quan",
+                [(v, v) for v in opts["issuer_name"]],
+            )
+            _refill(
+                self.cmb_signer,
+                "Tất cả người ký",
+                [(v, v) for v in opts["signer_name"]],
+            )
+            _refill(
+                self.cmb_group,
+                "Tất cả nhóm hồ sơ",
+                [(v, v) for v in opts["document_group"]],
+            )
+            _refill(
+                self.cmb_folder,
+                "Tất cả thư mục",
+                [(f.display_name or f.path, f.id) for f in opts["folders"]],
+            )
+        self._filter_options_dirty = False
+
+    def refresh_filter_options(self) -> None:
+        opts = self.doc_service.get_filter_options()
+        self._apply_filter_options_dict(opts)
+
+    def current_sort(self) -> tuple[str, bool]:
+        return self._sort_by, self._sort_desc
+
+    def current_filter(self) -> DocumentFilter:
+        preset = self._pending_preset
+        if preset is not None:
+            return DocumentFilter(
+                project_id=preset.get("project_id"),  # type: ignore[arg-type]
+                doc_type=preset.get("doc_type"),  # type: ignore[arg-type]
+                issuer_name=preset.get("issuer_name"),  # type: ignore[arg-type]
+                signer_name=preset.get("signer_name"),  # type: ignore[arg-type]
+                document_group=preset.get("document_group"),  # type: ignore[arg-type]
+                review_status=preset.get("review_status"),  # type: ignore[arg-type]
+                pdf_type=preset.get("pdf_type"),  # type: ignore[arg-type]
+                ocr_state=preset.get("ocr_state"),  # type: ignore[arg-type]
+                folder_id=preset.get("folder_id"),  # type: ignore[arg-type]
+                file_sync_state=preset.get("file_sync_state"),  # type: ignore[arg-type]
+                date_from=self.txt_date_from.text().strip() or None,
+                date_to=self.txt_date_to.text().strip() or None,
+                quick_search=str(preset.get("quick_search") or "").strip() or None,
+            )
+        return DocumentFilter(
+            project_id=self.cmb_project.currentData(),
+            doc_type=self.cmb_doc_type.currentData(),
+            issuer_name=self.cmb_issuer.currentData(),
+            signer_name=self.cmb_signer.currentData(),
+            document_group=self.cmb_group.currentData(),
+            review_status=self.cmb_review.currentData(),
+            pdf_type=self.cmb_pdf_type.currentData(),
+            ocr_state=self.cmb_ocr_state.currentData(),
+            folder_id=self.cmb_folder.currentData(),
+            file_sync_state=self.cmb_sync.currentData(),
+            date_from=self.txt_date_from.text().strip() or None,
+            date_to=self.txt_date_to.text().strip() or None,
+            quick_search=self.txt_quick.text().strip() or None,
+        )
+
+    def clear_filters(self) -> None:
+        self._pending_preset = None
+        for cmb in (
+            self.cmb_project,
+            self.cmb_doc_type,
+            self.cmb_issuer,
+            self.cmb_signer,
+            self.cmb_group,
+            self.cmb_review,
+            self.cmb_pdf_type,
+            self.cmb_ocr_state,
+            self.cmb_folder,
+            self.cmb_sync,
+        ):
+            cmb.setCurrentIndex(0)
+        self.txt_date_from.clear()
+        self.txt_date_to.clear()
+        self.txt_quick.clear()
+        self._page = 1
+        self.reload(refresh_filters=False)
+
+    def _select_preset_on_combos(self, preset: dict[str, object]) -> None:
+        def _select(cmb: QComboBox, val: object) -> None:
+            if val is None:
+                return
+            idx = cmb.findData(val)
+            if idx >= 0:
+                cmb.blockSignals(True)
+                cmb.setCurrentIndex(idx)
+                cmb.blockSignals(False)
+
+        _select(self.cmb_project, preset.get("project_id"))
+        _select(self.cmb_doc_type, preset.get("doc_type"))
+        _select(self.cmb_issuer, preset.get("issuer_name"))
+        _select(self.cmb_group, preset.get("document_group"))
+        _select(self.cmb_review, preset.get("review_status"))
+        _select(self.cmb_pdf_type, preset.get("pdf_type"))
+        _select(self.cmb_ocr_state, preset.get("ocr_state"))
+        _select(self.cmb_folder, preset.get("folder_id"))
+        _select(self.cmb_sync, preset.get("file_sync_state"))
+
+    def apply_preset_filter(self, preset: dict[str, object]) -> None:
+        for cmb in (
+            self.cmb_project,
+            self.cmb_doc_type,
+            self.cmb_issuer,
+            self.cmb_signer,
+            self.cmb_group,
+            self.cmb_review,
+            self.cmb_pdf_type,
+            self.cmb_ocr_state,
+            self.cmb_folder,
+            self.cmb_sync,
+        ):
+            cmb.blockSignals(True)
+            cmb.setCurrentIndex(0)
+            cmb.blockSignals(False)
+        self.txt_quick.setText(str(preset.get("quick_search") or ""))
+        self._pending_preset = dict(preset)
+        self._select_preset_on_combos(preset)
+        self._page = 1
+        self.reload(refresh_filters=True)
+
+    def _on_manual_refresh(self) -> None:
+        self._filter_options_dirty = True
+        self.reload(refresh_filters=True)
+
+    def reload(self, *, refresh_filters: bool | None = None) -> None:
+        """Load filter options and up to 100 catalog rows asynchronously on QThreadPool."""
+        effective_page_size = max(1, min(self.MAX_PAGE_SIZE, int(self._page_size or self.MAX_PAGE_SIZE)))
+        self._page_size = effective_page_size
+        req_page = max(1, int(self._page))
+        req_sort_by = self._sort_by
+        req_sort_desc = self._sort_desc
+        req_filter = self.current_filter()
+        req_preset = dict(self._pending_preset) if self._pending_preset is not None else None
+        need_opts = self._filter_options_dirty if refresh_filters is None else bool(refresh_filters)
+
+        def _work() -> tuple[
+            dict[str, Any] | None,
+            list[DocumentRecord],
+            int,
+            dict[int, str],
+            int,
+        ]:
+            opts = self.doc_service.get_filter_options() if need_opts else None
+            rows, total, proj_map = self.doc_service.list_documents(
+                req_filter,
+                page=req_page,
+                page_size=effective_page_size,
+                sort_by=req_sort_by,
+                sort_desc=req_sort_desc,
+            )
+            total_pages = max(1, (total + effective_page_size - 1) // effective_page_size)
+            final_page = min(req_page, total_pages)
+            if final_page != req_page:
+                rows, total, proj_map = self.doc_service.list_documents(
+                    req_filter,
+                    page=final_page,
+                    page_size=effective_page_size,
+                    sort_by=req_sort_by,
+                    sort_desc=req_sort_desc,
+                )
+            return opts, rows, total, proj_map, final_page
+
+        def _on_done(
+            payload: tuple[
+                dict[str, Any] | None,
+                list[DocumentRecord],
+                int,
+                dict[int, str],
+                int,
+            ],
+        ) -> None:
+            opts, rows, total, proj_map, final_page = payload
+            with suspend_widget_updates(self.table):
+                if opts is not None:
+                    self._apply_filter_options_dict(opts)
+                if req_preset is not None:
+                    self._select_preset_on_combos(req_preset)
+                    self._pending_preset = None
+                self._total = total
+                self._page = final_page
+                total_pages = max(1, (total + effective_page_size - 1) // effective_page_size)
+                offset = (final_page - 1) * effective_page_size
+                self.model.update_data(rows[: self.MAX_PAGE_SIZE], proj_map, row_offset=offset)
+                self.lbl_count.setText(f"Tổng: {total} văn bản")
+                self.lbl_page.setText(f"Trang {final_page} / {total_pages}")
+                self.btn_prev_page.setEnabled(final_page > 1)
+                self.btn_next_page.setEnabled(final_page < total_pages)
+            self.data_loaded.emit()
+
+        self._task_slot.submit(_work, _on_done)
+
+    def _on_apply_filters(self) -> None:
+        self._pending_preset = None
+        self._page = 1
+        self.reload(refresh_filters=False)
+
+    def _on_page_size_changed(self) -> None:
+        chosen = int(self.cmb_page_size.currentData() or self.MAX_PAGE_SIZE)
+        self._page_size = max(1, min(self.MAX_PAGE_SIZE, chosen))
+        self._page = 1
+        self.reload(refresh_filters=False)
+
+    def _prev_page(self) -> None:
+        if self._page > 1:
+            self._page -= 1
+            self.reload(refresh_filters=False)
+
+    def _next_page(self) -> None:
+        total_pages = max(1, (self._total + self._page_size - 1) // self._page_size)
+        if self._page < total_pages:
+            self._page += 1
+            self.reload(refresh_filters=False)
+
+    def _on_header_clicked(self, logical_index: int) -> None:
+        key = DocumentTableModel.COLUMN_SORT_KEYS.get(logical_index)
+        if not key:
+            return
+        if self._sort_by == key:
+            self._sort_desc = not self._sort_desc
+        else:
+            self._sort_by = key
+            self._sort_desc = False
+        self.table.horizontalHeader().setSortIndicator(
+            logical_index,
+            Qt.SortOrder.DescendingOrder if self._sort_desc else Qt.SortOrder.AscendingOrder,
+        )
+        self.reload(refresh_filters=False)
+
+    def _on_double_click(self, index: object) -> None:
+        row = getattr(index, "row", lambda: -1)()
+        doc = self.model.document_at(row)
+        if doc and doc.id is not None:
+            self.document_activated.emit(doc.id)
+
+    def selected_documents(self) -> list[int]:
+        checked = self.model.checked_document_ids()
+        if checked:
+            return checked
+        sel = self.table.selectionModel()
+        if sel is None:
+            return []
+        doc_ids: list[int] = []
+        for idx in sel.selectedRows():
+            d = self.model.document_at(idx.row())
+            if d and d.id is not None:
+                doc_ids.append(d.id)
+        return doc_ids
+
+    def _on_checked_count_changed(self, count: int) -> None:
+        if count > 0:
+            self.btn_summarize_ai.setText(f"✨ Tổng hợp ý chính (AI) ({count})")
+        else:
+            self.btn_summarize_ai.setText("✨ Tổng hợp ý chính (AI)")
+
+    def _on_summarize_ai_clicked(self) -> None:
+        target_ids = self.selected_documents()
+        if not target_ids:
+            QMessageBox.information(
+                self,
+                "Chưa chọn văn bản",
+                "Vui lòng tích chọn [✓] (hoặc chọn dòng) ít nhất 1 văn bản để Tổng hợp ý chính (AI).",
+            )
+            return
+        self.summarize_requested.emit(target_ids)
+
+    def _show_context_menu(self, pos: object) -> None:
+        idx = self.table.indexAt(pos)  # type: ignore[arg-type]
+        if not idx.isValid():
+            return
+        doc = self.model.document_at(idx.row())
+        if doc is None or doc.id is None:
+            return
+        selected_ids = self.selected_documents() or [doc.id]
+
+        menu = QMenu(self)
+        act_detail = menu.addAction("Xem chi tiết văn bản")
+        act_open_pdf = menu.addAction("Mở file PDF")
+        act_open_dir = menu.addAction("Mở thư mục chứa PDF")
+        menu.addSeparator()
+        act_copy_num = menu.addAction("Sao chép Số văn bản")
+        act_copy_sum = menu.addAction("Sao chép Trích yếu")
+        act_copy_rcpt = menu.addAction("Sao chép Kính gửi")
+        menu.addSeparator()
+        act_ocr = menu.addAction(f"OCR toàn bộ trang ({len(selected_ids)} văn bản)")
+        act_extract = menu.addAction(f"Trích xuất lại metadata ({len(selected_ids)} văn bản)")
+        act_summarize = menu.addAction(f"✨ Tổng hợp ý chính AI ({len(selected_ids)} văn bản)")
+        act_rename = menu.addAction(f"Đổi tên file chuẩn ({len(selected_ids)} văn bản)")
+        menu.addSeparator()
+        act_delete = menu.addAction(f"Xóa khỏi CSDL ({len(selected_ids)} văn bản)")
+
+        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))  # type: ignore[arg-type]
+        if chosen is None:
+            return
+        if chosen == act_detail:
+            self.document_activated.emit(doc.id)
+        elif chosen == act_open_pdf:
+            ok, msg = self.doc_service.open_pdf_external(doc.file_path)
+            if not ok:
+                QMessageBox.warning(self, "Không thể mở PDF", msg)
+        elif chosen == act_open_dir:
+            ok, msg = self.doc_service.open_containing_folder(doc.file_path)
+            if not ok:
+                QMessageBox.warning(self, "Không thể mở thư mục", msg)
+        elif chosen == act_copy_num:
+            QApplication.clipboard().setText(doc.doc_number or "")
+        elif chosen == act_copy_sum:
+            QApplication.clipboard().setText(doc.summary or "")
+        elif chosen == act_copy_rcpt:
+            QApplication.clipboard().setText(doc.recipients_to or "")
+        elif chosen == act_ocr:
+            self.ocr_requested.emit(selected_ids)
+        elif chosen == act_extract:
+            self.extract_requested.emit(selected_ids)
+        elif chosen == act_summarize:
+            self.summarize_requested.emit(selected_ids)
+        elif chosen == act_rename:
+            self.rename_requested.emit(selected_ids)
+        elif chosen == act_delete:
+            self.delete_requested.emit(selected_ids)
+
+    def current_page_document_ids(self) -> list[int]:
+        ids: list[int] = []
+        for r in range(self.model.rowCount()):
+            d = self.model.document_at(r)
+            if d is not None and d.id is not None:
+                ids.append(d.id)
+        return ids
+
+    def _on_rename_std_clicked(self) -> None:
+        target_ids = self.selected_documents() or self.current_page_document_ids()
+        if not target_ids:
+            QMessageBox.information(
+                self,
+                "Chưa có tài liệu",
+                "Vui lòng chọn ít nhất một tài liệu (hoặc tải danh sách tài liệu) để đổi tên chuẩn.",
+            )
+            return
+        self.rename_requested.emit(target_ids)
+
+    def _on_delete_clicked(self) -> None:
+        selected_ids = self.selected_documents()
+        if not selected_ids:
+            QMessageBox.information(
+                self,
+                "Chưa chọn tài liệu",
+                "Vui lòng chọn ít nhất một tài liệu trong danh sách để xóa khỏi CSDL.",
+            )
+            return
+        self.delete_requested.emit(selected_ids)

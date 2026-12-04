@@ -1,0 +1,1070 @@
+"""3-pane 'Review & Liên kết VB' split-view screen:
+(Left) Filterable document list with reply status badges (Đã trả lời / Chờ xử lý / Quá hạn),
+(Center) High-res PDF viewer + editable metadata & executive summary card,
+(Right) Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời) with 1-click document jumping.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pdf_doc_manager.application.document_service import (
+    DocumentDetailBundle,
+    DocumentFilter,
+    DocumentService,
+)
+from pdf_doc_manager.application.review_service import ReviewService
+from pdf_doc_manager.application.summary_service import format_list_for_display
+from pdf_doc_manager.constants import (
+    DOC_DIRECTIONS,
+    REPLY_STATUS_NO_ACTION,
+    REPLY_STATUS_OVERDUE,
+    REPLY_STATUS_PENDING,
+    REPLY_STATUS_REPLIED,
+    REPLY_STATUSES,
+    URGENCY_LEVELS,
+)
+from pdf_doc_manager.domain.enums import ReviewStatus
+from pdf_doc_manager.domain.models import DocumentRecord, FieldTrace, Project
+from pdf_doc_manager.infrastructure.extraction.date_parser import (
+    format_date_ddmmyyyy,
+    parse_user_date_input,
+)
+from pdf_doc_manager.infrastructure.extraction.reference_linker import (
+    RELATION_LABELS_VI,
+    ReferenceChainSummary,
+    ReferenceLinker,
+)
+from pdf_doc_manager.ui.labels_vi import (
+    DOSSIER_GROUPS_VI,
+    FIELD_LABELS_VI,
+    TEXT_SOURCE_LABELS,
+    WARNING_LABELS_VI,
+    label_review_status,
+    label_warning,
+)
+from pdf_doc_manager.ui.widgets.pdf_viewer import LruPdfPageImageCache, PdfViewerWidget
+from pdf_doc_manager.ui.workers.async_runner import (
+    MAX_UI_BATCH_ROWS,
+    UiTaskSlot,
+    suspend_widget_updates,
+)
+
+REPLY_BADGE_COLORS: dict[str, tuple[str, str]] = {
+    REPLY_STATUS_REPLIED: ("#DCFCE7", "#166534"),
+    REPLY_STATUS_PENDING: ("#FEF3C7", "#92400E"),
+    REPLY_STATUS_OVERDUE: ("#FEE2E2", "#991B1B"),
+    REPLY_STATUS_NO_ACTION: ("#F1F5F9", "#475569"),
+}
+
+
+class ReviewView(QWidget):
+    """3-pane Review & Reference Chain workbench:
+    Left: Document queue with Reply Status badges | Center: PDF + Metadata & Summary | Right: Reference Chain.
+    """
+
+    MAX_QUEUE_BATCH = MAX_UI_BATCH_ROWS
+
+    review_updated = Signal()
+    extract_requested = Signal(int)
+    ai_extract_requested = Signal(list)
+    summarize_requested = Signal(list)
+    data_loaded = Signal()
+
+    def __init__(
+        self,
+        doc_service: DocumentService,
+        review_service: ReviewService,
+        projects_provider: object,  # callable returning list[Project]
+        parent: QWidget | None = None,
+        *,
+        page_cache: LruPdfPageImageCache | None = None,
+        reference_linker: ReferenceLinker | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.doc_service = doc_service
+        self.review_service = review_service
+        self.projects_provider = projects_provider
+        self.reference_linker = reference_linker or ReferenceLinker(doc_service.db)
+        self._queue_slot = UiTaskSlot(self)
+        self._detail_slot = UiTaskSlot(self)
+        self._queue: list[DocumentRecord] = []
+        self._cached_projects: list[Project] = []
+        self._current_doc: DocumentRecord | None = None
+        self._current_chain: ReferenceChainSummary | None = None
+        self._field_editors: dict[str, QWidget] = {}
+        self._field_boxes: dict[str, QFrame] = {}
+        self._lock_buttons: dict[str, QPushButton] = {}
+        self._raw_labels: dict[str, QLabel] = {}
+        self._page_buttons: dict[str, QPushButton] = {}
+        self._field_traces: dict[str, FieldTrace] = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        lbl = QLabel("Review & Liên kết Văn bản (Hỏi – Trả lời & Căn cứ)")
+        lbl.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
+        hdr.addWidget(lbl)
+        hdr.addStretch(1)
+        self.btn_relink_all = QPushButton("🔗 Quét & Liên kết chuỗi VB")
+        self.btn_relink_all.setToolTip(
+            "Trích xuất lại toàn bộ số văn bản viện dẫn (Căn cứ / Phúc đáp / Kèm theo) và tự đánh dấu Đã trả lời"
+        )
+        self.btn_refresh = QPushButton("Làm mới danh sách")
+        hdr.addWidget(self.btn_relink_all)
+        hdr.addWidget(self.btn_refresh)
+        root.addLayout(hdr)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        root.addWidget(splitter, 1)
+
+        # ------------------------------------------------------------------
+        # LEFT PANE: Filterable document list with Reply Status badges
+        # ------------------------------------------------------------------
+        left_w = QWidget()
+        left_l = QVBoxLayout(left_w)
+        left_l.setContentsMargins(0, 0, 0, 0)
+        left_l.setSpacing(6)
+
+        self.txt_queue_search = QLineEdit()
+        self.txt_queue_search.setPlaceholderText("Lọc nhanh số VB, trích yếu...")
+
+        self.cmb_status_filter = QComboBox()
+        self.cmb_status_filter.addItem("Tất cả cần rà soát", None)
+        self.cmb_status_filter.addItem("Tất cả văn bản (Toàn CSDL)", "__ALL__")
+        self.cmb_status_filter.addItem("Bắt buộc kiểm tra (REVIEW_REQUIRED)", "REVIEW_REQUIRED")
+        self.cmb_status_filter.addItem("Cần rà soát (NEEDS_REVIEW)", "NEEDS_REVIEW")
+        self.cmb_status_filter.addItem("Lỗi xử lý (ERROR)", "ERROR")
+
+        self.cmb_reply_filter = QComboBox()
+        self.cmb_reply_filter.addItem("Tất cả trạng thái trả lời", None)
+        for rs in REPLY_STATUSES:
+            self.cmb_reply_filter.addItem(f"Trạng thái: {rs}", rs)
+
+        self.cmb_warning_filter = QComboBox()
+        self.cmb_warning_filter.addItem("Tất cả cảnh báo", None)
+        for code, wlabel in WARNING_LABELS_VI.items():
+            self.cmb_warning_filter.addItem(wlabel, code)
+
+        self.lbl_queue_count = QLabel("0 hồ sơ cần rà soát")
+        self.lbl_queue_count.setStyleSheet("font-weight: 600; color: #B06000;")
+        self.list_queue = QListWidget()
+        self.btn_ai_reextract_batch = QPushButton("Trích xuất AI nhóm Bắt buộc kiểm tra")
+        self.btn_ai_reextract_batch.setToolTip(
+            "Dùng Gemini Vision AI trích xuất lại toàn bộ hồ sơ đang gắn cờ REVIEW_REQUIRED"
+        )
+        self.btn_ai_reextract_batch.setEnabled(False)
+
+        left_l.addWidget(self.txt_queue_search)
+        left_l.addWidget(self.cmb_status_filter)
+        left_l.addWidget(self.cmb_reply_filter)
+        left_l.addWidget(self.cmb_warning_filter)
+        left_l.addWidget(self.lbl_queue_count)
+        left_l.addWidget(self.list_queue, 1)
+        left_l.addWidget(self.btn_ai_reextract_batch)
+        splitter.addWidget(left_w)
+
+        # ------------------------------------------------------------------
+        # CENTER PANE: High-res PDF Viewer + Editable Metadata & Executive Summary Card
+        # ------------------------------------------------------------------
+        center_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.pdf_viewer = PdfViewerWidget(self.doc_service, page_cache=page_cache)
+        center_splitter.addWidget(self.pdf_viewer)
+
+        # Editable metadata + Executive summary tabs beneath PDF viewer
+        self.center_editor_pane = QWidget()
+        ce_l = QVBoxLayout(self.center_editor_pane)
+        ce_l.setContentsMargins(0, 4, 0, 0)
+        ce_l.setSpacing(6)
+
+        self.lbl_doc_info = QLabel("Chọn một văn bản bên trái để rà soát và xem chuỗi liên kết.")
+        self.lbl_doc_info.setWordWrap(True)
+        self.lbl_doc_info.setStyleSheet("font-weight: 600; color: #1B3A5C; padding: 4px;")
+        ce_l.addWidget(self.lbl_doc_info)
+
+        self.lbl_warnings = QLabel("")
+        self.lbl_warnings.setWordWrap(True)
+        self.lbl_warnings.setStyleSheet(
+            "background-color: #FEF7E0; color: #92400E; border: 1px solid #FDE68A; "
+            "border-radius: 4px; padding: 6px;"
+        )
+        self.lbl_warnings.hide()
+        ce_l.addWidget(self.lbl_warnings)
+
+        self.center_tabs = QTabWidget()
+
+        # Tab 1: Editable Metadata + Field Locking
+        meta_tab = QWidget()
+        mt_l = QVBoxLayout(meta_tab)
+        mt_l.setContentsMargins(4, 4, 4, 4)
+        mt_l.setSpacing(4)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.form_container = QWidget()
+        self.form_layout = QVBoxLayout(self.form_container)
+        self.form_layout.setContentsMargins(4, 4, 4, 4)
+        self.form_layout.setSpacing(8)
+        scroll.setWidget(self.form_container)
+        mt_l.addWidget(scroll, 1)
+        self._build_field_rows()
+        self.center_tabs.addTab(meta_tab, "Metadata & Khóa trường")
+
+        # Tab 2: Executive Summary Card
+        summary_tab = QWidget()
+        st_l = QVBoxLayout(summary_tab)
+        st_l.setContentsMargins(8, 8, 8, 8)
+        st_l.setSpacing(8)
+
+        badge_row = QHBoxLayout()
+        self.lbl_exec_urgency = QLabel("Độ khẩn: —")
+        self.lbl_exec_urgency.setStyleSheet(
+            "padding: 3px 8px; border-radius: 4px; background: #F1F5F9; font-weight: 600;"
+        )
+        self.lbl_exec_direction = QLabel("Chiều VB: —")
+        self.lbl_exec_direction.setStyleSheet(
+            "padding: 3px 8px; border-radius: 4px; background: #EFF6FF; color: #1E40AF; font-weight: 600;"
+        )
+        self.btn_summarize_current = QPushButton("✨ Tổng hợp ý chính (AI)")
+        self.btn_summarize_current.setProperty("primary", True)
+        badge_row.addWidget(self.lbl_exec_urgency)
+        badge_row.addWidget(self.lbl_exec_direction)
+        badge_row.addStretch(1)
+        badge_row.addWidget(self.btn_summarize_current)
+        st_l.addLayout(badge_row)
+
+        self.txt_exec_summary = QPlainTextEdit()
+        self.txt_exec_summary.setReadOnly(True)
+        self.txt_exec_summary.setPlaceholderText(
+            "Chưa có tóm tắt điều hành. Bấm '✨ Tổng hợp ý chính (AI)' để trích xuất ý chính, yêu cầu & thời hạn."
+        )
+        self.txt_exec_summary.setFixedHeight(78)
+        st_l.addWidget(QLabel("<b>Tóm tắt ý chính cho Lãnh đạo Ban QLDA:</b>"))
+        st_l.addWidget(self.txt_exec_summary)
+
+        self.lbl_exec_requests = QLabel("<b>Yêu cầu / Quyết định chính:</b> —")
+        self.lbl_exec_requests.setWordWrap(True)
+        self.lbl_exec_deadlines = QLabel("<b>Thời hạn / Đơn vị thực hiện:</b> —")
+        self.lbl_exec_deadlines.setWordWrap(True)
+        st_l.addWidget(self.lbl_exec_requests)
+        st_l.addWidget(self.lbl_exec_deadlines)
+        st_l.addStretch(1)
+        self.center_tabs.addTab(summary_tab, "✨ Tóm tắt điều hành (AI)")
+
+        ce_l.addWidget(self.center_tabs, 1)
+
+        # Compact action buttons grid directly inside center_editor_pane (keeps QA grid check intact!)
+        act_bar = QGridLayout()
+        act_bar.setSpacing(6)
+        self.btn_save = QPushButton("Lưu chỉnh sửa")
+        self.btn_verify = QPushButton("✓ Duyệt đạt")
+        self.btn_verify.setProperty("primary", True)
+        self.btn_needs_review = QPushButton("Rà soát tiếp")
+        self.btn_reextract = QPushButton("Trích xuất lại")
+        self.btn_ai_reextract = QPushButton("Trích xuất lại bằng AI")
+        self.btn_ai_reextract.setToolTip(
+            "Gửi vùng Header Trang 1 + Chữ ký Trang cuối tới Gemini Vision AI (giữ nguyên các trường đã khóa LOCK)"
+        )
+        act_bar.addWidget(self.btn_save, 0, 0)
+        act_bar.addWidget(self.btn_verify, 0, 1)
+        act_bar.addWidget(self.btn_needs_review, 1, 0)
+        act_bar.addWidget(self.btn_reextract, 1, 1)
+        act_bar.addWidget(self.btn_ai_reextract, 2, 0, 1, 2)
+        ce_l.addLayout(act_bar)
+
+        center_splitter.addWidget(self.center_editor_pane)
+        center_splitter.setSizes([380, 310])
+        splitter.addWidget(center_splitter)
+
+        # ------------------------------------------------------------------
+        # RIGHT PANE: Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)
+        # ------------------------------------------------------------------
+        self.right_pane = QWidget()
+        right_l = QVBoxLayout(self.right_pane)
+        right_l.setContentsMargins(0, 0, 0, 0)
+        right_l.setSpacing(8)
+
+        lbl_chain_title = QLabel("Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)")
+        lbl_chain_title.setStyleSheet("font-size: 10.5pt; font-weight: 700; color: #1B3A5C;")
+        lbl_chain_title.setWordWrap(True)
+        right_l.addWidget(lbl_chain_title)
+
+        # Quick Response Status & Direction Tracker card
+        gb_track = QGroupBox("Theo dõi phản hồi & Phân loại chiều VB")
+        gt_l = QGridLayout(gb_track)
+        gt_l.setSpacing(6)
+        self.cmb_reply_status = QComboBox()
+        self.cmb_reply_status.addItems(list(REPLY_STATUSES))
+        self.cmb_direction = QComboBox()
+        self.cmb_direction.addItem("(Chưa phân loại)", "")
+        for d_lbl in DOC_DIRECTIONS:
+            self.cmb_direction.addItem(d_lbl, d_lbl)
+        self.cmb_urgency = QComboBox()
+        self.cmb_urgency.addItem("(Chưa phân loại)", "")
+        for u_lbl in URGENCY_LEVELS:
+            self.cmb_urgency.addItem(u_lbl, u_lbl)
+        self.btn_save_reply_status = QPushButton("Cập nhật trạng thái")
+        gt_l.addWidget(QLabel("Trạng thái:"), 0, 0)
+        gt_l.addWidget(self.cmb_reply_status, 0, 1)
+        gt_l.addWidget(QLabel("Chiều VB:"), 1, 0)
+        gt_l.addWidget(self.cmb_direction, 1, 1)
+        gt_l.addWidget(QLabel("Độ khẩn:"), 2, 0)
+        gt_l.addWidget(self.cmb_urgency, 2, 1)
+        gt_l.addWidget(self.btn_save_reply_status, 3, 0, 1, 2)
+        right_l.addWidget(gb_track)
+
+        # Parent References (Căn cứ / Được trả lời)
+        self.lbl_parents_hdr = QLabel("⬆ Văn bản gốc / Căn cứ / Được phúc đáp (0)")
+        self.lbl_parents_hdr.setStyleSheet("font-weight: 600; color: #0F4C75;")
+        self.list_parent_refs = QListWidget()
+        self.list_parent_refs.setToolTip("Bấm vào văn bản để nhảy nhanh sang văn bản gốc / căn cứ")
+        right_l.addWidget(self.lbl_parents_hdr)
+        right_l.addWidget(self.list_parent_refs, 1)
+
+        # Child Replies (Văn bản phúc đáp / Dẫn chiếu đến)
+        self.lbl_children_hdr = QLabel("⬇ Văn bản phúc đáp / Dẫn chiếu tới VB này (0)")
+        self.lbl_children_hdr.setStyleSheet("font-weight: 600; color: #166534;")
+        self.list_child_replies = QListWidget()
+        self.list_child_replies.setToolTip("Bấm vào văn bản để nhảy nhanh sang văn bản trả lời / liên quan")
+        right_l.addWidget(self.lbl_children_hdr)
+        right_l.addWidget(self.list_child_replies, 1)
+
+        # Unresolved Citations
+        self.lbl_unresolved_hdr = QLabel("⚠ Số hiệu viện dẫn chưa có trong CSDL (0)")
+        self.lbl_unresolved_hdr.setStyleSheet("font-weight: 600; color: #92400E;")
+        self.list_unresolved_refs = QListWidget()
+        self.list_unresolved_refs.setMaximumHeight(110)
+        right_l.addWidget(self.lbl_unresolved_hdr)
+        right_l.addWidget(self.list_unresolved_refs)
+
+        splitter.addWidget(self.right_pane)
+        splitter.setSizes([250, 560, 340])
+
+        # Signals
+        self.btn_refresh.clicked.connect(self.reload)
+        self.btn_relink_all.clicked.connect(self._relink_all_chains)
+        self.txt_queue_search.returnPressed.connect(self.reload)
+        self.cmb_status_filter.currentIndexChanged.connect(self.reload)
+        self.cmb_reply_filter.currentIndexChanged.connect(self.reload)
+        self.cmb_warning_filter.currentIndexChanged.connect(self.reload)
+        self.list_queue.currentRowChanged.connect(self._on_queue_row_changed)
+        self.btn_save.clicked.connect(self._save_edits)
+        self.btn_verify.clicked.connect(self._mark_verified)
+        self.btn_needs_review.clicked.connect(self._mark_needs_review)
+        self.btn_reextract.clicked.connect(self._reextract_current)
+        self.btn_ai_reextract.clicked.connect(self._reextract_current_ai)
+        self.btn_ai_reextract_batch.clicked.connect(self._reextract_review_required_ai)
+        self.btn_summarize_current.clicked.connect(self._summarize_current)
+        self.btn_save_reply_status.clicked.connect(self._save_reply_tracking)
+        self.list_parent_refs.itemClicked.connect(self._on_reference_item_clicked)
+        self.list_child_replies.itemClicked.connect(self._on_reference_item_clicked)
+
+        self._set_editor_enabled(False)
+
+    def is_loading(self) -> bool:
+        return (
+            self._queue_slot.is_loading()
+            or self._detail_slot.is_loading()
+            or self.pdf_viewer.is_rendering()
+        )
+
+    def shutdown_async(self) -> None:
+        self._queue_slot.shutdown()
+        self._detail_slot.shutdown()
+        self.pdf_viewer.shutdown_async()
+
+    def _build_field_rows(self) -> None:
+        field_specs = [
+            ("doc_number", "line"),
+            ("issue_date", "line"),
+            ("doc_type", "doc_type_combo"),
+            ("issuer_name", "line"),
+            ("signer_name", "line"),
+            ("summary", "text"),
+            ("recipients_to", "text"),
+            ("project", "project_combo"),
+            ("document_group", "group_combo"),
+        ]
+        for fname, kind in field_specs:
+            box = QFrame()
+            box.setFrameShape(QFrame.Shape.StyledPanel)
+            box.setStyleSheet(
+                "QFrame { background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 5px; }"
+            )
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(8, 6, 8, 6)
+            bl.setSpacing(4)
+
+            top_row = QHBoxLayout()
+            lbl_name = QLabel(f"<b>{FIELD_LABELS_VI.get(fname, fname)}</b>")
+            lbl_raw = QLabel("Gốc: —")
+            lbl_raw.setStyleSheet("color: #64748B; font-size: 8.5pt;")
+            lbl_raw.setWordWrap(True)
+
+            mini_btn_style = "QPushButton { padding: 3px 6px; font-size: 8.5pt; }"
+            btn_page = QPushButton("Tr.1")
+            btn_page.setMinimumWidth(44)
+            btn_page.setStyleSheet(mini_btn_style)
+            btn_page.setToolTip("Mở đúng trang PDF nguồn")
+            btn_lock = QPushButton("🔓 Chưa khóa")
+            btn_lock.setCheckable(True)
+            btn_lock.setStyleSheet(mini_btn_style)
+            btn_lock.setToolTip("Khóa/mở khóa trường để không bị ghi đè khi chạy lại OCR/Trích xuất")
+            btn_restore = QPushButton("↩ Gốc")
+            btn_restore.setMinimumWidth(52)
+            btn_restore.setStyleSheet(mini_btn_style)
+            btn_restore.setToolTip("Khôi phục giá trị trích xuất ban đầu")
+
+            top_row.addWidget(lbl_name)
+            top_row.addStretch(1)
+            top_row.addWidget(btn_page)
+            top_row.addWidget(btn_lock)
+            top_row.addWidget(btn_restore)
+            bl.addLayout(top_row)
+
+            if kind == "line":
+                editor: QWidget = QLineEdit()
+            elif kind == "text":
+                ed = QPlainTextEdit()
+                ed.setFixedHeight(56)
+                editor = ed
+            elif kind == "doc_type_combo":
+                cmb = QComboBox()
+                cmb.setEditable(True)
+                cmb.addItems(
+                    [
+                        "",
+                        "Quyết định",
+                        "Công văn",
+                        "Tờ trình",
+                        "Báo cáo",
+                        "Thông báo",
+                        "Biên bản",
+                        "Biên bản nghiệm thu",
+                        "Hợp đồng",
+                        "Phụ lục hợp đồng",
+                        "Bản vẽ",
+                        "Chỉ dẫn kỹ thuật",
+                        "Dự toán / Bảng giá",
+                        "Hồ sơ mời thầu",
+                        "Hồ sơ dự thầu",
+                        "Báo cáo khảo sát",
+                        "Báo cáo thẩm tra",
+                        "Chứng chỉ / CO-CQ",
+                        "Kế hoạch",
+                        "Nghị quyết",
+                        "Chỉ thị",
+                        "Hướng dẫn",
+                        "Giấy mời",
+                    ]
+                )
+                editor = cmb
+            elif kind == "project_combo":
+                cmb = QComboBox()
+                editor = cmb
+            else:
+                cmb = QComboBox()
+                cmb.addItem("", "")
+                cmb.addItems(DOSSIER_GROUPS_VI)
+                editor = cmb
+
+            bl.addWidget(editor)
+            bl.addWidget(lbl_raw)
+            self.form_layout.addWidget(box)
+
+            self._field_editors[fname] = editor
+            self._field_boxes[fname] = box
+            self._lock_buttons[fname] = btn_lock
+            self._raw_labels[fname] = lbl_raw
+            self._page_buttons[fname] = btn_page
+
+            btn_lock.clicked.connect(lambda checked, fn=fname: self._toggle_lock(fn, checked))
+            btn_restore.clicked.connect(lambda _=False, fn=fname: self._restore_field(fn))
+            btn_page.clicked.connect(lambda _=False, fn=fname: self._jump_to_field_page(fn))
+
+    def _set_editor_enabled(self, enabled: bool) -> None:
+        for w in self._field_editors.values():
+            w.setEnabled(enabled)
+        for b in self._lock_buttons.values():
+            b.setEnabled(enabled)
+        self.btn_save.setEnabled(enabled)
+        self.btn_verify.setEnabled(enabled)
+        self.btn_needs_review.setEnabled(enabled)
+        self.btn_reextract.setEnabled(enabled)
+        self.btn_ai_reextract.setEnabled(enabled)
+        self.btn_summarize_current.setEnabled(enabled)
+        self.cmb_reply_status.setEnabled(enabled)
+        self.cmb_direction.setEnabled(enabled)
+        self.cmb_urgency.setEnabled(enabled)
+        self.btn_save_reply_status.setEnabled(enabled)
+
+    def _apply_project_combo(self, projects: list[Project]) -> None:
+        self._cached_projects = list(projects)
+        cmb = self._field_editors["project"]
+        assert isinstance(cmb, QComboBox)
+        cur = cmb.currentData()
+        cmb.blockSignals(True)
+        cmb.clear()
+        cmb.addItem("(Chưa gán dự án)", None)
+        for p in projects:
+            cmb.addItem(f"{p.code} — {p.name}", p.id)
+        idx = cmb.findData(cur)
+        cmb.setCurrentIndex(idx if idx >= 0 else 0)
+        cmb.blockSignals(False)
+
+    def _refresh_project_combo(self) -> None:
+        projects: list[Project] = self.projects_provider()  # type: ignore[operator]
+        self._apply_project_combo(projects)
+
+    def reload(self) -> None:
+        """Load review/correspondence queue (<= 100 rows) + selected document & reference chain asynchronously."""
+        prev_doc_id = self._current_doc.id if self._current_doc else None
+        st = self.cmb_status_filter.currentData()
+        reply_st = self.cmb_reply_filter.currentData()
+        wc = self.cmb_warning_filter.currentData()
+        qtxt = self.txt_queue_search.text().strip() or None
+        self._detail_slot.cancel_pending()
+
+        def _work() -> tuple[
+            list[Project],
+            list[DocumentRecord],
+            int,
+            int,
+            DocumentDetailBundle | None,
+            ReferenceChainSummary | None,
+        ]:
+            projects: list[Project] = self.projects_provider()  # type: ignore[operator]
+            if st == "__ALL__" or reply_st is not None or qtxt is not None:
+                doc_filter = DocumentFilter(
+                    review_status=(None if st in (None, "__ALL__") else str(st)),
+                    reply_status=str(reply_st) if reply_st else None,
+                    warning_code=str(wc) if wc else None,
+                    quick_search=qtxt,
+                )
+                docs, total, _ = self.doc_service.list_documents(
+                    doc_filter,
+                    page=1,
+                    page_size=self.MAX_QUEUE_BATCH,
+                    sort_by="issue_date",
+                    sort_desc=True,
+                )
+            else:
+                docs, total, _ = self.review_service.list_review_queue(
+                    status_filter=st,
+                    warning_code=wc,
+                    page=1,
+                    page_size=self.MAX_QUEUE_BATCH,
+                )
+            docs = docs[: self.MAX_QUEUE_BATCH]
+            restore_row = 0 if docs else -1
+            if prev_doc_id is not None:
+                for idx, d in enumerate(docs):
+                    if d.id == prev_doc_id:
+                        restore_row = idx
+                        break
+            selected_bundle: DocumentDetailBundle | None = None
+            selected_chain: ReferenceChainSummary | None = None
+            if restore_row >= 0 and docs[restore_row].id is not None:
+                target_id = int(docs[restore_row].id)
+                selected_bundle = self.doc_service.get_document_detail(target_id)
+                selected_chain = self.reference_linker.get_reference_chain(target_id)
+            return projects, docs, total, restore_row, selected_bundle, selected_chain
+
+        def _on_done(
+            payload: tuple[
+                list[Project],
+                list[DocumentRecord],
+                int,
+                int,
+                DocumentDetailBundle | None,
+                ReferenceChainSummary | None,
+            ],
+        ) -> None:
+            projects, docs, total, restore_row, selected_bundle, selected_chain = payload
+            with suspend_widget_updates(self.list_queue, self.center_editor_pane, self.right_pane):
+                self._apply_project_combo(projects)
+                self._queue = docs
+                if total > len(docs):
+                    self.lbl_queue_count.setText(
+                        f"{total} hồ sơ (hiển thị {len(docs)} dòng đầu)"
+                    )
+                else:
+                    self.lbl_queue_count.setText(f"{total} hồ sơ")
+                req_count = sum(
+                    1
+                    for d in docs
+                    if d.review_status == ReviewStatus.REVIEW_REQUIRED and d.id is not None
+                )
+                self.btn_ai_reextract_batch.setEnabled(req_count > 0)
+                self.btn_ai_reextract_batch.setText(
+                    f"Trích xuất AI nhóm Bắt buộc kiểm tra ({req_count})"
+                    if req_count > 0
+                    else "Trích xuất AI nhóm Bắt buộc kiểm tra"
+                )
+
+                self.list_queue.blockSignals(True)
+                self.list_queue.clear()
+                for d in docs:
+                    pct = int(round(d.overall_confidence * 100))
+                    r_badge = d.reply_status or REPLY_STATUS_PENDING
+                    urg_prefix = (
+                        f"[{d.urgency_level.upper()}] "
+                        if d.urgency_level in ("Hỏa tốc", "Thượng khẩn", "Khẩn")
+                        else ""
+                    )
+                    txt = (
+                        f"{urg_prefix}{d.doc_number or '(Chưa có số)'} • [{r_badge}]\n"
+                        f"{label_review_status(d.review_status.value)} {pct}% | {d.file_name}"
+                    )
+                    item = QListWidgetItem(txt)
+                    item.setData(Qt.ItemDataRole.UserRole, d.id)
+                    bg_hex, fg_hex = REPLY_BADGE_COLORS.get(r_badge, ("#FFFFFF", "#1E293B"))
+                    if r_badge in (REPLY_STATUS_REPLIED, REPLY_STATUS_OVERDUE):
+                        item.setBackground(QBrush(QColor(bg_hex)))
+                        item.setForeground(QBrush(QColor(fg_hex)))
+                    self.list_queue.addItem(item)
+                if restore_row >= 0:
+                    self.list_queue.setCurrentRow(restore_row)
+                self.list_queue.blockSignals(False)
+
+                if restore_row >= 0 and selected_bundle is not None:
+                    self._load_document(
+                        selected_bundle.document,
+                        chain=selected_chain,
+                        refresh_projects=False,
+                    )
+                else:
+                    self._current_doc = None
+                    self._current_chain = None
+                    self.lbl_doc_info.setText("Không có văn bản nào khớp bộ lọc.")
+                    self.lbl_warnings.hide()
+                    self.pdf_viewer.clear_view("Không có văn bản để hiển thị.")
+                    self._render_reference_chain(None)
+                    self._set_editor_enabled(False)
+            self.data_loaded.emit()
+
+        self._queue_slot.submit(_work, _on_done)
+
+    def open_document_by_id(self, document_id: int) -> None:
+        """Jump directly to `document_id` (used when clicking a linked parent/reply document)."""
+        bundle = self.doc_service.get_document_detail(document_id)
+        if bundle is None:
+            QMessageBox.warning(self, "Không tìm thấy", f"Không tìm thấy văn bản #{document_id}.")
+            return
+        chain = self.reference_linker.get_reference_chain(document_id)
+        # Highlight in left queue if present
+        for idx, d in enumerate(self._queue):
+            if d.id == document_id:
+                self.list_queue.blockSignals(True)
+                self.list_queue.setCurrentRow(idx)
+                self.list_queue.blockSignals(False)
+                break
+        self._load_document(bundle.document, chain=chain, refresh_projects=False)
+
+    def _on_queue_row_changed(self, row: int) -> None:
+        if not (0 <= row < len(self._queue)):
+            return
+        doc_id = self._queue[row].id
+        if doc_id is None:
+            return
+
+        def _work() -> tuple[DocumentDetailBundle | None, ReferenceChainSummary]:
+            return (
+                self.doc_service.get_document_detail(doc_id),
+                self.reference_linker.get_reference_chain(doc_id),
+            )
+
+        def _on_done(payload: tuple[DocumentDetailBundle | None, ReferenceChainSummary]) -> None:
+            bundle, chain = payload
+            if bundle is None:
+                return
+            self._load_document(bundle.document, chain=chain, refresh_projects=False)
+            self.data_loaded.emit()
+
+        self._detail_slot.submit(_work, _on_done)
+
+    def _render_reference_chain(self, chain: ReferenceChainSummary | None) -> None:
+        self.list_parent_refs.clear()
+        self.list_child_replies.clear()
+        self.list_unresolved_refs.clear()
+        if chain is None:
+            self.lbl_parents_hdr.setText("⬆ Văn bản gốc / Căn cứ / Được phúc đáp (0)")
+            self.lbl_children_hdr.setText("⬇ Văn bản phúc đáp / Dẫn chiếu tới VB này (0)")
+            self.lbl_unresolved_hdr.setText("⚠ Số hiệu viện dẫn chưa có trong CSDL (0)")
+            return
+
+        self.lbl_parents_hdr.setText(
+            f"⬆ Văn bản gốc / Căn cứ / Được phúc đáp ({len(chain.parent_references)})"
+        )
+        for entry in chain.parent_references:
+            rel_lbl = RELATION_LABELS_VI.get(entry.relation_type, entry.relation_type)
+            label = (
+                f"[{rel_lbl}] {entry.linked_doc_number or entry.cited_doc_number}"
+                f" ({entry.linked_issue_date or '—'})\n"
+                f"{(entry.linked_summary or '')[:100]}"
+            )
+            it = QListWidgetItem(label)
+            it.setData(Qt.ItemDataRole.UserRole, entry.linked_doc_id)
+            it.setToolTip(entry.context or label)
+            self.list_parent_refs.addItem(it)
+
+        self.lbl_children_hdr.setText(
+            f"⬇ Văn bản phúc đáp / Dẫn chiếu tới VB này ({len(chain.child_replies)})"
+        )
+        for entry in chain.child_replies:
+            rel_lbl = RELATION_LABELS_VI.get(entry.relation_type, entry.relation_type)
+            label = (
+                f"[{rel_lbl}] {entry.linked_doc_number or '(Chưa có số)'}"
+                f" ({entry.linked_issue_date or '—'})\n"
+                f"{(entry.linked_summary or '')[:100]}"
+            )
+            it = QListWidgetItem(label)
+            it.setData(Qt.ItemDataRole.UserRole, entry.linked_doc_id)
+            it.setToolTip(entry.context or label)
+            it.setBackground(QBrush(QColor("#F0FDF4")))
+            self.list_child_replies.addItem(it)
+
+        self.lbl_unresolved_hdr.setText(
+            f"⚠ Số hiệu viện dẫn chưa có trong CSDL ({len(chain.unresolved_citations)})"
+        )
+        for entry in chain.unresolved_citations:
+            rel_lbl = RELATION_LABELS_VI.get(entry.relation_type, entry.relation_type)
+            it = QListWidgetItem(f"[{rel_lbl}] {entry.cited_doc_number}\n{entry.context[:90]}")
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.list_unresolved_refs.addItem(it)
+
+    def _on_reference_item_clicked(self, item: QListWidgetItem) -> None:
+        target_id = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(target_id, int):
+            self.open_document_by_id(target_id)
+
+    def _load_document(
+        self,
+        doc: DocumentRecord,
+        *,
+        chain: ReferenceChainSummary | None = None,
+        refresh_projects: bool = True,
+    ) -> None:
+        with suspend_widget_updates(self.center_editor_pane, self.form_container, self.right_pane):
+            self._current_doc = doc
+            self._current_chain = chain
+            self._set_editor_enabled(True)
+            if refresh_projects:
+                self._refresh_project_combo()
+
+            pct = int(round(doc.overall_confidence * 100))
+            r_badge = doc.reply_status or REPLY_STATUS_PENDING
+            self.lbl_doc_info.setText(
+                f"#{doc.id} | {doc.file_name} | {label_review_status(doc.review_status.value)} ({pct}%) | [{r_badge}]"
+            )
+            if doc.review_reasons:
+                warns = "; ".join(label_warning(w) for w in doc.review_reasons)
+                self.lbl_warnings.setText(f"⚠ Cảnh báo: {warns}")
+                self.lbl_warnings.show()
+            else:
+                self.lbl_warnings.hide()
+
+            # Executive summary card
+            self.lbl_exec_urgency.setText(f"Độ khẩn: {doc.urgency_level or 'Chưa phân loại'}")
+            self.lbl_exec_direction.setText(f"Chiều VB: {doc.direction or 'Chưa phân loại'}")
+            self.txt_exec_summary.setPlainText(doc.executive_summary or "")
+            reqs_txt = format_list_for_display(doc.key_requests_or_decisions) or "—"
+            dls_txt = format_list_for_display(doc.deadlines_or_assignees) or "—"
+            self.lbl_exec_requests.setText(f"<b>Yêu cầu / Quyết định chính:</b><br>{reqs_txt.replace(chr(10), '<br>')}")
+            self.lbl_exec_deadlines.setText(f"<b>Thời hạn / Đơn vị thực hiện:</b><br>{dls_txt.replace(chr(10), '<br>')}")
+
+            # Right pane tracker combos
+            idx_rs = self.cmb_reply_status.findText(r_badge)
+            self.cmb_reply_status.setCurrentIndex(max(0, idx_rs))
+            idx_dir = self.cmb_direction.findData(doc.direction or "")
+            self.cmb_direction.setCurrentIndex(max(0, idx_dir))
+            idx_urg = self.cmb_urgency.findData(doc.urgency_level or "")
+            self.cmb_urgency.setCurrentIndex(max(0, idx_urg))
+
+            if chain is None and doc.id is not None:
+                chain = self.reference_linker.get_reference_chain(doc.id)
+                self._current_chain = chain
+            self._render_reference_chain(chain)
+
+            locked_set = set(doc.locked_fields)
+            for fname, tr in doc.field_traces.items():
+                if tr.is_locked:
+                    locked_set.add(fname)
+
+            scalar_values: dict[str, str | None] = {
+                "doc_number": doc.doc_number,
+                "issue_date": doc.issue_date,
+                "doc_type": doc.doc_type,
+                "issuer_name": doc.issuer_name,
+                "signer_name": doc.signer_name,
+                "summary": doc.summary,
+                "recipients_to": doc.recipients_to,
+                "document_group": doc.document_group,
+            }
+
+            for fname, ed in self._field_editors.items():
+                if fname == "project":
+                    assert isinstance(ed, QComboBox)
+                    idx = ed.findData(doc.project_id)
+                    ed.setCurrentIndex(idx if idx >= 0 else 0)
+                elif isinstance(ed, QLineEdit):
+                    if fname == "issue_date":
+                        ed.setPlaceholderText("dd/mm/yyyy hoặc yyyy-mm-dd")
+                        ed.setText(format_date_ddmmyyyy(scalar_values.get(fname)) or "")
+                    else:
+                        ed.setText(scalar_values.get(fname) or "")
+                elif isinstance(ed, QPlainTextEdit):
+                    ed.setPlainText(scalar_values.get(fname) or "")
+                elif isinstance(ed, QComboBox):
+                    val = scalar_values.get(fname) or ""
+                    idx = ed.findText(val)
+                    if idx >= 0:
+                        ed.setCurrentIndex(idx)
+                    elif ed.isEditable():
+                        ed.setCurrentText(val)
+                    else:
+                        ed.setCurrentIndex(0)
+
+                trace: FieldTrace | None = doc.field_traces.get(fname)
+                if trace is not None:
+                    self._field_traces[fname] = trace
+                else:
+                    self._field_traces.pop(fname, None)
+
+                raw_val = trace.raw_extracted_value if trace else None
+                src_page = (trace.source_page or 1) if trace else 1
+                conf_txt = f"{int(round(trace.confidence_score * 100))}%" if trace else "—"
+                src_txt = (
+                    TEXT_SOURCE_LABELS.get(trace.text_source.value, trace.text_source.value)
+                    if trace
+                    else "—"
+                )
+                status_txt = (
+                    label_review_status(trace.review_status.value)
+                    if trace
+                    else "Chưa rõ"
+                )
+                extra_parts = [f"Trạng thái: {status_txt}", f"Tin cậy: {conf_txt}", f"Nguồn: {src_txt}"]
+                if trace and trace.preprocessing_profile:
+                    extra_parts.append(f"Profile: {trace.preprocessing_profile}")
+                if trace and len(trace.candidates) > 1:
+                    cands_txt = ", ".join(
+                        f"{c.get('value')} ({c.get('count', 1)})" for c in trace.candidates[:3]
+                    )
+                    extra_parts.append(f"Ứng viên: {cands_txt}")
+
+                self._raw_labels[fname].setText(
+                    f"Gốc: {raw_val or '—'} | " + " | ".join(extra_parts)
+                )
+                self._page_buttons[fname].setText(f"Tr.{src_page}")
+                self._page_buttons[fname].setProperty("source_page", src_page)
+
+                box = self._field_boxes.get(fname)
+                if box is not None:
+                    if trace is not None and trace.review_status == ReviewStatus.REVIEW_REQUIRED and not (fname in locked_set):
+                        box.setStyleSheet(
+                            "QFrame { background-color: #FFF8F8; border: 1.5px solid #F28B82; border-radius: 5px; }"
+                        )
+                    elif trace is not None and trace.review_status == ReviewStatus.NEEDS_REVIEW and not (fname in locked_set):
+                        box.setStyleSheet(
+                            "QFrame { background-color: #FFFDF5; border: 1.5px solid #FDE68A; border-radius: 5px; }"
+                        )
+                    else:
+                        box.setStyleSheet(
+                            "QFrame { background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 5px; }"
+                        )
+
+                is_locked = fname in locked_set
+                btn_lock = self._lock_buttons[fname]
+                btn_lock.setChecked(is_locked)
+                btn_lock.setText("🔒 Đang khóa" if is_locked else "🔓 Chưa khóa")
+
+        self.pdf_viewer.load_document(doc.id or 0, doc.file_path, doc.page_count, page=1)
+
+    def _save_reply_tracking(self) -> None:
+        if self._current_doc is None or self._current_doc.id is None:
+            return
+        doc_id = self._current_doc.id
+        new_rs = self.cmb_reply_status.currentText().strip() or REPLY_STATUS_PENDING
+        new_dir = str(self.cmb_direction.currentData() or "").strip() or None
+        new_urg = str(self.cmb_urgency.currentData() or "").strip() or None
+        self.doc_service.doc_repo.update_reply_status(
+            doc_id,
+            new_rs,
+            direction=new_dir,
+            urgency_level=new_urg,
+        )
+        self.review_updated.emit()
+        self.reload()
+
+    def _relink_all_chains(self) -> None:
+        stats = self.reference_linker.relink_all_documents()
+        self.review_updated.emit()
+        self.reload()
+        QMessageBox.information(
+            self,
+            "Hoàn tất liên kết chuỗi văn bản",
+            f"Đã quét {stats['documents_scanned']} văn bản:\n"
+            f"• Trích xuất {stats['citations_extracted']} lượt viện dẫn (Căn cứ / Phúc đáp / Kèm theo)\n"
+            f"• Khớp liên kết thành công: {stats['links_resolved']} liên kết\n"
+            f"• Tự động đánh dấu 'Đã trả lời': {stats['marked_replied']} văn bản\n"
+            f"• Đánh dấu 'Quá hạn': {stats['marked_overdue']} văn bản",
+        )
+
+    def _summarize_current(self) -> None:
+        if self._current_doc is not None and self._current_doc.id is not None:
+            self.summarize_requested.emit([self._current_doc.id])
+
+    def _jump_to_field_page(self, fname: str) -> None:
+        btn = self._page_buttons.get(fname)
+        trace = self._field_traces.get(fname)
+        if btn is not None:
+            pg = btn.property("source_page")
+            if isinstance(pg, int):
+                self.pdf_viewer.go_to_page(
+                    pg,
+                    highlight_bbox=trace.bbox if trace else None,
+                    text_source=trace.text_source if trace else None,
+                )
+
+    def _toggle_lock(self, fname: str, checked: bool) -> None:
+        if self._current_doc is None or self._current_doc.id is None:
+            return
+        if checked:
+            self.review_service.lock_field(self._current_doc.id, fname)
+            self._lock_buttons[fname].setText("🔒 Đang khóa")
+        else:
+            self.review_service.unlock_field(self._current_doc.id, fname)
+            self._lock_buttons[fname].setText("🔓 Chưa khóa")
+        self.review_updated.emit()
+
+    def _restore_field(self, fname: str) -> None:
+        if self._current_doc is None or self._current_doc.id is None:
+            return
+        if fname == "project":
+            QMessageBox.information(
+                self, "Thông báo", "Vui lòng chọn lại dự án trong danh sách thả xuống."
+            )
+            return
+        try:
+            doc_id = self._current_doc.id
+            self.review_service.restore_original(doc_id, fname, unlock=False)
+            bundle = self.doc_service.get_document_detail(doc_id)
+            if bundle:
+                self._load_document(bundle.document, refresh_projects=False)
+            self.review_updated.emit()
+        except Exception as exc:
+            QMessageBox.warning(self, "Không thể khôi phục", str(exc))
+
+    def _read_editor_value(self, fname: str) -> str | None:
+        ed = self._field_editors[fname]
+        if isinstance(ed, QLineEdit):
+            val = ed.text().strip()
+            if fname == "issue_date" and val:
+                parsed_iso = parse_user_date_input(val)
+                return parsed_iso or val
+            return val or None
+        if isinstance(ed, QPlainTextEdit):
+            val = ed.toPlainText().strip()
+            return val or None
+        if isinstance(ed, QComboBox):
+            val = ed.currentText().strip()
+            return val or None
+        return None
+
+    def _save_edits(self) -> bool:
+        if self._current_doc is None or self._current_doc.id is None:
+            return False
+        doc = self._current_doc
+        doc_id = doc.id
+        assert doc_id is not None
+
+        current_scalars: dict[str, str | None] = {
+            "doc_number": doc.doc_number,
+            "issue_date": doc.issue_date,
+            "doc_type": doc.doc_type,
+            "issuer_name": doc.issuer_name,
+            "signer_name": doc.signer_name,
+            "summary": doc.summary,
+            "recipients_to": doc.recipients_to,
+            "document_group": doc.document_group,
+        }
+        changed = False
+        for fname, old_val in current_scalars.items():
+            new_val = self._read_editor_value(fname)
+            if (new_val or "") != (old_val or ""):
+                self.review_service.edit_field(doc_id, fname, new_val, lock=True)
+                changed = True
+
+        cmb_proj = self._field_editors["project"]
+        assert isinstance(cmb_proj, QComboBox)
+        new_proj_id = cmb_proj.currentData()
+        if new_proj_id != doc.project_id:
+            self.review_service.edit_project(doc_id, new_proj_id, lock=True)
+            changed = True
+
+        if changed:
+            self.reference_linker.index_document_references(doc_id)
+            bundle = self.doc_service.get_document_detail(doc_id)
+            if bundle:
+                self._load_document(bundle.document, refresh_projects=False)
+            self.review_updated.emit()
+        return True
+
+    def _mark_verified(self) -> None:
+        if self._current_doc is None or self._current_doc.id is None:
+            return
+        self._save_edits()
+        self.review_service.mark_verified(
+            self._current_doc.id,
+            lock_fields=["doc_number", "issue_date", "doc_type", "summary", "recipients_to"],
+        )
+        self.review_updated.emit()
+        self.reload()
+
+    def _mark_needs_review(self) -> None:
+        if self._current_doc is None or self._current_doc.id is None:
+            return
+        self._save_edits()
+        self.review_service.mark_needs_review(self._current_doc.id)
+        self.review_updated.emit()
+        self.reload()
+
+    def _reextract_current(self) -> None:
+        if self._current_doc is not None and self._current_doc.id is not None:
+            self.extract_requested.emit(self._current_doc.id)
+
+    def _reextract_current_ai(self) -> None:
+        if self._current_doc is not None and self._current_doc.id is not None:
+            self.ai_extract_requested.emit([self._current_doc.id])
+
+    def _reextract_review_required_ai(self) -> None:
+        ids = [
+            int(d.id)
+            for d in self._queue
+            if d.id is not None and d.review_status == ReviewStatus.REVIEW_REQUIRED
+        ]
+        if ids:
+            self.ai_extract_requested.emit(ids)

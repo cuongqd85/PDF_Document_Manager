@@ -1,0 +1,587 @@
+"""Standardized administrative & engineering file renamer and Ban QLDA archive filer (v1.1.0).
+
+Supports customizable naming tokens (`[Ngày]`, `[Loại VB]`, `[Số hiệu]`, `[Cơ quan]`, `[Trích yếu]`)
+and 3 save modes:
+  1. `IN_PLACE`: Rename directly in the original folder (updating SQLite + FTS5 + AuditLog).
+  2. `COPY_TO_FOLDER`: Copy & rename to a target folder (original files untouched).
+  3. `ARCHIVE_BAN_QLDA`: Copy or Move into standard Ban QLDA archive subfolders:
+     `01_Phap_ly`, `02_Thiet_ke_Du_toan`, `03_Dau_thau_Hop_dong`,
+     `04_Thi_cong_QLCL`, `05_Thanh_quyet_toan`, `06_GPMB`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Sequence
+
+from pdf_doc_manager.config import AutoRenameConfig
+from pdf_doc_manager.constants import (
+    ALL_RENAME_TOKENS,
+    BAN_QLDA_ARCHIVE_FOLDERS,
+    DEFAULT_RENAME_TOKENS,
+    RENAME_TOKEN_DATE,
+    RENAME_TOKEN_DOC_NUMBER,
+    RENAME_TOKEN_DOC_TYPE,
+    RENAME_TOKEN_ISSUER,
+    RENAME_TOKEN_SUMMARY,
+    SAVE_MODE_ARCHIVE_BAN_QLDA,
+    SAVE_MODE_COPY_TO_FOLDER,
+    SAVE_MODE_IN_PLACE,
+)
+from pdf_doc_manager.domain.models import ExtractionResult
+from pdf_doc_manager.infrastructure.extraction.normalizer import (
+    strip_accents,
+    to_matching_upper,
+)
+
+_STANDARD_FILENAME_RE = re.compile(
+    r"^(?:(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|0000-00-00)"
+    r"_[A-Za-z0-9]{1,12}_[A-Za-z0-9\-\.]{1,40}_.+\.(?:pdf|docx?)$",
+    re.IGNORECASE,
+)
+
+
+def is_standardized_filename(file_name: str | Path) -> bool:
+    """Return True if `file_name` already matches `[YYYY-MM-DD]_[LoaiVB]_[SoVB]_[TrichYeu].[ext]`."""
+    name = Path(str(file_name)).name
+    if not name:
+        return False
+    return bool(_STANDARD_FILENAME_RE.match(name))
+
+
+_DOC_TYPE_CODE_MAP: dict[str, str] = {
+    "QUYET DINH": "QD",
+    "CONG VAN": "CV",
+    "TO TRINH": "TTr",
+    "THONG BAO": "TB",
+    "BAO CAO": "BC",
+    "BAO CAO KHAO SAT": "BCKS",
+    "BAO CAO THAM TRA": "BCTT",
+    "BIEN BAN": "BB",
+    "BIEN BAN NGHIEM THU": "BBNT",
+    "HOP DONG": "HD",
+    "PHU LUC HOP DONG": "PLHD",
+    "PHU LUC": "PL",
+    "BAN VE": "BV",
+    "CHI DAN KY THUAT": "CDKT",
+    "DU TOAN / BANG GIA": "DT",
+    "DU TOAN": "DT",
+    "BANG GIA": "DT",
+    "CHUNG CHI / CO-CQ": "CC",
+    "CHUNG CHI": "CC",
+    "GIAY MOI": "GM",
+    "GIAY UY QUYEN": "GUQ",
+    "KE HOACH": "KH",
+    "CONG DIEN": "CD",
+    "NGHI QUYET": "NQ",
+    "CHI THI": "CT",
+    "HUONG DAN": "HDN",
+    "THONG TU": "TT",
+    "CHUONG TRINH": "CTr",
+    "HO SO DU THAU": "HSDT",
+    "HO SO MOI THAU": "HSMT",
+    "HO SO THIET KE": "HSTK",
+    "LETTER": "LET",
+    "MINUTES OF MEETING": "MoM",
+    "REPORT": "RPT",
+    "NOTICE": "NTC",
+    "CONTRACT": "CTR",
+}
+
+_SUMMARY_LEAD_RE = re.compile(
+    r"^(?:V/v|Ve\s+viec|Subject|Re)\s*[:\.\-]?\s*",
+    re.IGNORECASE,
+)
+_NON_TOKEN_CHARS_RE = re.compile(r"[^A-Za-z0-9\-]+")
+_MULTI_UNDERSCORE_RE = re.compile(r"_+")
+_MULTI_DASH_RE = re.compile(r"-+")
+
+_ISSUER_SHORT_MAP: tuple[tuple[str, str], ...] = (
+    ("BAN QUAN LY DU AN DUONG SAT", "BQLDADS"),
+    ("BAN QUAN LY DU AN", "BQLDA"),
+    ("UY BAN NHAN DAN", "UBND"),
+    ("BO XAY DUNG", "BXD"),
+    ("BO GIAO THONG VAN TAI", "BGTVT"),
+    ("BO TAI CHINH", "BTC"),
+    ("BO KE HOACH VA DAU TU", "BKHĐT"),
+    ("SO XAY DUNG", "SXD"),
+    ("SO TAI CHINH", "STC"),
+    ("SO GIAO THONG VAN TAI", "SGTVT"),
+    ("CUC DUONG SAT", "CDSVN"),
+    ("KHO BAC NHA NUOC", "KBNN"),
+)
+
+
+def _slug_doc_type(doc_type: str | None) -> str:
+    up = to_matching_upper(doc_type or "")
+    if not up:
+        return "VB"
+    if up in _DOC_TYPE_CODE_MAP:
+        return _DOC_TYPE_CODE_MAP[up]
+    ascii_words = [w for w in re.split(r"[^A-Za-z0-9]+", strip_accents(doc_type or "")) if w]
+    if not ascii_words:
+        return "VB"
+    if len(ascii_words) == 1:
+        return ascii_words[0][:12]
+    return "".join(w[0].upper() for w in ascii_words[:5])
+
+
+def _slug_doc_number(doc_number: str | None) -> str:
+    raw = strip_accents(doc_number or "").strip()
+    if not raw:
+        return "KhongSo"
+    cleaned = raw.replace("/", "-").replace("\\", "-")
+    cleaned = re.sub(r"[^A-Za-z0-9\-\.]+", "-", cleaned)
+    cleaned = _MULTI_DASH_RE.sub("-", cleaned).strip("-.")
+    return cleaned[:36] or "KhongSo"
+
+
+def _slug_issuer(issuer_name: str | None) -> str:
+    raw = strip_accents(issuer_name or "").strip()
+    if not raw:
+        return "CoQuan"
+    up = to_matching_upper(raw)
+    for phrase, abbr in _ISSUER_SHORT_MAP:
+        if phrase in up:
+            return strip_accents(abbr)
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", raw) if w]
+    if not words:
+        return "CoQuan"
+    if len(words) <= 2:
+        return "_".join(words)[:24]
+    # Compact acronym for long agency names
+    acronym = "".join(w[0].upper() for w in words[:8] if w)
+    return acronym[:16] or "CoQuan"
+
+
+def _slug_summary(summary: str | None, fallback_stem: str, max_words: int = 12) -> str:
+    ascii_txt = strip_accents(summary or "").strip()
+    ascii_txt = _SUMMARY_LEAD_RE.sub("", ascii_txt).strip()
+    if not ascii_txt:
+        ascii_txt = strip_accents(fallback_stem or "").strip()
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_txt) if w]
+    if not words:
+        return "Van_ban"
+    selected = words[: max(3, int(max_words or 12))]
+    if selected:
+        selected[0] = selected[0][:1].upper() + selected[0][1:]
+    joined = "_".join(selected)
+    joined = _NON_TOKEN_CHARS_RE.sub("_", joined)
+    return _MULTI_UNDERSCORE_RE.sub("_", joined).strip("_") or "Van_ban"
+
+
+def _slug_issue_date(issue_date: str | None) -> str:
+    raw = (issue_date or "").strip()[:10]
+    if raw:
+        try:
+            return date.fromisoformat(raw).isoformat()
+        except ValueError:
+            pass
+    return "0000-00-00"
+
+
+def sanitize_target_filename(filename: str, *, fallback_ext: str = ".pdf") -> str:
+    """Sanitize a user-edited target filename for Windows safety and preserve extension."""
+    cleaned = Path(filename.strip()).name
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", cleaned).strip(" .")
+    if not cleaned:
+        cleaned = f"Van_ban{fallback_ext}"
+    if not Path(cleaned).suffix:
+        cleaned = f"{cleaned}{fallback_ext}"
+    return cleaned
+
+
+def build_standardized_filename(
+    original_name: str | Path,
+    *,
+    issue_date: str | None = None,
+    doc_type: str | None = None,
+    doc_number: str | None = None,
+    issuer_name: str | None = None,
+    summary: str | None = None,
+    tokens: Sequence[str] | None = None,
+    max_summary_words: int = 12,
+    max_name_length: int = 150,
+) -> str:
+    """Build customizable filename from selected tokens (`date`, `doc_type`, `doc_number`, `issuer`, `summary`)."""
+    orig_path = Path(str(original_name))
+    ext = orig_path.suffix.lower() or ".pdf"
+    stem_fallback = orig_path.stem
+
+    active_tokens = [
+        t for t in (tokens if tokens is not None else DEFAULT_RENAME_TOKENS) if t in ALL_RENAME_TOKENS
+    ]
+    if not active_tokens:
+        active_tokens = list(DEFAULT_RENAME_TOKENS)
+
+    token_values: dict[str, str] = {
+        RENAME_TOKEN_DATE: _slug_issue_date(issue_date),
+        RENAME_TOKEN_DOC_TYPE: _slug_doc_type(doc_type),
+        RENAME_TOKEN_DOC_NUMBER: _slug_doc_number(doc_number),
+        RENAME_TOKEN_ISSUER: _slug_issuer(issuer_name),
+        RENAME_TOKEN_SUMMARY: _slug_summary(summary, stem_fallback, max_words=max_summary_words),
+    }
+
+    cap = max(45, int(max_name_length or 150))
+    non_summary_parts = [token_values[t] for t in active_tokens if t != RENAME_TOKEN_SUMMARY]
+    if RENAME_TOKEN_SUMMARY in active_tokens:
+        fixed_len = sum(len(p) for p in non_summary_parts) + len(non_summary_parts) + len(ext)
+        avail_summary = max(10, cap - fixed_len)
+        s_part = token_values[RENAME_TOKEN_SUMMARY]
+        if len(s_part) > avail_summary:
+            s_part = s_part[:avail_summary].rstrip("_-.") or "VB"
+        token_values[RENAME_TOKEN_SUMMARY] = s_part
+
+    joined = "_".join(token_values[t] for t in active_tokens if token_values.get(t))
+    if len(joined) + len(ext) > cap:
+        joined = joined[: max(12, cap - len(ext))].rstrip("_-.")
+    candidate = f"{joined}{ext}"
+    candidate = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
+    return candidate
+
+
+def resolve_ban_qlda_archive_subfolder(
+    *,
+    doc_type: str | None = None,
+    document_group: str | None = None,
+    summary: str | None = None,
+) -> str:
+    """Map document metadata to one of the 6 standard Ban QLDA archive folders."""
+    grp = to_matching_upper(document_group or "")
+    dtype = to_matching_upper(doc_type or "")
+    sum_up = to_matching_upper(summary or "")
+
+    # 06_GPMB
+    if (
+        "GPMB" in grp
+        or "GIAI PHONG MAT BANG" in sum_up
+        or "BOI THUONG" in sum_up
+        or "TAI DINH CU" in sum_up
+    ):
+        return "06_GPMB"
+
+    # 05_Thanh_quyet_toan
+    if (
+        "TAI CHINH" in grp
+        or "THANH TOAN" in grp
+        or "QUYET TOAN" in grp
+        or "THANH TOAN" in sum_up
+        or "QUYET TOAN" in sum_up
+        or "TAM UNG" in sum_up
+        or "GIAI NGAN" in sum_up
+    ):
+        return "05_Thanh_quyet_toan"
+
+    # 03_Dau_thau_Hop_dong
+    if (
+        "DAU THAU" in grp
+        or "HOP DONG" in grp
+        or dtype in ("HOP DONG", "PHU LUC HOP DONG", "HO SO MOI THAU", "HO SO DU THAU", "CONTRACT")
+        or "LUA CHON NHA THAU" in sum_up
+        or "HSMT" in sum_up
+        or "HSDT" in sum_up
+    ):
+        return "03_Dau_thau_Hop_dong"
+
+    # 04_Thi_cong_QLCL
+    if (
+        "THI CONG" in grp
+        or "CHAT LUONG" in grp
+        or "NGHIEM THU" in grp
+        or "AN TOAN" in grp
+        or "RAMS" in grp
+        or dtype in ("BIEN BAN NGHIEM THU", "CHUNG CHI / CO-CQ")
+        or "NGHIEM THU" in sum_up
+        or "CO-CQ" in sum_up
+    ):
+        return "04_Thi_cong_QLCL"
+
+    # 02_Thiet_ke_Du_toan
+    if (
+        "KHAO SAT" in grp
+        or "THIET KE" in grp
+        or "THAM TRA" in grp
+        or "THAM DINH" in grp
+        or dtype in (
+            "BAN VE",
+            "CHI DAN KY THUAT",
+            "DU TOAN / BANG GIA",
+            "BAO CAO KHAO SAT",
+            "BAO CAO THAM TRA",
+        )
+        or "THIET KE" in sum_up
+        or "DU TOAN" in sum_up
+        or "KHAO SAT" in sum_up
+    ):
+        return "02_Thiet_ke_Du_toan"
+
+    # 01_Phap_ly (default for Quyết định, Pháp lý, Quản lý dự án, Công văn chung)
+    return BAN_QLDA_ARCHIVE_FOLDERS[0]
+
+
+def _same_path_or_file(path_a: Path, path_b: Path) -> bool:
+    if os.path.normcase(os.path.abspath(str(path_a))) == os.path.normcase(
+        os.path.abspath(str(path_b))
+    ):
+        return True
+    try:
+        if path_a.exists() and path_b.exists():
+            return os.path.samefile(str(path_a), str(path_b))
+    except OSError:
+        pass
+    return False
+
+
+def _files_have_identical_content(path_a: Path, path_b: Path) -> bool:
+    try:
+        if not (path_a.is_file() and path_b.is_file()):
+            return False
+        if path_a.stat().st_size != path_b.stat().st_size:
+            return False
+        ha = hashlib.sha256()
+        hb = hashlib.sha256()
+        with path_a.open("rb") as fa, path_b.open("rb") as fb:
+            while True:
+                ca = fa.read(65536)
+                cb = fb.read(65536)
+                if not ca and not cb:
+                    break
+                if ca != cb:
+                    return False
+                ha.update(ca)
+                hb.update(cb)
+        return ha.digest() == hb.digest()
+    except OSError:
+        return False
+
+
+def _unique_destination(
+    dest_dir: Path,
+    desired_name: str,
+    source_path: Path,
+    *,
+    allow_numeric_suffix: bool = True,
+) -> Path:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    cand = dest_dir / desired_name
+    if _same_path_or_file(cand, source_path):
+        return source_path
+    if not cand.exists():
+        return cand
+    if not allow_numeric_suffix or _files_have_identical_content(cand, source_path):
+        return source_path
+    stem = Path(desired_name).stem
+    ext = Path(desired_name).suffix
+    idx = 1
+    while True:
+        alt = dest_dir / f"{stem}_{idx}{ext}"
+        if _same_path_or_file(alt, source_path):
+            return source_path
+        if not alt.exists():
+            return alt
+        idx += 1
+
+
+@dataclass(slots=True)
+class FileOperationPlanItem:
+    """Single user-editable rename/archive plan row."""
+
+    doc_id: int
+    source_path: Path
+    target_filename: str
+    archive_subfolder: str = "01_Phap_ly"
+    selected: bool = True
+
+
+@dataclass(slots=True)
+class FileOperationOutcome:
+    """Result for one executed rename/copy/archive operation."""
+
+    doc_id: int
+    source_path: Path
+    dest_path: Path | None
+    action: str  # "RENAMED" | "COPIED" | "MOVED" | "SKIPPED" | "ERROR"
+    message: str = ""
+    db_path_changed: bool = False
+
+
+def execute_file_operation(
+    item: FileOperationPlanItem,
+    *,
+    save_mode: str = SAVE_MODE_IN_PLACE,
+    target_root: Path | None = None,
+    archive_action: str = "COPY",
+) -> FileOperationOutcome:
+    """Execute one file rename, copy-to-folder, or Ban QLDA archive filing operation safely."""
+    src = Path(item.source_path)
+    if not src.is_file():
+        return FileOperationOutcome(
+            doc_id=item.doc_id,
+            source_path=src,
+            dest_path=None,
+            action="ERROR",
+            message=f"Không tìm thấy tệp gốc: {src}",
+        )
+
+    safe_name = sanitize_target_filename(item.target_filename, fallback_ext=src.suffix.lower() or ".pdf")
+    mode = (save_mode or SAVE_MODE_IN_PLACE).strip().upper()
+    act = (archive_action or "COPY").strip().upper()
+
+    if mode == SAVE_MODE_IN_PLACE:
+        dest_dir = src.parent
+        dest_path = _unique_destination(dest_dir, safe_name, src)
+        if _same_path_or_file(dest_path, src):
+            return FileOperationOutcome(
+                doc_id=item.doc_id,
+                source_path=src,
+                dest_path=src,
+                action="SKIPPED",
+                message="Tên tệp không đổi hoặc đã tồn tại bản trùng nội dung.",
+            )
+        shutil.move(str(src), str(dest_path))
+        return FileOperationOutcome(
+            doc_id=item.doc_id,
+            source_path=src,
+            dest_path=dest_path,
+            action="RENAMED",
+            message=f"{src.name} -> {dest_path.name}",
+            db_path_changed=True,
+        )
+
+    if target_root is None:
+        return FileOperationOutcome(
+            doc_id=item.doc_id,
+            source_path=src,
+            dest_path=None,
+            action="ERROR",
+            message="Vui lòng chọn thư mục đích cho chế độ sao chép / lưu trữ.",
+        )
+
+    if mode == SAVE_MODE_COPY_TO_FOLDER:
+        dest_dir = Path(target_root)
+        dest_path = _unique_destination(dest_dir, safe_name, src)
+        if _same_path_or_file(dest_path, src):
+            return FileOperationOutcome(
+                doc_id=item.doc_id,
+                source_path=src,
+                dest_path=src,
+                action="SKIPPED",
+                message="Tệp đích trùng tệp nguồn.",
+            )
+        shutil.copy2(str(src), str(dest_path))
+        return FileOperationOutcome(
+            doc_id=item.doc_id,
+            source_path=src,
+            dest_path=dest_path,
+            action="COPIED",
+            message=f"Đã sao chép tới {dest_path}",
+            db_path_changed=False,
+        )
+
+    if mode == SAVE_MODE_ARCHIVE_BAN_QLDA:
+        sub = item.archive_subfolder.strip() or BAN_QLDA_ARCHIVE_FOLDERS[0]
+        dest_dir = Path(target_root) / sub
+        dest_path = _unique_destination(dest_dir, safe_name, src)
+        if _same_path_or_file(dest_path, src):
+            return FileOperationOutcome(
+                doc_id=item.doc_id,
+                source_path=src,
+                dest_path=src,
+                action="SKIPPED",
+                message="Tệp đã nằm sẵn trong thư mục lưu trữ đích.",
+            )
+        if act == "MOVE":
+            shutil.move(str(src), str(dest_path))
+            return FileOperationOutcome(
+                doc_id=item.doc_id,
+                source_path=src,
+                dest_path=dest_path,
+                action="MOVED",
+                message=f"Đã di chuyển vào {sub}/{dest_path.name}",
+                db_path_changed=True,
+            )
+        shutil.copy2(str(src), str(dest_path))
+        return FileOperationOutcome(
+            doc_id=item.doc_id,
+            source_path=src,
+            dest_path=dest_path,
+            action="COPIED",
+            message=f"Đã sao chép vào {sub}/{dest_path.name}",
+            db_path_changed=False,
+        )
+
+    return FileOperationOutcome(
+        doc_id=item.doc_id,
+        source_path=src,
+        dest_path=None,
+        action="ERROR",
+        message=f"Chế độ lưu không hợp lệ: {mode}",
+    )
+
+
+def rename_or_move_document(
+    source_path: Path,
+    result: ExtractionResult,
+    *,
+    rename_config: AutoRenameConfig | None = None,
+    target_dir: Path | None = None,
+    force_rename: bool = False,
+) -> Path:
+    """Move and/or rename `source_path` safely without overwriting or duplicating `_1`, `_2`.
+
+    - When `rename_config.allows_auto()` is False (default) and `force_rename` is False,
+      the original filename is strictly preserved.
+    - Anti-duplication: If `source_path.name` already matches `[YYYY-MM-DD]_[LoaiVB]_[SoVB]_...`,
+      it is NEVER renamed again and NEVER receives `_1`, `_2` suffixes.
+    """
+    cfg = rename_config or AutoRenameConfig()
+    src = Path(source_path)
+    dest_folder = Path(target_dir) if target_dir is not None else src.parent
+    same_folder = os.path.normcase(os.path.abspath(str(dest_folder))) == os.path.normcase(
+        os.path.abspath(str(src.parent))
+    )
+
+    already_standard = is_standardized_filename(src.name)
+    should_rename = force_rename or cfg.allows_auto()
+
+    if already_standard:
+        if same_folder:
+            return src
+        desired_name = src.name
+        dest_cand = dest_folder / desired_name
+        dest_folder.mkdir(parents=True, exist_ok=True)
+        if _same_path_or_file(dest_cand, src):
+            return src
+        if dest_cand.exists():
+            # Never append _1, _2 onto an already-standardized file
+            return src
+        shutil.move(str(src), str(dest_cand))
+        return dest_cand
+
+    if should_rename:
+        desired_name = build_standardized_filename(
+            src.name,
+            issue_date=result.issue_date,
+            doc_type=result.doc_type,
+            doc_number=result.doc_number,
+            issuer_name=result.issuer_name,
+            summary=result.summary,
+            tokens=cfg.tokens,
+            max_summary_words=cfg.max_summary_words,
+            max_name_length=cfg.max_name_length,
+        )
+    else:
+        desired_name = src.name
+
+    dest_path = _unique_destination(dest_folder, desired_name, src)
+    if _same_path_or_file(dest_path, src):
+        return src
+
+    shutil.move(str(src), str(dest_path))
+    return dest_path

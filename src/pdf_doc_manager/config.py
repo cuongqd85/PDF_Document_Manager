@@ -1,0 +1,708 @@
+"""Configuration management supporting LocalAppData and Portable modes on Windows."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pdf_doc_manager.constants import (
+    ALL_RENAME_TOKENS,
+    APP_SLUG,
+    APP_VERSION,
+    AUTO_MODEL_ROUTING_MODE,
+    DATA_DIR_ENV_VAR,
+    DEFAULT_APP_LOG_FILENAME,
+    DEFAULT_CONFIG_FILENAME,
+    DEFAULT_DB_FILENAME,
+    DEFAULT_DEBOUNCE_SECONDS,
+    DEFAULT_ERROR_LOG_FILENAME,
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_LOG_BACKUP_COUNT,
+    DEFAULT_LOG_MAX_BYTES,
+    DEFAULT_PDF_ENGINE,
+    DEFAULT_READINESS_DELAY_SECONDS,
+    DEFAULT_READINESS_RETRIES,
+    DEFAULT_RENAME_TOKENS,
+    DEFAULT_REVIEW_CONFIDENCE_THRESHOLD,
+    MANUAL_MODEL_ROUTING_MODE,
+    PORTABLE_ENV_VAR,
+    PORTABLE_FLAG_FILENAME,
+    SAVE_MODE_IN_PLACE,
+    SUPPORTED_GEMINI_MODELS,
+    SUPPORTED_PDF_ENGINES,
+    SUPPORTED_SAVE_MODES,
+)
+
+SUPPORTED_OCR_ENGINES = ("auto", "winrt", "tesseract")
+SUPPORTED_OCR_MODES = ("AUTO", "SCANNED_ONLY", "LOW_QUALITY_ONLY", "FORCE_ALL")
+
+RENAME_MODE_OFF = "OFF"
+RENAME_MODE_MANUAL = "MANUAL_ONLY"
+RENAME_MODE_AUTO = "AUTO"
+SUPPORTED_RENAME_MODES = (RENAME_MODE_OFF, RENAME_MODE_MANUAL, RENAME_MODE_AUTO)
+DEFAULT_POLLING_FALLBACK_SECONDS = 30.0
+
+
+def parse_api_keys(raw: str | list[str] | None) -> list[str]:
+    """Parse newline/comma/semicolon-separated API keys, deduplicating while preserving order."""
+    if raw is None:
+        return []
+    tokens: list[str] = []
+    items = raw if isinstance(raw, list) else [raw]
+    for item in items:
+        for part in str(item).replace(",", "\n").replace(";", "\n").splitlines():
+            key = part.strip()
+            if key and key not in tokens:
+                tokens.append(key)
+    return tokens
+
+
+def detect_project_root() -> Path:
+    """Resolve the repository/application root directory (supports frozen PyInstaller builds)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[2]
+
+
+def detect_resource_root() -> Path:
+    """Resolve the bundled resources directory in both source and frozen builds."""
+    app_resources = detect_project_root() / "resources"
+    if app_resources.is_dir():
+        return app_resources
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        meipass_resources = Path(meipass).resolve() / "resources"
+        if meipass_resources.is_dir():
+            return meipass_resources
+    return app_resources
+
+
+def detect_assets_root() -> Path:
+    """Resolve the bundled assets directory (e.g. donate_qr.png) in source and frozen builds."""
+    app_assets = detect_project_root() / "assets"
+    if app_assets.is_dir():
+        return app_assets
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        meipass_assets = Path(meipass).resolve() / "assets"
+        if meipass_assets.is_dir():
+            return meipass_assets
+    return app_assets
+
+
+def is_portable_mode(app_root: Path | None = None) -> bool:
+    """Determine whether Portable Mode is enabled via env var or portable.flag."""
+    env_val = os.environ.get(PORTABLE_ENV_VAR, "").strip().lower()
+    if env_val in {"1", "true", "yes", "on"}:
+        return True
+    root = app_root or detect_project_root()
+    return (root / PORTABLE_FLAG_FILENAME).exists()
+
+
+def resolve_default_base_dir(
+    portable: bool | None = None,
+    app_root: Path | None = None,
+) -> tuple[Path, bool]:
+    """Resolve the base storage directory for DB, logs, cache, and config."""
+    root = app_root or detect_project_root()
+
+    env_data_dir = os.environ.get(DATA_DIR_ENV_VAR, "").strip()
+    if env_data_dir:
+        return Path(env_data_dir).expanduser().resolve(), bool(portable)
+
+    use_portable = is_portable_mode(root) if portable is None else portable
+    if use_portable:
+        return (root / "portable_data").resolve(), True
+
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        return (Path(local_app_data) / APP_SLUG).resolve(), False
+
+    return (Path.home() / f".{APP_SLUG.lower()}").resolve(), False
+
+
+@dataclass(slots=True)
+class StoragePaths:
+    """Resolved directories and file paths used by the application."""
+
+    base_dir: Path
+    data_dir: Path
+    logs_dir: Path
+    cache_dir: Path
+    ocr_cache_dir: Path
+    db_path: Path
+    config_path: Path
+    app_log_path: Path
+    error_log_path: Path
+
+    @classmethod
+    def from_base_dir(cls, base_dir: Path) -> StoragePaths:
+        resolved = base_dir.expanduser().resolve()
+        data_dir = resolved / "data"
+        logs_dir = resolved / "logs"
+        cache_dir = resolved / "cache"
+        ocr_cache_dir = cache_dir / "ocr"
+        return cls(
+            base_dir=resolved,
+            data_dir=data_dir,
+            logs_dir=logs_dir,
+            cache_dir=cache_dir,
+            ocr_cache_dir=ocr_cache_dir,
+            db_path=data_dir / DEFAULT_DB_FILENAME,
+            config_path=resolved / DEFAULT_CONFIG_FILENAME,
+            app_log_path=logs_dir / DEFAULT_APP_LOG_FILENAME,
+            error_log_path=logs_dir / DEFAULT_ERROR_LOG_FILENAME,
+        )
+
+
+@dataclass(slots=True)
+class DatabaseConfig:
+    """SQLite database runtime settings."""
+
+    journal_mode: str = "WAL"
+    synchronous: str = "NORMAL"
+    foreign_keys: bool = True
+    busy_timeout_ms: int = 5000
+
+
+@dataclass(slots=True)
+class LoggingConfig:
+    """Logging level and rotating file configuration."""
+
+    level: str = "INFO"
+    max_bytes: int = DEFAULT_LOG_MAX_BYTES
+    backup_count: int = DEFAULT_LOG_BACKUP_COUNT
+    console_output: bool = True
+
+
+@dataclass(slots=True)
+class WatcherConfig:
+    """Google Drive and local directory monitoring settings."""
+
+    debounce_seconds: float = DEFAULT_DEBOUNCE_SECONDS
+    readiness_retries: int = DEFAULT_READINESS_RETRIES
+    readiness_delay_seconds: float = DEFAULT_READINESS_DELAY_SECONDS
+    skip_online_only_files: bool = True
+    suggest_rename_on_new: bool = True
+
+
+@dataclass(slots=True)
+class PdfEngineConfig:
+    """PDF engine selection (pypdfium2 default, pymupdf optional)."""
+
+    preferred_engine: str = DEFAULT_PDF_ENGINE
+    fallback_engine: str | None = None
+
+
+@dataclass(slots=True)
+class OcrConfig:
+    """Offline OCR pipeline, preprocessing, retry, and cache configuration."""
+
+    engine: str = "auto"
+    mode: str = "AUTO"
+    language: str = "vie+eng"
+    fallback_language: str = "vie"
+    default_dpi: int = 200
+    retry_dpi: int = 400
+    max_retries: int = 2
+    max_image_pixels: int = 25_000_000
+    max_workers: int = 3
+    timeout_seconds: int = 15
+    tesseract_cmd: str | None = None
+    tessdata_dir: str | None = None
+    enable_preprocessing: bool = True
+    enable_red_stamp_suppression: bool = True
+    enable_cache: bool = True
+    smart_early_stop_ocr: bool = True
+    smart_early_stop_min_pages: int = 4
+    max_ocr_pages_per_doc: int = 8
+    max_boundary_prefix_pages: int = 25
+
+
+@dataclass(slots=True)
+class AiConfig:
+    """AI Hybrid Gemini Vision configuration (enabled by default; falls back to Offline when api_keys is empty)."""
+
+    enabled: bool = True
+    api_keys: list[str] = field(default_factory=list)
+    model: str = DEFAULT_GEMINI_MODEL
+    model_routing_mode: str = AUTO_MODEL_ROUTING_MODE
+    timeout_seconds: int = 30
+    request_delay_seconds: float = 2.0
+    multi_key_delay_seconds: float = 0.8
+    header_crop_ratio: float = 0.35
+    footer_crop_ratio: float = 0.28
+    render_dpi: int = 140
+    max_width_px: int = 1280
+    jpeg_quality: int = 78
+    ai_first_bypass: bool = True
+    max_parallel_workers: int = 8
+
+    def __post_init__(self) -> None:
+        rm = (self.model_routing_mode or AUTO_MODEL_ROUTING_MODE).strip().lower()
+        if rm not in (AUTO_MODEL_ROUTING_MODE, MANUAL_MODEL_ROUTING_MODE):
+            rm = AUTO_MODEL_ROUTING_MODE
+        self.model_routing_mode = rm
+
+    def recommended_workers(self) -> int:
+        """Scale parallel AI workers as `min(8, max(4, len(api_keys) * 3))` (1 when no key)."""
+        n = len(self.api_keys)
+        if n <= 0:
+            return 1
+        cap = max(1, int(self.max_parallel_workers or 8))
+        return min(cap, max(4, n * 3))
+
+
+@dataclass(slots=True)
+class AutoRenameConfig:
+    """Standard file renaming & Ban QLDA archive filing configuration (OFF by default).
+
+    Modes:
+    - ``OFF`` (default): Renaming disabled; original filenames strictly preserved.
+    - ``MANUAL_ONLY``: Only rename when explicitly triggered via the UI tab/button.
+    - ``AUTO``: Automatically rename during folder scan/extraction and background folder watching.
+    """
+
+    enabled: bool = False
+    mode: str = RENAME_MODE_OFF
+    max_summary_words: int = 12
+    max_name_length: int = 150
+    tokens: list[str] = field(default_factory=lambda: list(DEFAULT_RENAME_TOKENS))
+    save_mode: str = SAVE_MODE_IN_PLACE
+    archive_action: str = "COPY"  # "COPY" or "MOVE"
+    target_dir: str | None = None
+
+    def __post_init__(self) -> None:
+        norm_mode = (self.mode or "").strip().upper()
+        if not norm_mode:
+            norm_mode = RENAME_MODE_AUTO if self.enabled else RENAME_MODE_OFF
+        elif norm_mode == RENAME_MODE_OFF and self.enabled:
+            norm_mode = RENAME_MODE_AUTO
+        self.mode = norm_mode
+        self.enabled = self.mode == RENAME_MODE_AUTO
+        cleaned_tokens = [
+            t for t in (self.tokens or list(DEFAULT_RENAME_TOKENS)) if t in ALL_RENAME_TOKENS
+        ]
+        self.tokens = cleaned_tokens or list(DEFAULT_RENAME_TOKENS)
+        sm = (self.save_mode or SAVE_MODE_IN_PLACE).strip().upper()
+        self.save_mode = sm if sm in SUPPORTED_SAVE_MODES else SAVE_MODE_IN_PLACE
+        aa = (self.archive_action or "COPY").strip().upper()
+        self.archive_action = aa if aa in ("COPY", "MOVE") else "COPY"
+
+    def set_mode(self, mode: str) -> None:
+        norm = (mode or RENAME_MODE_OFF).strip().upper()
+        if norm not in SUPPORTED_RENAME_MODES:
+            raise ValueError(f"Unsupported rename mode: {mode!r}")
+        self.mode = norm
+        self.enabled = norm == RENAME_MODE_AUTO
+
+    def allows_auto(self) -> bool:
+        return self.mode == RENAME_MODE_AUTO or bool(self.enabled)
+
+    def allows_manual(self) -> bool:
+        return self.mode in (RENAME_MODE_MANUAL, RENAME_MODE_AUTO)
+
+
+@dataclass(slots=True)
+class AutomationConfig:
+    """Folder watching (watchdog + 30s PollingFallbackTimer) for Inbox and Project folders + Excel auto-append."""
+
+    watch_enabled: bool = False
+    inbox_dir: str | None = None
+    project_dirs: list[str] = field(default_factory=list)
+    project_rules: list[dict[str, Any]] = field(default_factory=list)
+    excel_filename: str = "Danh_muc_van_ban.xlsx"
+    pending_retry_seconds: float = 10.0
+    stable_wait_seconds: float = 2.0
+    polling_interval_seconds: float = DEFAULT_POLLING_FALLBACK_SECONDS
+    watched_extensions: list[str] = field(default_factory=lambda: [".pdf", ".docx"])
+
+
+@dataclass(slots=True)
+class TrayConfig:
+    """Windows System Tray behavior (QSystemTrayIcon) and completion chime."""
+
+    enabled: bool = True
+    minimize_to_tray: bool = True
+    show_notifications: bool = True
+    sound_enabled: bool = True
+
+
+@dataclass(slots=True)
+class AppConfig:
+    """Top-level application configuration."""
+
+    app_version: str = APP_VERSION
+    portable_mode: bool = False
+    offline_only: bool = True
+    review_confidence_threshold: float = DEFAULT_REVIEW_CONFIDENCE_THRESHOLD
+    paths: StoragePaths = field(
+        default_factory=lambda: StoragePaths.from_base_dir(
+            resolve_default_base_dir()[0]
+        )
+    )
+    database: DatabaseConfig = field(default_factory=DatabaseConfig)
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
+    watcher: WatcherConfig = field(default_factory=WatcherConfig)
+    pdf_engine: PdfEngineConfig = field(default_factory=PdfEngineConfig)
+    ocr: OcrConfig = field(default_factory=OcrConfig)
+    ai: AiConfig = field(default_factory=AiConfig)
+    auto_rename: AutoRenameConfig = field(default_factory=AutoRenameConfig)
+    automation: AutomationConfig = field(default_factory=AutomationConfig)
+    tray: TrayConfig = field(default_factory=TrayConfig)
+    custom_classification_rules: list[dict[str, Any]] = field(default_factory=list)
+
+    @classmethod
+    def create(
+        cls,
+        base_dir: Path | None = None,
+        portable: bool | None = None,
+        app_root: Path | None = None,
+    ) -> AppConfig:
+        """Create an AppConfig using explicit base_dir or Windows/Portable defaults."""
+        if base_dir is not None:
+            resolved_base = base_dir.expanduser().resolve()
+            use_portable = bool(portable)
+        else:
+            resolved_base, use_portable = resolve_default_base_dir(
+                portable=portable,
+                app_root=app_root,
+            )
+
+        return cls(
+            portable_mode=use_portable,
+            paths=StoragePaths.from_base_dir(resolved_base),
+        )
+
+    def ensure_directories(self) -> None:
+        """Create required application storage directories if missing."""
+        for directory in (
+            self.paths.base_dir,
+            self.paths.data_dir,
+            self.paths.logs_dir,
+            self.paths.cache_dir,
+            self.paths.ocr_cache_dir,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+
+    def validate(self) -> None:
+        """Validate configuration invariants."""
+        if self.pdf_engine.preferred_engine not in SUPPORTED_PDF_ENGINES:
+            raise ValueError(
+                f"Unsupported PDF engine: {self.pdf_engine.preferred_engine!r}. "
+                f"Supported: {SUPPORTED_PDF_ENGINES}"
+            )
+        if self.ocr.engine not in SUPPORTED_OCR_ENGINES:
+            raise ValueError(
+                f"Unsupported OCR engine: {self.ocr.engine!r}. "
+                f"Supported: {SUPPORTED_OCR_ENGINES}"
+            )
+        if self.ocr.mode not in SUPPORTED_OCR_MODES:
+            raise ValueError(
+                f"Unsupported OCR mode: {self.ocr.mode!r}. "
+                f"Supported: {SUPPORTED_OCR_MODES}"
+            )
+        if self.ocr.default_dpi < 72 or self.ocr.retry_dpi < 72:
+            raise ValueError("OCR DPI must be >= 72")
+        if self.ocr.max_retries < 0:
+            raise ValueError("OCR max_retries must be >= 0")
+        if self.ocr.max_workers < 1:
+            raise ValueError("OCR max_workers must be >= 1")
+        if self.ocr.smart_early_stop_min_pages < 2:
+            raise ValueError("OCR smart_early_stop_min_pages must be >= 2")
+        if self.ocr.max_ocr_pages_per_doc < 2:
+            raise ValueError("OCR max_ocr_pages_per_doc must be >= 2")
+        if self.ocr.max_boundary_prefix_pages < 5:
+            raise ValueError("OCR max_boundary_prefix_pages must be >= 5")
+        if not (0.0 <= self.review_confidence_threshold <= 1.0):
+            raise ValueError("review_confidence_threshold must be between 0.0 and 1.0")
+        if self.watcher.debounce_seconds < 0:
+            raise ValueError("debounce_seconds must be >= 0")
+        if self.database.busy_timeout_ms < 0:
+            raise ValueError("busy_timeout_ms must be >= 0")
+        if self.ai.timeout_seconds < 5:
+            raise ValueError("AI timeout_seconds must be >= 5")
+        if self.ai.request_delay_seconds < 0:
+            raise ValueError("AI request_delay_seconds must be >= 0")
+        if self.ai.multi_key_delay_seconds < 0:
+            raise ValueError("AI multi_key_delay_seconds must be >= 0")
+        if not (0.15 <= self.ai.header_crop_ratio <= 0.70):
+            raise ValueError("AI header_crop_ratio must be between 0.15 and 0.70")
+        if not (0.15 <= self.ai.footer_crop_ratio <= 0.70):
+            raise ValueError("AI footer_crop_ratio must be between 0.15 and 0.70")
+        if self.ai.render_dpi < 100:
+            raise ValueError("AI render_dpi must be >= 100")
+        if not (30 <= self.ai.jpeg_quality <= 100):
+            raise ValueError("AI jpeg_quality must be between 30 and 100")
+        if self.ai.max_parallel_workers < 1:
+            raise ValueError("AI max_parallel_workers must be >= 1")
+        if self.auto_rename.mode not in SUPPORTED_RENAME_MODES:
+            raise ValueError(
+                f"Unsupported auto_rename.mode: {self.auto_rename.mode!r}. "
+                f"Supported: {SUPPORTED_RENAME_MODES}"
+            )
+        if self.automation.pending_retry_seconds < 1:
+            raise ValueError("automation.pending_retry_seconds must be >= 1")
+        if self.automation.polling_interval_seconds <= 0:
+            raise ValueError("automation.polling_interval_seconds must be > 0")
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize configuration to JSON-compatible dictionary."""
+        return {
+            "app_version": self.app_version,
+            "portable_mode": self.portable_mode,
+            "offline_only": self.offline_only,
+            "review_confidence_threshold": self.review_confidence_threshold,
+            "database": asdict(self.database),
+            "logging": asdict(self.logging),
+            "watcher": asdict(self.watcher),
+            "pdf_engine": asdict(self.pdf_engine),
+            "ocr": asdict(self.ocr),
+            "ai": asdict(self.ai),
+            "auto_rename": asdict(self.auto_rename),
+            "automation": asdict(self.automation),
+            "tray": asdict(self.tray),
+            "custom_classification_rules": list(self.custom_classification_rules),
+        }
+
+    def save(self, path: Path | None = None) -> Path:
+        """Persist configuration to JSON file."""
+        self.validate()
+        self.ensure_directories()
+        target = path or self.paths.config_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(self.to_dict(), indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return target
+
+    def apply_persisted_dict(self, raw: dict[str, Any]) -> None:
+        """Apply persisted JSON configuration fields without altering resolved storage paths."""
+        self.offline_only = bool(raw.get("offline_only", self.offline_only))
+        self.review_confidence_threshold = float(
+            raw.get("review_confidence_threshold", self.review_confidence_threshold)
+        )
+        if isinstance(raw.get("database"), dict):
+            db_raw = raw["database"]
+            self.database = DatabaseConfig(
+                journal_mode=str(db_raw.get("journal_mode", self.database.journal_mode)),
+                synchronous=str(db_raw.get("synchronous", self.database.synchronous)),
+                foreign_keys=bool(db_raw.get("foreign_keys", self.database.foreign_keys)),
+                busy_timeout_ms=int(
+                    db_raw.get("busy_timeout_ms", self.database.busy_timeout_ms)
+                ),
+            )
+        if isinstance(raw.get("logging"), dict):
+            log_raw = raw["logging"]
+            self.logging = LoggingConfig(
+                level=str(log_raw.get("level", self.logging.level)),
+                max_bytes=int(log_raw.get("max_bytes", self.logging.max_bytes)),
+                backup_count=int(log_raw.get("backup_count", self.logging.backup_count)),
+                console_output=bool(
+                    log_raw.get("console_output", self.logging.console_output)
+                ),
+            )
+        if isinstance(raw.get("watcher"), dict):
+            w_raw = raw["watcher"]
+            self.watcher = WatcherConfig(
+                debounce_seconds=float(
+                    w_raw.get("debounce_seconds", self.watcher.debounce_seconds)
+                ),
+                readiness_retries=int(
+                    w_raw.get("readiness_retries", self.watcher.readiness_retries)
+                ),
+                readiness_delay_seconds=float(
+                    w_raw.get(
+                        "readiness_delay_seconds", self.watcher.readiness_delay_seconds
+                    )
+                ),
+                skip_online_only_files=bool(
+                    w_raw.get(
+                        "skip_online_only_files", self.watcher.skip_online_only_files
+                    )
+                ),
+                suggest_rename_on_new=bool(
+                    w_raw.get(
+                        "suggest_rename_on_new", self.watcher.suggest_rename_on_new
+                    )
+                ),
+            )
+        if isinstance(raw.get("pdf_engine"), dict):
+            p_raw = raw["pdf_engine"]
+            self.pdf_engine = PdfEngineConfig(
+                preferred_engine=str(
+                    p_raw.get("preferred_engine", self.pdf_engine.preferred_engine)
+                ),
+                fallback_engine=p_raw.get(
+                    "fallback_engine", self.pdf_engine.fallback_engine
+                ),
+            )
+        if isinstance(raw.get("ocr"), dict):
+            o_raw = raw["ocr"]
+            self.ocr = OcrConfig(
+                engine=str(o_raw.get("engine", self.ocr.engine)),
+                mode=str(o_raw.get("mode", self.ocr.mode)),
+                language=str(o_raw.get("language", self.ocr.language)),
+                fallback_language=str(
+                    o_raw.get("fallback_language", self.ocr.fallback_language)
+                ),
+                default_dpi=int(o_raw.get("default_dpi", self.ocr.default_dpi)),
+                retry_dpi=int(o_raw.get("retry_dpi", self.ocr.retry_dpi)),
+                max_retries=int(o_raw.get("max_retries", self.ocr.max_retries)),
+                max_image_pixels=int(
+                    o_raw.get("max_image_pixels", self.ocr.max_image_pixels)
+                ),
+                max_workers=int(o_raw.get("max_workers", self.ocr.max_workers)),
+                timeout_seconds=int(
+                    o_raw.get("timeout_seconds", self.ocr.timeout_seconds)
+                ),
+                tesseract_cmd=o_raw.get("tesseract_cmd", self.ocr.tesseract_cmd),
+                tessdata_dir=o_raw.get("tessdata_dir", self.ocr.tessdata_dir),
+                enable_preprocessing=bool(
+                    o_raw.get("enable_preprocessing", self.ocr.enable_preprocessing)
+                ),
+                enable_red_stamp_suppression=bool(
+                    o_raw.get(
+                        "enable_red_stamp_suppression",
+                        self.ocr.enable_red_stamp_suppression,
+                    )
+                ),
+                enable_cache=bool(o_raw.get("enable_cache", self.ocr.enable_cache)),
+                smart_early_stop_ocr=bool(
+                    o_raw.get("smart_early_stop_ocr", self.ocr.smart_early_stop_ocr)
+                ),
+                smart_early_stop_min_pages=int(
+                    o_raw.get(
+                        "smart_early_stop_min_pages",
+                        self.ocr.smart_early_stop_min_pages,
+                    )
+                ),
+                max_ocr_pages_per_doc=int(
+                    o_raw.get(
+                        "max_ocr_pages_per_doc",
+                        self.ocr.max_ocr_pages_per_doc,
+                    )
+                ),
+                max_boundary_prefix_pages=int(
+                    o_raw.get(
+                        "max_boundary_prefix_pages",
+                        self.ocr.max_boundary_prefix_pages,
+                    )
+                ),
+            )
+        if isinstance(raw.get("ai"), dict):
+            a_raw = raw["ai"]
+            self.ai = AiConfig(
+                enabled=bool(a_raw.get("enabled", self.ai.enabled)),
+                api_keys=parse_api_keys(a_raw.get("api_keys", self.ai.api_keys)),
+                model=str(a_raw.get("model", self.ai.model) or DEFAULT_GEMINI_MODEL).strip(),
+                model_routing_mode=str(
+                    a_raw.get("model_routing_mode", self.ai.model_routing_mode)
+                    or AUTO_MODEL_ROUTING_MODE
+                ).strip(),
+                timeout_seconds=int(
+                    a_raw.get("timeout_seconds", self.ai.timeout_seconds)
+                ),
+                request_delay_seconds=float(
+                    a_raw.get("request_delay_seconds", self.ai.request_delay_seconds)
+                ),
+                multi_key_delay_seconds=float(
+                    a_raw.get("multi_key_delay_seconds", self.ai.multi_key_delay_seconds)
+                ),
+                header_crop_ratio=float(
+                    a_raw.get("header_crop_ratio", self.ai.header_crop_ratio)
+                ),
+                footer_crop_ratio=float(
+                    a_raw.get("footer_crop_ratio", self.ai.footer_crop_ratio)
+                ),
+                render_dpi=int(a_raw.get("render_dpi", self.ai.render_dpi)),
+                max_width_px=int(a_raw.get("max_width_px", self.ai.max_width_px)),
+                jpeg_quality=int(a_raw.get("jpeg_quality", self.ai.jpeg_quality)),
+                ai_first_bypass=bool(a_raw.get("ai_first_bypass", self.ai.ai_first_bypass)),
+                max_parallel_workers=int(
+                    a_raw.get("max_parallel_workers", self.ai.max_parallel_workers)
+                ),
+            )
+        if isinstance(raw.get("auto_rename"), dict):
+            r_raw = raw["auto_rename"]
+            raw_enabled = bool(r_raw.get("enabled", self.auto_rename.enabled))
+            if "mode" in r_raw and r_raw.get("mode"):
+                raw_mode = str(r_raw["mode"]).strip().upper()
+                raw_enabled = raw_mode == RENAME_MODE_AUTO
+            else:
+                raw_mode = RENAME_MODE_AUTO if raw_enabled else RENAME_MODE_OFF
+            raw_tokens = r_raw.get("tokens", self.auto_rename.tokens)
+            self.auto_rename = AutoRenameConfig(
+                enabled=raw_enabled,
+                mode=raw_mode,
+                max_summary_words=int(
+                    r_raw.get("max_summary_words", self.auto_rename.max_summary_words)
+                ),
+                max_name_length=int(
+                    r_raw.get("max_name_length", self.auto_rename.max_name_length)
+                ),
+                tokens=list(raw_tokens) if isinstance(raw_tokens, list) else list(self.auto_rename.tokens),
+                save_mode=str(r_raw.get("save_mode", self.auto_rename.save_mode) or SAVE_MODE_IN_PLACE),
+                archive_action=str(r_raw.get("archive_action", self.auto_rename.archive_action) or "COPY"),
+                target_dir=(str(r_raw["target_dir"]) if r_raw.get("target_dir") else None),
+            )
+        if isinstance(raw.get("automation"), dict):
+            m_raw = raw["automation"]
+            cur = self.automation
+            rules = m_raw.get("project_rules", cur.project_rules)
+            exts = m_raw.get("watched_extensions", cur.watched_extensions)
+            self.automation = AutomationConfig(
+                watch_enabled=bool(m_raw.get("watch_enabled", cur.watch_enabled)),
+                inbox_dir=(str(m_raw["inbox_dir"]) if m_raw.get("inbox_dir") else None),
+                project_dirs=[str(p) for p in (m_raw.get("project_dirs") or []) if str(p).strip()],
+                project_rules=[dict(r) for r in rules if isinstance(r, dict)] if isinstance(rules, list) else [],
+                excel_filename=str(m_raw.get("excel_filename", cur.excel_filename) or cur.excel_filename),
+                pending_retry_seconds=float(
+                    m_raw.get("pending_retry_seconds", cur.pending_retry_seconds)
+                ),
+                stable_wait_seconds=float(
+                    m_raw.get("stable_wait_seconds", cur.stable_wait_seconds)
+                ),
+                polling_interval_seconds=float(
+                    m_raw.get("polling_interval_seconds", cur.polling_interval_seconds)
+                ),
+                watched_extensions=[str(e).lower() for e in exts] if isinstance(exts, list) else list(cur.watched_extensions),
+            )
+        if isinstance(raw.get("tray"), dict):
+            t_raw = raw["tray"]
+            self.tray = TrayConfig(
+                enabled=bool(t_raw.get("enabled", self.tray.enabled)),
+                minimize_to_tray=bool(t_raw.get("minimize_to_tray", self.tray.minimize_to_tray)),
+                show_notifications=bool(
+                    t_raw.get("show_notifications", self.tray.show_notifications)
+                ),
+                sound_enabled=bool(
+                    t_raw.get("sound_enabled", self.tray.sound_enabled)
+                ),
+            )
+        if isinstance(raw.get("custom_classification_rules"), list):
+            self.custom_classification_rules = [
+                dict(r) for r in raw["custom_classification_rules"] if isinstance(r, dict)
+            ]
+        self.validate()
+
+    @classmethod
+    def load(
+        cls,
+        base_dir: Path | None = None,
+        portable: bool | None = None,
+        app_root: Path | None = None,
+    ) -> AppConfig:
+        """Load persisted JSON configuration if present, else return defaults."""
+        cfg = cls.create(base_dir=base_dir, portable=portable, app_root=app_root)
+        if not cfg.paths.config_path.exists():
+            return cfg
+
+        raw = json.loads(cfg.paths.config_path.read_text(encoding="utf-8"))
+        cfg.apply_persisted_dict(raw)
+        return cfg

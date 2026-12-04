@@ -1,0 +1,285 @@
+# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.1.0
+# Builds PyInstaller --onedir Portable distribution + bundled Tesseract 5 + release_manifest.json + ZIP.
+# Compatible with Windows PowerShell 5.1.
+
+$ErrorActionPreference = "Stop"
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ProjectRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
+$VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+$SpecFile = Join-Path $ScriptDir "pyinstaller.spec"
+$AppVersion = "1.1.0"
+
+if (-not (Test-Path $VenvPython)) {
+    throw "Khong tim thay Python venv tai $VenvPython"
+}
+
+Write-Host "[1/6] Kiem tra PyInstaller..." -ForegroundColor Cyan
+& $VenvPython -m PyInstaller --version
+if ($LASTEXITCODE -ne 0) {
+    throw "PyInstaller chua duoc cai dat trong .venv."
+}
+
+$BuildDir = Join-Path $ProjectRoot "build"
+$DistDir = Join-Path $ProjectRoot "dist"
+$ReleaseRoot = Join-Path $ProjectRoot "release"
+$PortableDir = Join-Path $ReleaseRoot "PDF_Document_Manager_v${AppVersion}_Portable"
+$ZipPath = Join-Path $ReleaseRoot "PDF_Document_Manager_v${AppVersion}_Portable.zip"
+
+Write-Host "[2/6] Don dep build/dist/portable cu..." -ForegroundColor Cyan
+if (Test-Path $BuildDir) { Remove-Item -Recurse -Force $BuildDir }
+# Only wipe the PyInstaller output folder (keep previously released versions inside dist/)
+$PyInstallerOutPrev = Join-Path $DistDir "PDFDocumentManager"
+if (Test-Path $PyInstallerOutPrev) { Remove-Item -Recurse -Force $PyInstallerOutPrev }
+if (Test-Path $PortableDir) { Remove-Item -Recurse -Force $PortableDir }
+New-Item -ItemType Directory -Force -Path $ReleaseRoot | Out-Null
+
+Write-Host "[3/6] Chay PyInstaller --onedir..." -ForegroundColor Cyan
+Push-Location $ProjectRoot
+try {
+    & $VenvPython -m PyInstaller --noconfirm --clean $SpecFile
+    if ($LASTEXITCODE -ne 0) {
+        throw "PyInstaller build that bai voi ma loi $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
+}
+
+$PyInstallerOut = Join-Path $DistDir "PDFDocumentManager"
+if (-not (Test-Path (Join-Path $PyInstallerOut "PDFDocumentManager.exe"))) {
+    throw "Khong tim thay PDFDocumentManager.exe sau khi build PyInstaller."
+}
+
+Write-Host "[4/6] Dong goi ban Portable & tai nguyen offline..." -ForegroundColor Cyan
+New-Item -ItemType Directory -Force -Path $PortableDir | Out-Null
+Copy-Item -Path (Join-Path $PyInstallerOut "*") -Destination $PortableDir -Recurse -Force
+
+# Enable Portable mode by default and pre-create clean independent data/logs/cache folders + clean config.json (api_keys = [])
+Set-Content -Path (Join-Path $PortableDir "portable.flag") -Value "1" -Encoding ASCII
+$PortableDataDir = Join-Path $PortableDir "portable_data"
+if (Test-Path $PortableDataDir) { Remove-Item -Recurse -Force $PortableDataDir }
+foreach ($sub in @("data", "logs", "cache")) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $PortableDataDir $sub) | Out-Null
+}
+$env:PDM_CLEAN_PORTABLE_DATA = $PortableDataDir
+$env:PYTHONPATH = Join-Path $ProjectRoot "src"
+$CleanCfgScript = @'
+import json, os
+from pathlib import Path
+from pdf_doc_manager.config import AppConfig
+
+base = Path(os.environ["PDM_CLEAN_PORTABLE_DATA"]).resolve()
+cfg = AppConfig.create(base_dir=base, portable=True)
+cfg.ai.api_keys = []
+cfg.automation.inbox_dir = None
+cfg.automation.project_dirs = []
+cfg.auto_rename.target_dir = None
+cfg.save()
+loaded = json.loads((base / "config.json").read_text(encoding="utf-8"))
+assert loaded["ai"]["api_keys"] == [], "api_keys must be empty!"
+print("Clean portable_data/config.json OK (api_keys = [])")
+'@
+$CleanCfgScript | & $VenvPython -
+if ($LASTEXITCODE -ne 0) {
+    throw "Tao clean portable_data/config.json that bai."
+}
+
+# Ensure external resources/dictionaries and assets/donate_qr.png sit next to the EXE
+$DictDest = Join-Path $PortableDir "resources\dictionaries"
+New-Item -ItemType Directory -Force -Path $DictDest | Out-Null
+Copy-Item -Path (Join-Path $ProjectRoot "resources\dictionaries\*.json") -Destination $DictDest -Force
+
+$AssetsDest = Join-Path $PortableDir "assets"
+New-Item -ItemType Directory -Force -Path $AssetsDest | Out-Null
+Copy-Item -Path (Join-Path $ProjectRoot "assets\donate_qr.png") -Destination (Join-Path $AssetsDest "donate_qr.png") -Force
+
+# Bundle local Tesseract 5 runtime + vie/eng/osd traineddata
+$TessSource = $null
+foreach ($cand in @("C:\Program Files\Tesseract-OCR", "C:\Program Files (x86)\Tesseract-OCR")) {
+    if (Test-Path (Join-Path $cand "tesseract.exe")) {
+        $TessSource = $cand
+        break
+    }
+}
+if ($null -eq $TessSource) {
+    throw "Khong tim thay Tesseract-OCR tren may de dong goi offline."
+}
+
+$TessDest = Join-Path $PortableDir "resources\tesseract"
+$TessDataDest = Join-Path $TessDest "tessdata"
+New-Item -ItemType Directory -Force -Path $TessDataDest | Out-Null
+
+Copy-Item -Path (Join-Path $TessSource "tesseract.exe") -Destination $TessDest -Force
+Get-ChildItem -Path $TessSource -Filter "*.dll" -File | ForEach-Object {
+    Copy-Item -Path $_.FullName -Destination $TessDest -Force
+}
+Get-ChildItem -Path (Join-Path $TessSource "tessdata") -Filter "*.traineddata" -File | ForEach-Object {
+    Copy-Item -Path $_.FullName -Destination $TessDataDest -Force
+}
+foreach ($sub in @("configs", "tessconfigs")) {
+    $subPath = Join-Path $TessSource "tessdata\$sub"
+    if (Test-Path $subPath) {
+        Copy-Item -Path $subPath -Destination (Join-Path $TessDataDest $sub) -Recurse -Force
+    }
+}
+
+# Copy documentation, copyright, donation guide & license notices into Portable folder
+Copy-Item -Path (Join-Path $ProjectRoot "LICENSE") -Destination (Join-Path $PortableDir "LICENSE") -Force
+Copy-Item -Path (Join-Path $ProjectRoot "THIRD_PARTY_LICENSES.txt") -Destination (Join-Path $PortableDir "THIRD_PARTY_LICENSES.txt") -Force
+Copy-Item -Path (Join-Path $ProjectRoot "GIOI_THIEU_VA_UNG_HO.txt") -Destination (Join-Path $PortableDir "GIOI_THIEU_VA_UNG_HO.txt") -Force
+Copy-Item -Path (Join-Path $ProjectRoot "HUONG_DAN_THEM_API_NHANH.txt") -Destination (Join-Path $PortableDir "HUONG_DAN_THEM_API_NHANH.txt") -Force
+Copy-Item -Path (Join-Path $ProjectRoot "README.md") -Destination (Join-Path $PortableDir "README.txt") -Force
+Copy-Item -Path (Join-Path $ProjectRoot "USER_GUIDE.md") -Destination (Join-Path $PortableDir "USER_GUIDE.txt") -Force
+Copy-Item -Path (Join-Path $ProjectRoot "BACKUP_RESTORE_GUIDE.md") -Destination (Join-Path $PortableDir "BACKUP_RESTORE_GUIDE.txt") -Force
+Copy-Item -Path (Join-Path $ProjectRoot "TROUBLESHOOTING.md") -Destination (Join-Path $PortableDir "TROUBLESHOOTING.txt") -Force
+Copy-Item -Path (Join-Path $ProjectRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $PortableDir "THIRD_PARTY_NOTICES.txt") -Force
+if (Test-Path (Join-Path $ProjectRoot "docs\Huong_dan_su_dung.html")) {
+    Copy-Item -Path (Join-Path $ProjectRoot "docs\Huong_dan_su_dung.html") -Destination (Join-Path $PortableDir "Huong_dan_su_dung.html") -Force
+}
+
+Write-Host "[5/6] Tao release_manifest.json kem SHA-256 checksums..." -ForegroundColor Cyan
+$ManifestPath = Join-Path $ReleaseRoot "release_manifest.json"
+$ManifestScript = @'
+import datetime
+import hashlib
+import importlib.metadata
+import json
+import os
+import platform
+import sys
+from pathlib import Path
+
+portable_dir = Path(os.environ["PDM_PORTABLE_DIR"]).resolve()
+manifest_path = Path(os.environ["PDM_MANIFEST_PATH"]).resolve()
+app_version = os.environ["PDM_APP_VERSION"]
+
+deps = [
+    "PySide6-Essentials",
+    "shiboken6",
+    "pypdfium2",
+    "opencv-python-headless",
+    "numpy",
+    "pillow",
+    "rapidfuzz",
+    "openpyxl",
+    "watchdog",
+    "python-docx",
+    "winrt-runtime",
+    "winrt-Windows.Media.Ocr",
+    "pyinstaller",
+]
+dep_versions = {}
+for name in deps:
+    try:
+        dep_versions[name] = importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        dep_versions[name] = "N/A"
+
+files = []
+total_size = 0
+for p in sorted(portable_dir.rglob("*")):
+    if p.is_file():
+        h = hashlib.sha256()
+        with p.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        sz = p.stat().st_size
+        total_size += sz
+        files.append({
+            "path": p.relative_to(portable_dir).as_posix(),
+            "size_bytes": sz,
+            "sha256": h.hexdigest(),
+        })
+
+langs = sorted(p.stem for p in (portable_dir / "resources" / "tesseract" / "tessdata").glob("*.traineddata"))
+
+payload = {
+    "app_name": "PDF Document Manager",
+    "app_version": app_version,
+    "build_timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "platform": {
+        "os": platform.platform(),
+        "architecture": platform.machine(),
+        "python_version": sys.version.split()[0],
+    },
+    "packaging": {
+        "type": "PyInstaller --onedir Portable",
+        "executables": ["PDFDocumentManager.exe", "PDFDocumentManagerCLI.exe"],
+        "offline_only": True,
+        "bundled_ocr_engine": "Tesseract OCR 5 (Apache-2.0)",
+        "bundled_ocr_languages": langs,
+    },
+    "dependencies": dep_versions,
+    "portable_package": {
+        "folder_name": portable_dir.name,
+        "file_count": len(files),
+        "total_size_bytes": total_size,
+        "files": files,
+    },
+}
+manifest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+print(f"Manifest OK: {len(files)} files, {total_size / (1024*1024):.2f} MB")
+'@
+
+$env:PDM_PORTABLE_DIR = $PortableDir
+$env:PDM_MANIFEST_PATH = $ManifestPath
+$env:PDM_APP_VERSION = $AppVersion
+$ManifestScript | & $VenvPython -
+if ($LASTEXITCODE -ne 0) {
+    throw "Tao release_manifest.json that bai."
+}
+
+Write-Host "[6/7] Kiem tra Inno Setup (ISCC.exe)..." -ForegroundColor Cyan
+$IsccPath = $null
+foreach ($cand in @(
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+)) {
+    if (Test-Path $cand) {
+        $IsccPath = $cand
+        break
+    }
+}
+if ($IsccPath) {
+    & $IsccPath (Join-Path $ScriptDir "installer.iss")
+    if ($LASTEXITCODE -ne 0) {
+        throw "Inno Setup bien dich that bai."
+    }
+    Write-Host "Da tao Windows Installer thanh cong." -ForegroundColor Green
+} else {
+    Write-Host "Inno Setup 6 (ISCC.exe) chua cai tren may -> chi dong goi ban Portable + san sang script installer.iss." -ForegroundColor Yellow
+}
+
+Write-Host "[7/7] Nen ban phat hanh ZIP: $ZipPath..." -ForegroundColor Cyan
+if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
+$env:PDM_ZIP_PATH = $ZipPath
+$ZipScript = @'
+import os, zipfile
+from pathlib import Path
+
+portable_dir = Path(os.environ["PDM_PORTABLE_DIR"]).resolve()
+zip_path = Path(os.environ["PDM_ZIP_PATH"]).resolve()
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for item in sorted(portable_dir.rglob("*")):
+        arcname = Path(portable_dir.name) / item.relative_to(portable_dir)
+        if item.is_dir():
+            # Preserve empty portable_data/{data,logs,cache} directories in the archive
+            if not any(item.iterdir()):
+                zf.writestr(arcname.as_posix().rstrip("/") + "/", b"")
+        else:
+            zf.write(item, arcname.as_posix())
+print(f"ZIP OK: {zip_path.name} ({zip_path.stat().st_size / (1024*1024):.2f} MB)")
+'@
+$ZipScript | & $VenvPython -
+if ($LASTEXITCODE -ne 0) {
+    throw "Nen file ZIP that bai."
+}
+
+# Also mirror clean Portable folder and ZIP into dist/ per release delivery layout
+$DistPortableDir = Join-Path $DistDir "PDF_Document_Manager_v${AppVersion}_Portable"
+$DistZipPath = Join-Path $DistDir "PDF_Document_Manager_v${AppVersion}_Portable.zip"
+if (Test-Path $DistPortableDir) { Remove-Item -Recurse -Force $DistPortableDir }
+Copy-Item -Path $PortableDir -Destination $DistPortableDir -Recurse -Force
+Copy-Item -Path $ZipPath -Destination $DistZipPath -Force
+
+Write-Host "HOAN TAT DONG GOI: $PortableDir, $DistPortableDir & $DistZipPath" -ForegroundColor Green

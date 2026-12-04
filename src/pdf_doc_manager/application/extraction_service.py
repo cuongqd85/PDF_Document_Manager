@@ -1,0 +1,1331 @@
+"""Phase 3 Application Service orchestrating administrative document metadata extraction."""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from rapidfuzz import fuzz
+
+from pdf_doc_manager.application.main_doc_ocr_orchestrator import (
+    MainDocumentOcrOrchestrator,
+)
+from pdf_doc_manager.config import AiConfig, OcrConfig
+from pdf_doc_manager.constants import (
+    EXTRACTION_PIPELINE_VERSION,
+    META_EXTRACTED_SHA256_KEY,
+    META_EXTRACTED_WITH_HEADER_OCR_KEY,
+    META_NEEDS_REEXTRACT_KEY,
+    META_PIPELINE_VERSION_KEY,
+)
+from pdf_doc_manager.domain.confidence import ConfidenceConfig
+from pdf_doc_manager.domain.enums import (
+    AuditActionType,
+    ExtractionMethod,
+    FileSyncState,
+    OcrMode,
+    PdfType,
+    ReviewStatus,
+    TextQualityStatus,
+    TextSource,
+    WarningCode,
+)
+from pdf_doc_manager.domain.interfaces import IOcrEngine, IPdfEngine
+from pdf_doc_manager.domain.models import (
+    AuditLogEntry,
+    DocumentRecord,
+    ExtractionResult,
+    FieldTrace,
+    MainDocumentBoundary,
+    OcrRunRecord,
+    PageContent,
+    ProjectAlias,
+)
+from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
+from pdf_doc_manager.infrastructure.db.repositories import (
+    AuditRepository,
+    DocumentRepository,
+    FolderRepository,
+    OcrRepository,
+    ProjectRepository,
+)
+from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
+    GeminiApiError,
+    GeminiVisionClient,
+    build_extraction_result_from_ai_payload,
+    build_header_footer_composite_jpeg,
+    select_footer_page_number,
+)
+from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
+    extract_blank_doc_number_suffix,
+    extract_doc_number,
+    is_valid_doc_number_structure,
+)
+from pdf_doc_manager.infrastructure.extraction.doc_type_classifier import (
+    apply_bid_dossier_override,
+)
+from pdf_doc_manager.infrastructure.extraction.filename_cross_checker import (
+    apply_filename_cross_check,
+)
+from pdf_doc_manager.infrastructure.extraction.issuer_parser import extract_issuer
+from pdf_doc_manager.infrastructure.extraction.layout_zones import analyze_document_layout
+from pdf_doc_manager.infrastructure.extraction.non_admin_filter import (
+    assess_page1_administrative,
+)
+from pdf_doc_manager.infrastructure.extraction.normalizer import to_matching_upper
+from pdf_doc_manager.infrastructure.extraction.pipeline import (
+    AdminDocumentExtractionPipeline,
+)
+from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
+from pdf_doc_manager.infrastructure.extraction.signer_parser import (
+    has_signer_authority_cue,
+)
+from pdf_doc_manager.infrastructure.ocr.cache import deserialize_blocks
+from pdf_doc_manager.infrastructure.ocr.factory import OcrEngineFactory
+from pdf_doc_manager.infrastructure.ocr.header_ocr_analyzer import HeaderOcrAnalyzer
+from pdf_doc_manager.infrastructure.ocr.pipeline import (
+    CancellationToken,
+    ProgressCallback,
+)
+from pdf_doc_manager.infrastructure.ocr.signer_red_stamp_recovery import (
+    recover_signer_under_red_stamp,
+)
+from pdf_doc_manager.infrastructure.pdf.factory import create_pdf_engine
+from pdf_doc_manager.infrastructure.pdf.text_quality import TextQualityChecker
+from pdf_doc_manager.infrastructure.watcher.fingerprint import compute_sha256
+from pdf_doc_manager.infrastructure.watcher.win_fs_utils import to_windows_long_path
+from pdf_doc_manager.logging_setup import get_logger
+
+logger = get_logger("app.extraction_service")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class ExtractionService:
+    """Extracts structured Vietnamese administrative metadata from Phase 1-2 text/OCR."""
+
+    def __init__(
+        self,
+        db: DatabaseManager,
+        *,
+        confidence_config: ConfidenceConfig | None = None,
+        pipeline: AdminDocumentExtractionPipeline | None = None,
+    ) -> None:
+        self.db = db
+        self.doc_repo = DocumentRepository(db)
+        self.folder_repo = FolderRepository(db)
+        self.project_repo = ProjectRepository(db)
+        self.ocr_repo = OcrRepository(db)
+        self.audit_repo = AuditRepository(db)
+        self.pipeline = pipeline or AdminDocumentExtractionPipeline(
+            confidence_config=confidence_config
+        )
+
+    def _hydrate_ocr_blocks_and_detect_conflict(
+        self,
+        document_id: int,
+        pages: list[PageContent],
+    ) -> bool:
+        """Attach bounding boxes from Phase 2 ocr_page_results and check PDF_TEXT vs OCR conflicts."""
+        history = self.ocr_repo.list_page_history(document_id)
+        if not history:
+            return False
+
+        active_by_page = {
+            int(row["page_number"]): row
+            for row in history
+            if int(row["is_active"]) == 1
+        }
+        has_conflict = False
+        for page in pages:
+            row = active_by_page.get(page.page_number)
+            if row is None:
+                continue
+            blocks_json = str(row.get("blocks_json") or "")
+            if blocks_json and not page.blocks:
+                page.blocks = deserialize_blocks(blocks_json)
+
+            orig_pdf = to_matching_upper(str(row.get("original_pdf_text") or ""))
+            ocr_txt = to_matching_upper(str(row.get("ocr_text") or ""))
+            if len(orig_pdf) >= 20 and len(ocr_txt) >= 20:
+                if float(fuzz.ratio(orig_pdf, ocr_txt)) < 75.0:
+                    has_conflict = True
+        return has_conflict
+
+    def is_document_up_to_date(
+        self,
+        doc: DocumentRecord,
+        *,
+        require_header_ocr_pass: bool = False,
+        verify_disk_fingerprint: bool = True,
+    ) -> bool:
+        """Return True if file SHA-256, OCR state, and pipeline version match last extraction."""
+        if (
+            not doc.sha256
+            or doc.content_extracted_at is None
+            or doc.file_sync_state != FileSyncState.READY
+            or doc.review_status == ReviewStatus.ERROR
+        ):
+            return False
+
+        meta = doc.pdf_metadata or {}
+        if meta.get(META_NEEDS_REEXTRACT_KEY) == "1":
+            return False
+        if meta.get(META_EXTRACTED_SHA256_KEY) != doc.sha256:
+            return False
+        if meta.get(META_PIPELINE_VERSION_KEY) != EXTRACTION_PIPELINE_VERSION:
+            return False
+        if meta.get("_extracted_ocr_pages_count") != str(doc.ocr_pages_count):
+            return False
+        if (
+            require_header_ocr_pass
+            and meta.get(META_EXTRACTED_WITH_HEADER_OCR_KEY) != "1"
+        ):
+            return False
+
+        if verify_disk_fingerprint:
+            fpath = Path(doc.file_path)
+            long_path = to_windows_long_path(fpath)
+            if not os.path.isfile(long_path):
+                return False
+            try:
+                st = os.stat(long_path)
+                if st.st_size != doc.file_size or st.st_mtime_ns != doc.mtime_ns:
+                    disk_sha = compute_sha256(fpath, sync_state=FileSyncState.READY)
+                    if disk_sha != doc.sha256:
+                        return False
+            except OSError:
+                return False
+
+        return True
+
+    def _apply_digital_signature_signer_fallback(
+        self,
+        file_path: Path,
+        result: ExtractionResult,
+        *,
+        pdf_engine: IPdfEngine | None,
+        locked_set: set[str],
+    ) -> ExtractionResult:
+        """Recover signer_name/signer_title from PDF /Sig digital signatures when text/OCR missed it."""
+        if (
+            result.review_status == ReviewStatus.SKIPPED_NON_TEXT
+            or result.signer_name is not None
+            or "signer_name" in locked_set
+        ):
+            return result
+        eng = pdf_engine or create_pdf_engine()
+        get_sigs = getattr(eng, "get_digital_signatures", None)
+        if not callable(get_sigs):
+            return result
+        try:
+            sigs = get_sigs(file_path) or []
+        except Exception:
+            return result
+        if not sigs:
+            return result
+
+        first_sig = sigs[0]
+        signer_name = (first_sig.get("signer_name") or "").strip()
+        if not signer_name:
+            return result
+        signer_title = (first_sig.get("signer_title") or "").strip() or None
+
+        bd = self.pipeline.scorer.build_breakdown(
+            text_source=TextSource.PDF_TEXT,
+            ocr_confidence=0.95,
+            structure_confidence=0.90,
+            rule_confidence=0.92,
+            dictionary_fuzzy_confidence=0.90,
+        )
+        sig_trace = FieldTrace(
+            field_name="signer_name",
+            raw_extracted_value=signer_name,
+            normalized_value=signer_name,
+            current_value=signer_name,
+            source_page=max(1, (result.boundary.end_page if result.boundary else 1)),
+            confidence_score=bd.combined_confidence,
+            confidence_breakdown=bd,
+            extraction_method=ExtractionMethod.HEURISTIC,
+            extraction_rule="pdf_digital_signature_sig",
+            text_source=TextSource.PDF_TEXT,
+            review_status=ReviewStatus.AUTO_VERIFIED,
+        )
+        result.signer_name = signer_name
+        result.field_traces["signer_name"] = sig_trace
+        if result.signer_title is None and signer_title and "signer_title" not in locked_set:
+            result.signer_title = signer_title
+            result.field_traces["signer_title"] = FieldTrace(
+                field_name="signer_title",
+                raw_extracted_value=signer_title,
+                normalized_value=signer_title,
+                current_value=signer_title,
+                source_page=sig_trace.source_page,
+                confidence_score=bd.combined_confidence,
+                confidence_breakdown=bd,
+                extraction_method=ExtractionMethod.HEURISTIC,
+                extraction_rule="pdf_digital_signature_sig",
+                text_source=TextSource.PDF_TEXT,
+                review_status=ReviewStatus.AUTO_VERIFIED,
+            )
+        logger.info(
+            "Khôi phục người ký từ chữ ký số /Sig (%s): signer_name=%s",
+            file_path.name,
+            signer_name,
+        )
+        return self.pipeline.validator.validate(result)
+
+    def _apply_v122_postprocessing(
+        self,
+        file_path: Path,
+        result: ExtractionResult,
+        *,
+        locked_set: set[str],
+        page1_text: str | None,
+    ) -> ExtractionResult:
+        """v1.2.2: bid-dossier tagging + file name cross-check (shared by Offline and AI Hybrid paths)."""
+        if result.review_status == ReviewStatus.SKIPPED_NON_TEXT:
+            return result
+        scorer = self.pipeline.scorer
+        try:
+            result, bid_changed = apply_bid_dossier_override(
+                result,
+                file_path=file_path,
+                page1_text=page1_text,
+                scorer=scorer,
+            )
+            result, fn_changed = apply_filename_cross_check(
+                result,
+                file_path.name,
+                locked_fields=locked_set,
+                scorer=scorer,
+            )
+        except Exception as exc:  # post-processing must never break extraction
+            logger.debug("Hậu xử lý v1.2.2 bỏ qua cho %s: %s", file_path.name, exc)
+            return result
+        if bid_changed or fn_changed:
+            return self.pipeline.validator.validate(result)
+        return result
+
+    def _try_inherit_from_sha256_donor(
+        self,
+        doc: DocumentRecord,
+        *,
+        ai_requested: bool = False,
+    ) -> ExtractionResult | None:
+        """Inherit already-extracted metadata from a SHA-256 identical sibling while respecting locks."""
+        if not doc.sha256 or doc.id is None:
+            return None
+        donor = self.doc_repo.find_extracted_by_sha256(
+            doc.sha256,
+            exclude_doc_id=doc.id,
+            require_ai=False,
+        )
+        if donor is None:
+            return None
+        donor_meta = donor.pdf_metadata or {}
+        if donor_meta.get(META_PIPELINE_VERSION_KEY) != EXTRACTION_PIPELINE_VERSION:
+            return None
+        if ai_requested:
+            donor_used_ai = str(donor.ocr_engine or "").startswith("gemini:")
+            donor_is_non_admin = donor.review_status == ReviewStatus.SKIPPED_NON_TEXT
+            donor_clean_text = (
+                donor.pdf_type == PdfType.TEXT
+                and (donor.ocr_pages_count or 0) == 0
+                and bool(donor.doc_number)
+                and bool(donor.issuer_name)
+            )
+            if not (donor_used_ai or donor_is_non_admin or donor_clean_text):
+                return None
+
+        locked_set = set(doc.locked_fields)
+        for fname, existing_trace in doc.field_traces.items():
+            if existing_trace.is_locked:
+                locked_set.add(fname)
+
+        result = self._build_cached_result_from_doc(donor)
+        cloned_traces: dict[str, FieldTrace] = {}
+        for fname, tr in donor.field_traces.items():
+            cloned_traces[fname] = FieldTrace(
+                field_name=tr.field_name,
+                raw_extracted_value=tr.raw_extracted_value,
+                normalized_value=tr.normalized_value,
+                current_value=tr.current_value,
+                source_page=tr.source_page,
+                bbox=tr.bbox,
+                confidence_score=tr.confidence_score,
+                confidence_breakdown=tr.confidence_breakdown,
+                extraction_method=tr.extraction_method,
+                extraction_rule=tr.extraction_rule,
+                text_source=tr.text_source,
+                review_status=tr.review_status,
+                preprocessing_profile=tr.preprocessing_profile,
+                candidates=list(tr.candidates),
+            )
+        result.field_traces = cloned_traces
+
+        self._apply_result_to_document(doc, result, locked_set)
+        doc.needs_ocr = False
+        doc.ocr_engine = donor.ocr_engine
+        doc.ocr_pages_count = donor.ocr_pages_count
+        doc.processing_ms = 0
+        doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
+        doc.pdf_metadata[META_EXTRACTED_SHA256_KEY] = doc.sha256
+        doc.pdf_metadata[META_PIPELINE_VERSION_KEY] = EXTRACTION_PIPELINE_VERSION
+        doc.pdf_metadata["_extracted_ocr_pages_count"] = str(doc.ocr_pages_count)
+        doc.pdf_metadata[META_EXTRACTED_WITH_HEADER_OCR_KEY] = donor_meta.get(
+            META_EXTRACTED_WITH_HEADER_OCR_KEY, "1"
+        )
+        doc.pdf_metadata["_inherited_from_doc_id"] = str(donor.id)
+        doc.pdf_metadata.pop(META_NEEDS_REEXTRACT_KEY, None)
+
+        audit_entry = AuditLogEntry(
+            document_id=doc.id,
+            field_name="ALL_EXTRACTED_FIELDS",
+            action_type=AuditActionType.EXTRACT,
+            new_value=f"inherited_from={donor.id}, status={doc.review_status.value}",
+            changed_by="SYSTEM",
+            reason=f"SHA-256 duplicate metadata inheritance from doc #{donor.id}",
+        )
+        self.doc_repo.upsert_document(
+            doc,
+            pages=None,
+            sync_fts=True,
+            audit_entry=audit_entry,
+        )
+        if doc.id is not None:
+            try:
+                ReferenceLinker(self.db).index_document_references(doc.id)
+            except Exception as exc:
+                logger.debug("Bỏ qua lỗi liên kết chuỗi văn bản trên doc #%d: %s", doc.id, exc)
+        logger.info(
+            "Kế thừa metadata SHA-256 cho doc #%d (%s) từ bản gốc #%d (tiết kiệm OCR/AI).",
+            doc.id,
+            doc.file_name,
+            donor.id,
+        )
+        return self._build_cached_result_from_doc(doc)
+
+    def mark_needs_reextract(self, document_id: int) -> None:
+        """Flag a document so the next incremental extraction run re-processes it."""
+        doc = self.doc_repo.get_by_id(document_id)
+        if doc is None:
+            raise KeyError(f"Không tìm thấy document #{document_id} để đánh dấu trích xuất lại.")
+        doc.pdf_metadata[META_NEEDS_REEXTRACT_KEY] = "1"
+        self.doc_repo.upsert_document(doc, pages=None)
+
+    @staticmethod
+    def _build_cached_result_from_doc(doc: DocumentRecord) -> ExtractionResult:
+        """Reconstruct ExtractionResult from persisted DB columns/traces when skipping unchanged files."""
+        keywords = (
+            [k.strip() for k in doc.keywords.split(",") if k.strip()]
+            if doc.keywords
+            else []
+        )
+        proj_trace = doc.field_traces.get("project")
+        project_name = proj_trace.current_value if proj_trace else None
+        return ExtractionResult(
+            doc_number=doc.doc_number,
+            doc_number_normalized=doc.doc_number_normalized,
+            issue_date=doc.issue_date,
+            issue_date_raw=doc.issue_date_raw,
+            doc_type=doc.doc_type,
+            issuer_name=doc.issuer_name,
+            signer_name=doc.signer_name,
+            signer_title=doc.signer_title,
+            summary=doc.summary,
+            recipients_to=doc.recipients_to,
+            project_id=doc.project_id,
+            project_name=project_name,
+            project_match_source=doc.project_match_source,
+            document_group=doc.document_group,
+            keywords=keywords,
+            overall_confidence=doc.overall_confidence,
+            review_status=doc.review_status,
+            field_traces=dict(doc.field_traces),
+            warning_codes=list(doc.review_reasons),
+            is_multi_document=(WarningCode.MULTI_DOCUMENT_PDF.value in doc.review_reasons),
+        )
+
+    def load_folder_extraction_context(
+        self, folder_id: int
+    ) -> tuple[Any, list[Any], dict[int, list[ProjectAlias]]]:
+        """Pre-load folder metadata, active projects, and aliases once for batch extraction."""
+        folder = self.folder_repo.get_by_id(folder_id)
+        projects = self.project_repo.list_projects(status="ACTIVE")
+        aliases_by_project: dict[int, list[ProjectAlias]] = {
+            p.id: self.project_repo.list_aliases(p.id)
+            for p in projects
+            if p.id is not None
+        }
+        return folder, projects, aliases_by_project
+
+    def extract_document(
+        self,
+        document_id: int,
+        *,
+        precomputed_boundary: MainDocumentBoundary | None = None,
+        enable_header_ocr: bool = False,
+        ocr_config: OcrConfig | None = None,
+        pdf_engine: IPdfEngine | None = None,
+        ocr_engine: IOcrEngine | None = None,
+        force_reextract: bool = False,
+        pre_rendered_page1_bgr: Any | None = None,
+        cancellation_token: CancellationToken | None = None,
+        allow_non_admin_fast_skip: bool = True,
+        _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
+    ) -> ExtractionResult:
+        """Run Phase 3 extraction on the first main document while honoring Field Locking."""
+        doc = self.doc_repo.get_by_id(document_id)
+        if doc is None:
+            raise KeyError(f"Không tìm thấy document #{document_id} để trích xuất.")
+
+        if doc.file_sync_state == FileSyncState.ONLINE_ONLY or doc.pdf_type in (
+            PdfType.ENCRYPTED,
+            PdfType.CORRUPTED,
+        ):
+            raise RuntimeError(
+                f"Không thể trích xuất cho document #{document_id} "
+                f"(sync={doc.file_sync_state.value}, pdf={doc.pdf_type.value})."
+            )
+
+        if not force_reextract and self.is_document_up_to_date(
+            doc, require_header_ocr_pass=enable_header_ocr
+        ):
+            logger.debug(
+                "Bỏ qua trích xuất doc #%d (%s) vì SHA-256 & pipeline %s không thay đổi.",
+                document_id,
+                doc.file_name,
+                EXTRACTION_PIPELINE_VERSION,
+            )
+            return self._build_cached_result_from_doc(doc)
+
+        if not force_reextract:
+            inherited = self._try_inherit_from_sha256_donor(doc, ai_requested=False)
+            if inherited is not None:
+                return inherited
+
+        started = time.perf_counter()
+        pages = self.doc_repo.get_pages(document_id)
+        if not pages:
+            raise RuntimeError(
+                f"Document #{document_id} chưa có nội dung trang (cần chạy Phase 1/2 trước)."
+            )
+
+        has_conflict = self._hydrate_ocr_blocks_and_detect_conflict(document_id, pages)
+        if _preloaded_context is not None:
+            folder, projects, aliases_by_project = _preloaded_context
+        else:
+            folder, projects, aliases_by_project = self.load_folder_extraction_context(
+                doc.folder_id
+            )
+
+        locked_set = set(doc.locked_fields)
+        for fname, existing_trace in doc.field_traces.items():
+            if existing_trace.is_locked:
+                locked_set.add(fname)
+
+        locked_project_id = doc.project_id if "project" in locked_set else None
+
+        is_non_admin_skip = allow_non_admin_fast_skip and (
+            (
+                precomputed_boundary is not None
+                and precomputed_boundary.attachment_kind == "NON_ADMIN_SKIP"
+            )
+            or assess_page1_administrative(pages[0])[0]
+        )
+        if is_non_admin_skip:
+            skip_boundary = precomputed_boundary or MainDocumentBoundary(
+                start_page=1,
+                end_page=1,
+                main_pages=[1],
+                skipped_pages=list(range(2, max(1, len(pages)) + 1)),
+                attachment_start_page=(2 if len(pages) > 1 else None),
+                attachment_kind="NON_ADMIN_SKIP",
+                confidence=0.95,
+                reasons=["non_administrative_page1_fast_skip"],
+                stopped_early_ocr=(len(pages) > 1),
+            )
+            result = ExtractionResult(
+                doc_type="Phi văn bản",
+                overall_confidence=0.0,
+                review_status=ReviewStatus.SKIPPED_NON_TEXT,
+                warning_codes=[WarningCode.NON_ADMINISTRATIVE_PDF.value],
+                boundary=skip_boundary,
+            )
+            self._apply_result_to_document(doc, result, locked_set)
+            doc.needs_ocr = False
+            doc.processing_ms = int((time.perf_counter() - started) * 1000)
+            doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
+            doc.pdf_metadata[META_EXTRACTED_SHA256_KEY] = doc.sha256
+            doc.pdf_metadata[META_PIPELINE_VERSION_KEY] = EXTRACTION_PIPELINE_VERSION
+            doc.pdf_metadata["_extracted_ocr_pages_count"] = str(doc.ocr_pages_count)
+            doc.pdf_metadata[META_EXTRACTED_WITH_HEADER_OCR_KEY] = (
+                "1" if enable_header_ocr else doc.pdf_metadata.get(META_EXTRACTED_WITH_HEADER_OCR_KEY, "0")
+            )
+            doc.pdf_metadata.pop(META_NEEDS_REEXTRACT_KEY, None)
+            audit_entry = AuditLogEntry(
+                document_id=document_id,
+                field_name="ALL_EXTRACTED_FIELDS",
+                action_type=AuditActionType.EXTRACT,
+                new_value=f"status={doc.review_status.value}, type=Phi văn bản",
+                changed_by="SYSTEM",
+                reason="Non-administrative Page 1 fast-skip",
+            )
+            self.doc_repo.upsert_document(
+                doc,
+                pages=None,
+                sync_fts=True,
+                audit_entry=audit_entry,
+            )
+            logger.info(
+                "Bỏ qua nhanh phi văn bản hành chính doc #%d (%s): %s",
+                document_id,
+                doc.file_name,
+                doc.review_status.value,
+            )
+            return result
+
+        result = self.pipeline.extract(
+            pages,
+            Path(doc.file_path),
+            folder_context=folder,
+            projects=projects,
+            aliases_by_project=aliases_by_project,
+            locked_project_id=locked_project_id,
+            has_text_source_conflict=has_conflict,
+            precomputed_boundary=precomputed_boundary,
+        )
+
+        if enable_header_ocr and Path(doc.file_path).is_file():
+            cfg = ocr_config or OcrConfig()
+            p_eng = pdf_engine or create_pdf_engine()
+            annot_info: dict[str, object] = {}
+            inspect_annots = getattr(p_eng, "inspect_page_annotations", None)
+            if callable(inspect_annots):
+                annot_info = inspect_annots(Path(doc.file_path), 1)
+            has_sig_or_annot = bool(
+                int(annot_info.get("signature_count", 0) or 0) > 0
+                or int(annot_info.get("header_annot_count", 0) or 0) > 0
+                or int(annot_info.get("annot_count", 0) or 0) > 0
+            )
+            should_header, _ = HeaderOcrAnalyzer.should_run_header_ocr(
+                pages[0],
+                result,
+                has_signatures_or_annots=has_sig_or_annot,
+                annot_info=annot_info,
+            )
+            if should_header or pages[0].text_source == TextSource.OCR:
+                o_eng = ocr_engine or OcrEngineFactory.create(cfg)
+                if o_eng.is_available(cfg.language):
+                    analyzer = HeaderOcrAnalyzer(
+                        pdf_engine=p_eng,
+                        ocr_engine=o_eng,
+                        ocr_config=cfg,
+                        confidence_scorer=self.pipeline.scorer,
+                    )
+                    result = analyzer.analyze_and_reconcile(
+                        Path(doc.file_path),
+                        pages[0],
+                        result,
+                        has_signatures_or_annots=has_sig_or_annot,
+                        annot_info=annot_info,
+                        pre_rendered_bgr=pre_rendered_page1_bgr,
+                        cancellation_token=cancellation_token,
+                    )
+
+            # P1-C: Red-stamp recovery pass on last main page when signer_name is still missing
+            if (
+                result.signer_name is None
+                and result.review_status != ReviewStatus.SKIPPED_NON_TEXT
+                and not (
+                    cancellation_token is not None
+                    and (
+                        getattr(cancellation_token, "should_stop", lambda: False)()
+                        or cancellation_token.is_cancelled()
+                    )
+                )
+            ):
+                last_main_page = pages[-1]
+                if result.boundary is not None and result.boundary.main_pages:
+                    end_p = result.boundary.main_pages[-1]
+                    last_main_page = next(
+                        (p for p in pages if p.page_number == end_p), pages[-1]
+                    )
+                if has_signer_authority_cue(last_main_page.raw_text) or bool(
+                    result.signer_title
+                ):
+                    o_eng_sig = ocr_engine or OcrEngineFactory.create(cfg)
+                    if o_eng_sig.is_available(cfg.language):
+                        sig_pre_bgr = (
+                            pre_rendered_page1_bgr
+                            if last_main_page.page_number == 1
+                            else None
+                        )
+                        result = recover_signer_under_red_stamp(
+                            Path(doc.file_path),
+                            last_main_page,
+                            result,
+                            pdf_engine=p_eng,
+                            ocr_engine=o_eng_sig,
+                            ocr_config=cfg,
+                            confidence_scorer=self.pipeline.scorer,
+                            cancellation_token=cancellation_token,
+                            pre_rendered_bgr=sig_pre_bgr,
+                        )
+
+        result = self._apply_digital_signature_signer_fallback(
+            Path(doc.file_path),
+            result,
+            pdf_engine=pdf_engine,
+            locked_set=locked_set,
+        )
+        result = self._apply_v122_postprocessing(
+            Path(doc.file_path),
+            result,
+            locked_set=locked_set,
+            page1_text=(pages[0].raw_text if pages else None),
+        )
+
+        if cancellation_token is not None and (
+            getattr(cancellation_token, "should_stop", lambda: False)()
+            or cancellation_token.is_cancelled()
+        ):
+            logger.info("Hủy/tạm dừng lưu metadata doc #%d theo yêu cầu người dùng.", document_id)
+            return result
+
+        # Apply extracted values strictly to unlocked fields only
+        self._apply_result_to_document(doc, result, locked_set)
+        doc.processing_ms = int((time.perf_counter() - started) * 1000)
+        doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
+        doc.pdf_metadata[META_EXTRACTED_SHA256_KEY] = doc.sha256
+        doc.pdf_metadata[META_PIPELINE_VERSION_KEY] = EXTRACTION_PIPELINE_VERSION
+        doc.pdf_metadata["_extracted_ocr_pages_count"] = str(doc.ocr_pages_count)
+        if enable_header_ocr:
+            doc.pdf_metadata[META_EXTRACTED_WITH_HEADER_OCR_KEY] = "1"
+        elif META_EXTRACTED_WITH_HEADER_OCR_KEY not in doc.pdf_metadata:
+            doc.pdf_metadata[META_EXTRACTED_WITH_HEADER_OCR_KEY] = "0"
+        doc.pdf_metadata.pop(META_NEEDS_REEXTRACT_KEY, None)
+
+        boundary_info = ""
+        if result.boundary is not None:
+            boundary_info = (
+                f" | main_pages={result.boundary.main_pages}"
+                f", skipped_pages={result.boundary.skipped_pages}"
+                f", attachment_kind={result.boundary.attachment_kind}"
+                f", stopped_early_ocr={result.boundary.stopped_early_ocr}"
+            )
+
+        # Persist without passing pages so Phase 2 document_pages/ocr_page_results stay intact,
+        # and record audit log in the same atomic transaction.
+        audit_entry = AuditLogEntry(
+            document_id=document_id,
+            field_name="ALL_EXTRACTED_FIELDS",
+            action_type=AuditActionType.EXTRACT,
+            new_value=f"status={doc.review_status.value}, conf={doc.overall_confidence:.2f}",
+            changed_by="SYSTEM",
+            reason=f"Phase 3 main-document extraction{boundary_info}",
+        )
+        self.doc_repo.upsert_document(
+            doc,
+            pages=None,
+            sync_fts=True,
+            audit_entry=audit_entry,
+        )
+        if doc.id is not None:
+            try:
+                ReferenceLinker(self.db).index_document_references(doc.id)
+            except Exception as exc:
+                logger.debug("Bỏ qua lỗi liên kết chuỗi văn bản trên doc #%d: %s", doc.id, exc)
+        logger.info(
+            "Trích xuất Phase 3 hoàn tất cho doc #%d: status=%s, conf=%.2f, warnings=%s%s",
+            document_id,
+            doc.review_status.value,
+            doc.overall_confidence,
+            doc.review_reasons,
+            boundary_info,
+        )
+        return result
+
+    @staticmethod
+    def _is_clean_tier1_text_document(
+        doc: DocumentRecord,
+        pages: list[PageContent],
+        pdf_engine: IPdfEngine,
+    ) -> bool:
+        """Tier 1 check: keep clean UTF-8 & clean _signed.pdf with valid doc_number + issuer at Fast Path."""
+        if doc.pdf_type != PdfType.TEXT or doc.needs_ocr or not pages:
+            return False
+        checker = TextQualityChecker()
+        for p in pages:
+            if p.text_source != TextSource.PDF_TEXT:
+                return False
+            rep = checker.evaluate_text(p.raw_text, page_count=1)
+            if rep.status != TextQualityStatus.GOOD or rep.needs_ocr:
+                return False
+        if extract_blank_doc_number_suffix(pages[0].raw_text) is not None:
+            return False
+
+        # Quick check that native Page 1 text already yields valid doc_number + issuer_name
+        layout1 = analyze_document_layout([pages[0]])
+        dn_tr = extract_doc_number(layout1)
+        iss_tr = extract_issuer(layout1)
+        has_valid_dn = bool(
+            dn_tr.normalized_value
+            and dn_tr.extraction_rule != "blank_doc_number_placeholder"
+            and re.match(r"^\d+", dn_tr.normalized_value)
+            and is_valid_doc_number_structure(dn_tr.normalized_value)[0]
+            and dn_tr.confidence_score >= 0.85
+        )
+        has_valid_iss = bool(
+            iss_tr.current_value
+            and len(iss_tr.current_value.strip()) >= 4
+            and iss_tr.confidence_score >= 0.70
+        )
+
+        inspect_annots = getattr(pdf_engine, "inspect_page_annotations", None)
+        if callable(inspect_annots) and Path(doc.file_path).is_file():
+            try:
+                info = inspect_annots(Path(doc.file_path), 1)
+                if int(info.get("header_annot_count", 0) or 0) > 0:
+                    return has_valid_dn and has_valid_iss
+            except Exception:
+                pass
+        return True
+
+    def _run_gemini_vision_tier(
+        self,
+        doc: DocumentRecord,
+        *,
+        client: GeminiVisionClient,
+        ai_config: AiConfig,
+        pdf_engine: IPdfEngine,
+        ocr_config: OcrConfig | None = None,
+        ocr_engine: IOcrEngine | None = None,
+        cancellation_token: CancellationToken | None,
+        audit_reason: str,
+        _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
+    ) -> ExtractionResult:
+        """Execute Gemini Vision Header+Footer extraction and persist respecting LOCKED fields."""
+        assert doc.id is not None
+        started = time.perf_counter()
+        file_path = Path(doc.file_path)
+        page_count = max(1, int(doc.page_count or 1))
+        existing_pages = self.doc_repo.get_pages(doc.id)
+        footer_page_num = select_footer_page_number(
+            pdf_engine,
+            file_path,
+            page_count,
+            pages=existing_pages,
+        )
+        jpeg_bytes = build_header_footer_composite_jpeg(
+            pdf_engine,
+            file_path,
+            page_count,
+            dpi=ai_config.render_dpi,
+            header_ratio=ai_config.header_crop_ratio,
+            footer_ratio=ai_config.footer_crop_ratio,
+            max_width_px=ai_config.max_width_px,
+            footer_page_number=footer_page_num,
+            pages=existing_pages,
+            jpeg_quality=int(getattr(ai_config, "jpeg_quality", 78) or 78),
+        )
+        payload = client.extract_metadata_from_image(
+            jpeg_bytes,
+            file_name=doc.file_name,
+            page_count=page_count,
+            cancellation_token=cancellation_token,
+        )
+        if _preloaded_context is not None:
+            folder, projects, aliases_by_project = _preloaded_context
+        else:
+            folder, projects, aliases_by_project = self.load_folder_extraction_context(
+                doc.folder_id
+            )
+
+        locked_set = set(doc.locked_fields)
+        for fname, existing_trace in doc.field_traces.items():
+            if existing_trace.is_locked:
+                locked_set.add(fname)
+        locked_project_id = doc.project_id if "project" in locked_set else None
+
+        result = build_extraction_result_from_ai_payload(
+            payload,
+            file_path=file_path,
+            page_count=page_count,
+            scorer=self.pipeline.scorer,
+            projects=projects,
+            aliases_by_project=aliases_by_project,
+            folder_context=folder,
+            locked_project_id=locked_project_id,
+            locked_fields=locked_set,
+        )
+
+        # AI + Red-Stamp Synergy (skipped when v1.3.0 ai_first_bypass=True so scanned PDFs never touch Tesseract)
+        if (
+            not bool(getattr(ai_config, "ai_first_bypass", True))
+            and result.review_status != ReviewStatus.SKIPPED_NON_TEXT
+            and result.signer_name is None
+            and "signer_name" not in locked_set
+            and not (
+                cancellation_token is not None
+                and (
+                    getattr(cancellation_token, "should_stop", lambda: False)()
+                    or cancellation_token.is_cancelled()
+                )
+            )
+        ):
+            try:
+                eff_ocr_cfg = ocr_config or OcrConfig()
+                eff_ocr_eng = ocr_engine or OcrEngineFactory.create(eff_ocr_cfg)
+                if eff_ocr_eng.is_available(eff_ocr_cfg.language):
+                    footer_page = next(
+                        (p for p in existing_pages if p.page_number == footer_page_num),
+                        PageContent(
+                            page_number=footer_page_num,
+                            raw_text="",
+                            text_source=TextSource.AI_VISION,
+                        ),
+                    )
+                    result = recover_signer_under_red_stamp(
+                        file_path,
+                        footer_page,
+                        result,
+                        pdf_engine=pdf_engine,
+                        ocr_engine=eff_ocr_eng,
+                        ocr_config=eff_ocr_cfg,
+                        confidence_scorer=self.pipeline.scorer,
+                        cancellation_token=cancellation_token,
+                        force_run=True,
+                    )
+            except Exception as exc:
+                logger.debug(
+                    "Bổ sung Red-Stamp Recovery sau AI thất bại an toàn cho doc #%d (%s): %s",
+                    doc.id,
+                    doc.file_name,
+                    exc,
+                )
+
+        result = self._apply_digital_signature_signer_fallback(
+            file_path,
+            result,
+            pdf_engine=pdf_engine,
+            locked_set=locked_set,
+        )
+        result = self._apply_v122_postprocessing(
+            file_path,
+            result,
+            locked_set=locked_set,
+            page1_text=next(
+                (p.raw_text for p in existing_pages if p.page_number == 1),
+                None,
+            ),
+        )
+
+        if cancellation_token is not None and (
+            getattr(cancellation_token, "should_stop", lambda: False)()
+            or cancellation_token.is_cancelled()
+        ):
+            return result
+
+        self._apply_result_to_document(doc, result, locked_set)
+        doc.needs_ocr = False
+        doc.ocr_engine = f"gemini:{ai_config.model}"
+        doc.processing_ms = int((time.perf_counter() - started) * 1000)
+        doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
+        doc.pdf_metadata[META_EXTRACTED_SHA256_KEY] = doc.sha256
+        doc.pdf_metadata[META_PIPELINE_VERSION_KEY] = EXTRACTION_PIPELINE_VERSION
+        doc.pdf_metadata["_extracted_ocr_pages_count"] = str(doc.ocr_pages_count)
+        doc.pdf_metadata[META_EXTRACTED_WITH_HEADER_OCR_KEY] = "1"
+        doc.pdf_metadata.pop(META_NEEDS_REEXTRACT_KEY, None)
+
+        audit_entry = AuditLogEntry(
+            document_id=doc.id,
+            field_name="ALL_EXTRACTED_FIELDS",
+            action_type=AuditActionType.EXTRACT,
+            new_value=f"status={doc.review_status.value}, model={ai_config.model}, conf={doc.overall_confidence:.2f}",
+            changed_by="SYSTEM",
+            reason=audit_reason,
+        )
+        self.doc_repo.upsert_document(
+            doc,
+            pages=None,
+            sync_fts=True,
+            audit_entry=audit_entry,
+        )
+        if doc.id is not None:
+            try:
+                ReferenceLinker(self.db).index_document_references(doc.id)
+            except Exception as exc:
+                logger.debug("Bỏ qua lỗi liên kết chuỗi văn bản trên doc #%d: %s", doc.id, exc)
+        logger.info(
+            "Gemini Vision AI (%s) hoàn tất cho doc #%d (%s): doc_number=%s, status=%s",
+            ai_config.model,
+            doc.id,
+            doc.file_name,
+            doc.doc_number,
+            doc.review_status.value,
+        )
+        return result
+
+    def extract_document_with_ai(
+        self,
+        document_id: int,
+        *,
+        ai_config: AiConfig,
+        ai_client: GeminiVisionClient | None = None,
+        pdf_engine: IPdfEngine | None = None,
+        ocr_config: OcrConfig | None = None,
+        ocr_engine: IOcrEngine | None = None,
+        cancellation_token: CancellationToken | None = None,
+        _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
+    ) -> ExtractionResult:
+        """Tier 3: Explicitly re-extract a document using Gemini Vision AI while honoring Field Locking."""
+        doc = self.doc_repo.get_by_id(document_id)
+        if doc is None:
+            raise KeyError(f"Không tìm thấy document #{document_id} để trích xuất AI.")
+        if doc.file_sync_state == FileSyncState.ONLINE_ONLY or doc.pdf_type in (
+            PdfType.ENCRYPTED,
+            PdfType.CORRUPTED,
+        ):
+            raise RuntimeError(
+                f"Không thể trích xuất AI cho document #{document_id} "
+                f"(sync={doc.file_sync_state.value}, pdf={doc.pdf_type.value})."
+            )
+        if not Path(doc.file_path).is_file():
+            raise FileNotFoundError(f"Không tìm thấy tệp PDF gốc: {doc.file_path}")
+
+        inherited = self._try_inherit_from_sha256_donor(doc, ai_requested=True)
+        if inherited is not None:
+            return inherited
+
+        client = ai_client or GeminiVisionClient(ai_config)
+        if client.rotator.count() == 0:
+            raise RuntimeError(
+                "Chưa nhập Gemini API Key trong Cài đặt. Vui lòng thêm ít nhất 1 API Key."
+            )
+        shared_pdf = pdf_engine or create_pdf_engine()
+        return self._run_gemini_vision_tier(
+            doc,
+            client=client,
+            ai_config=ai_config,
+            pdf_engine=shared_pdf,
+            ocr_config=ocr_config,
+            ocr_engine=ocr_engine,
+            cancellation_token=cancellation_token,
+            audit_reason=f"Tier 3 manual Gemini Vision AI extraction ({ai_config.model})",
+            _preloaded_context=_preloaded_context,
+        )
+
+    def extract_document_with_main_doc_ocr(
+        self,
+        document_id: int,
+        *,
+        ocr_config: OcrConfig | None = None,
+        ai_config: AiConfig | None = None,
+        ai_client: GeminiVisionClient | None = None,
+        pdf_engine: IPdfEngine | None = None,
+        ocr_engine: IOcrEngine | None = None,
+        ocr_mode: OcrMode | None = None,
+        cancellation_token: CancellationToken | None = None,
+        progress_callback: ProgressCallback | None = None,
+        force_reextract: bool = False,
+        smart_early_stop: bool | None = None,
+        allow_non_admin_fast_skip: bool | None = None,
+        _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
+    ) -> tuple[ExtractionResult, OcrRunRecord | None]:
+        """Smart 3-Tier router: Tier 1 Clean Fast Path -> Tier 2 Gemini Vision (if enabled) -> Offline Tesseract."""
+        doc = self.doc_repo.get_by_id(document_id)
+        if doc is None:
+            raise KeyError(f"Không tìm thấy document #{document_id} để trích xuất.")
+
+        if (
+            not force_reextract
+            and ocr_mode != OcrMode.FORCE_ALL
+            and self.is_document_up_to_date(doc, require_header_ocr_pass=True)
+        ):
+            logger.debug(
+                "Bỏ qua OCR + trích xuất doc #%d (%s) vì tệp & pipeline %s không đổi.",
+                document_id,
+                doc.file_name,
+                EXTRACTION_PIPELINE_VERSION,
+            )
+            return self._build_cached_result_from_doc(doc), None
+
+        cfg = ocr_config or OcrConfig()
+        shared_pdf = pdf_engine or create_pdf_engine()
+
+        # Tier 1 / Tier 2 Smart Routing before touching Tesseract
+        active_ai_cfg = ai_config
+        active_client = ai_client
+        ai_enabled = bool(
+            (active_ai_cfg is not None and active_ai_cfg.enabled and active_ai_cfg.api_keys)
+            or (active_client is not None and active_client.is_configured())
+        )
+        if not force_reextract and ocr_mode != OcrMode.FORCE_ALL:
+            inherited = self._try_inherit_from_sha256_donor(doc, ai_requested=ai_enabled)
+            if inherited is not None:
+                return inherited, None
+        if ai_enabled and ocr_mode != OcrMode.FORCE_ALL and Path(doc.file_path).is_file():
+            existing_pages = self.doc_repo.get_pages(document_id)
+            if not self._is_clean_tier1_text_document(doc, existing_pages, shared_pdf):
+                eff_ai_cfg = active_ai_cfg or AiConfig(enabled=True, api_keys=["injected"])
+                eff_client = active_client or GeminiVisionClient(eff_ai_cfg)
+                try:
+                    ai_result = self._run_gemini_vision_tier(
+                        doc,
+                        client=eff_client,
+                        ai_config=eff_ai_cfg,
+                        pdf_engine=shared_pdf,
+                        ocr_config=cfg,
+                        ocr_engine=ocr_engine,
+                        cancellation_token=cancellation_token,
+                        audit_reason=f"Tier 2 smart Gemini Vision AI extraction ({eff_ai_cfg.model})",
+                        _preloaded_context=_preloaded_context,
+                    )
+                    return ai_result, None
+                except GeminiApiError as exc:
+                    logger.warning(
+                        "Gemini Vision AI lỗi/mất mạng cho doc #%d (%s): %s -> fallback tự động sang Tesseract Offline.",
+                        document_id,
+                        doc.file_name,
+                        exc,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Gemini Vision AI fallback cho doc #%d (%s): %s",
+                        document_id,
+                        doc.file_name,
+                        exc,
+                    )
+
+        shared_ocr = ocr_engine or OcrEngineFactory.create(cfg)
+
+        orchestrator = MainDocumentOcrOrchestrator(
+            self.db,
+            ocr_config=cfg,
+            pdf_engine=shared_pdf,
+            ocr_engine=shared_ocr,
+        )
+        effective_fast_skip = (
+            bool(allow_non_admin_fast_skip)
+            if allow_non_admin_fast_skip is not None
+            else (not force_reextract and ocr_mode != OcrMode.FORCE_ALL)
+        )
+        page1_bgr_sink: dict[int, tuple[int, Any]] = {}
+        try:
+            _, boundary, run = orchestrator.prepare_main_document_pages(
+                doc,
+                mode=ocr_mode,
+                cancellation_token=cancellation_token,
+                progress_callback=progress_callback,
+                rendered_bgr_sink=page1_bgr_sink,
+                sync_fts=False,
+                smart_early_stop=smart_early_stop,
+                allow_non_admin_fast_skip=effective_fast_skip,
+            )
+            if cancellation_token is not None and (
+                getattr(cancellation_token, "should_stop", lambda: False)()
+                or cancellation_token.is_cancelled()
+            ):
+                return self._build_cached_result_from_doc(doc), run
+            p1_bgr = page1_bgr_sink[1][1] if 1 in page1_bgr_sink else None
+            try:
+                result = self.extract_document(
+                    document_id,
+                    precomputed_boundary=boundary,
+                    enable_header_ocr=True,
+                    ocr_config=cfg,
+                    pdf_engine=shared_pdf,
+                    ocr_engine=shared_ocr,
+                    force_reextract=True,
+                    pre_rendered_page1_bgr=p1_bgr,
+                    cancellation_token=cancellation_token,
+                    allow_non_admin_fast_skip=effective_fast_skip,
+                    _preloaded_context=_preloaded_context,
+                )
+            except Exception:
+                # Ensure OCR'd pages remain FTS-indexed even if metadata extraction fails
+                self.doc_repo.sync_fts_document(document_id)
+                raise
+            return result, run
+        finally:
+            page1_bgr_sink.clear()
+
+    def extract_folder(
+        self,
+        folder_id: int,
+        *,
+        auto_ocr_main: bool = False,
+        ocr_config: OcrConfig | None = None,
+        ai_config: AiConfig | None = None,
+        ai_client: GeminiVisionClient | None = None,
+        pdf_engine: IPdfEngine | None = None,
+        ocr_engine: IOcrEngine | None = None,
+        ocr_mode: OcrMode | None = None,
+        force_reextract: bool = False,
+        max_workers: int | None = None,
+        cancellation_token: CancellationToken | None = None,
+    ) -> list[tuple[int, ExtractionResult]]:
+        """Run extraction for all READY non-error documents in a watched folder (parallel when configured)."""
+        docs = [
+            d
+            for d in self.doc_repo.list_by_folder(folder_id)
+            if d.id is not None
+            and d.file_sync_state == FileSyncState.READY
+            and d.pdf_type not in (PdfType.ENCRYPTED, PdfType.CORRUPTED)
+        ]
+        preloaded_ctx = self.load_folder_extraction_context(folder_id)
+        cfg = ocr_config or OcrConfig()
+        shared_pdf = pdf_engine or create_pdf_engine()
+        shared_ocr = ocr_engine or OcrEngineFactory.create(cfg)
+
+        shared_ai_client = ai_client
+        ai_is_on = bool(
+            (ai_config is not None and ai_config.enabled and ai_config.api_keys)
+            or (shared_ai_client is not None and shared_ai_client.is_configured())
+        )
+        if ai_is_on and shared_ai_client is None and ai_config is not None:
+            shared_ai_client = GeminiVisionClient(ai_config)
+
+        if max_workers is not None:
+            eff_workers = max(1, int(max_workers))
+        elif ai_is_on and shared_ai_client is not None and shared_ai_client.rotator.count() >= 1:
+            eff_workers = shared_ai_client.recommended_workers()
+        elif ai_is_on:
+            eff_workers = 1
+        else:
+            eff_workers = max(1, min(int(getattr(cfg, "max_workers", 3) or 3), 6))
+
+        outcomes: list[tuple[int, ExtractionResult]] = []
+        primary_docs = [d for d in docs if not d.is_duplicate_content]
+        duplicate_docs = [d for d in docs if d.is_duplicate_content]
+        ordered_batches = [primary_docs, duplicate_docs]
+        try:
+            for batch_idx, batch_docs in enumerate(ordered_batches):
+                if not batch_docs:
+                    continue
+                use_parallel = batch_idx == 0 and auto_ocr_main and eff_workers >= 2 and len(batch_docs) >= 2
+                if use_parallel:
+                    ordered_results: dict[int, tuple[int, ExtractionResult]] = {}
+
+                    def _worker(doc_item: DocumentRecord) -> tuple[int, ExtractionResult]:
+                        assert doc_item.id is not None
+                        res, _ = self.extract_document_with_main_doc_ocr(
+                            doc_item.id,
+                            ocr_config=cfg,
+                            ai_config=ai_config,
+                            ai_client=shared_ai_client,
+                            pdf_engine=shared_pdf,
+                            ocr_engine=shared_ocr,
+                            ocr_mode=ocr_mode,
+                            cancellation_token=cancellation_token,
+                            force_reextract=force_reextract,
+                            _preloaded_context=preloaded_ctx,
+                        )
+                        return doc_item.id, res
+
+                    with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+                        fut_map = {
+                            pool.submit(_worker, d): idx
+                            for idx, d in enumerate(batch_docs)
+                        }
+                        for fut in as_completed(fut_map):
+                            orig_idx = fut_map[fut]
+                            ordered_results[orig_idx] = fut.result()
+                    outcomes.extend(ordered_results[i] for i in sorted(ordered_results))
+                else:
+                    for doc in batch_docs:
+                        if cancellation_token is not None and (
+                            getattr(cancellation_token, "should_stop", lambda: False)()
+                            or cancellation_token.is_cancelled()
+                        ):
+                            break
+                        assert doc.id is not None
+                        if auto_ocr_main:
+                            res, _ = self.extract_document_with_main_doc_ocr(
+                                doc.id,
+                                ocr_config=cfg,
+                                ai_config=ai_config,
+                                ai_client=shared_ai_client,
+                                pdf_engine=shared_pdf,
+                                ocr_engine=shared_ocr,
+                                ocr_mode=ocr_mode,
+                                cancellation_token=cancellation_token,
+                                force_reextract=force_reextract,
+                                _preloaded_context=preloaded_ctx,
+                            )
+                            outcomes.append((doc.id, res))
+                        else:
+                            if not self.doc_repo.get_pages(doc.id):
+                                continue
+                            outcomes.append(
+                                (
+                                    doc.id,
+                                    self.extract_document(
+                                        doc.id,
+                                        pdf_engine=shared_pdf,
+                                        ocr_engine=shared_ocr,
+                                        force_reextract=force_reextract,
+                                        cancellation_token=cancellation_token,
+                                        _preloaded_context=preloaded_ctx,
+                                    ),
+                                )
+                            )
+        finally:
+            self.doc_repo.sync_fts_missing_for_folder(folder_id)
+        return outcomes
+
+    @staticmethod
+    def _apply_result_to_document(
+        doc: DocumentRecord,
+        result: ExtractionResult,
+        locked_set: set[str],
+    ) -> None:
+        if "doc_number" not in locked_set:
+            doc.doc_number = result.doc_number
+            doc.doc_number_normalized = result.doc_number_normalized
+        if "issue_date" not in locked_set:
+            doc.issue_date = result.issue_date
+            doc.issue_date_raw = result.issue_date_raw
+        if "doc_type" not in locked_set:
+            doc.doc_type = result.doc_type
+        if "issuer_name" not in locked_set:
+            doc.issuer_name = result.issuer_name
+        if "signer_name" not in locked_set:
+            doc.signer_name = result.signer_name
+        if "signer_title" not in locked_set:
+            doc.signer_title = result.signer_title
+        if "summary" not in locked_set:
+            doc.summary = result.summary
+        if "recipients_to" not in locked_set:
+            doc.recipients_to = result.recipients_to
+        if "project" not in locked_set:
+            doc.project_id = result.project_id
+            doc.project_match_source = result.project_match_source
+        if "document_group" not in locked_set:
+            doc.document_group = result.document_group
+        if "keywords" not in locked_set:
+            doc.keywords = ", ".join(result.keywords) if result.keywords else None
+
+        doc.overall_confidence = result.overall_confidence
+        doc.field_confidences = {
+            fname: tr.confidence_score for fname, tr in result.field_traces.items()
+        }
+        merged_traces = dict(doc.field_traces)
+        for fname, tr in result.field_traces.items():
+            if fname not in locked_set:
+                merged_traces[fname] = tr
+        doc.field_traces = merged_traces
+
+        # Preserve existing HUMAN_VERIFIED status if already verified; otherwise use pipeline status
+        if doc.review_status != ReviewStatus.HUMAN_VERIFIED:
+            doc.review_status = result.review_status
+        doc.review_reasons = list(result.warning_codes)

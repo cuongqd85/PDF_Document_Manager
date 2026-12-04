@@ -1,0 +1,193 @@
+"""Application-wide constants for PDF Document Manager v1.1.0."""
+
+from __future__ import annotations
+
+APP_NAME = "PDF Document Manager"
+APP_SLUG = "PDFDocumentManager"
+APP_VERSION = "1.1.0"
+APP_AUTHOR = "Nguyễn Hoàng Cường"
+APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
+APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
+
+DONATE_ACCOUNT_OWNER = "NGUYỄN HOÀNG CƯỜNG"
+DONATE_ACCOUNT_NUMBER = "PSP2632619700000020"
+DONATE_CHANNEL = "Ví MoMo hoặc Quét mã VietQR qua mọi ứng dụng ngân hàng"
+DONATE_SUGGESTED_NOTE = "Ung ho PDF Document Manager"
+
+EXTRACTION_PIPELINE_VERSION = "3.9.0"
+
+# v1.1.0 Task-Aware Dynamic Model Routing (deprecated gemini-2.5-* IDs removed)
+AUTO_MODEL_ROUTING_MODE = "auto"
+MANUAL_MODEL_ROUTING_MODE = "manual"
+AUTO_MODEL_ROUTING_LABEL = "Tự động theo tính chất công việc (Khuyên dùng)"
+MANUAL_MODEL_ROUTING_LABEL = "Chọn thủ công 1 model cố định"
+
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+FAST_SCAN_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+)
+REASONING_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+)
+SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-3.5-flash",
+)
+DEPRECATED_GEMINI_MODEL_PREFIXES: tuple[str, ...] = (
+    "gemini-2.5-",
+    "gemini-2.0-",
+    "gemini-1.5-",
+    "gemini-1.0-",
+)
+
+# v1.1.0 Ban QLDA Standard Archive Folder Tree
+BAN_QLDA_ARCHIVE_FOLDERS: tuple[str, ...] = (
+    "01_Phap_ly",
+    "02_Thiet_ke_Du_toan",
+    "03_Dau_thau_Hop_dong",
+    "04_Thi_cong_QLCL",
+    "05_Thanh_quyet_toan",
+    "06_GPMB",
+)
+
+BAN_QLDA_ARCHIVE_FOLDER_LABELS: dict[str, str] = {
+    "01_Phap_ly": "01_Phap_ly — Pháp lý & Quản lý dự án",
+    "02_Thiet_ke_Du_toan": "02_Thiet_ke_Du_toan — Khảo sát, Thiết kế, Bản vẽ, Dự toán",
+    "03_Dau_thau_Hop_dong": "03_Dau_thau_Hop_dong — HSMT/HSDT, Đấu thầu, Hợp đồng & PLHĐ",
+    "04_Thi_cong_QLCL": "04_Thi_cong_QLCL — Thi công, Nghiệm thu, QLCL, CO-CQ",
+    "05_Thanh_quyet_toan": "05_Thanh_quyet_toan — Tài chính, Thanh toán, Quyết toán",
+    "06_GPMB": "06_GPMB — Giải phóng mặt bằng, Bồi thường, Tái định cư",
+}
+
+# v1.1.0 Non-Standard Engineering Document Types (Ban QLDA Construction Domain)
+ENGINEERING_DOC_TYPES: tuple[tuple[str, str, str], ...] = (
+    # (code, canonical_name, default_dossier_group)
+    ("HĐ", "Hợp đồng", "Hợp đồng"),
+    ("PLHĐ", "Phụ lục hợp đồng", "Hợp đồng"),
+    ("BV", "Bản vẽ", "Thiết kế"),
+    ("CDKT", "Chỉ dẫn kỹ thuật", "Thiết kế"),
+    ("DT", "Dự toán / Bảng giá", "Thiết kế"),
+    ("HSMT", "Hồ sơ mời thầu", "Đấu thầu"),
+    ("HSDT", "Hồ sơ dự thầu", "Đấu thầu"),
+    ("BCKS", "Báo cáo khảo sát", "Khảo sát"),
+    ("BCTT", "Báo cáo thẩm tra", "Thẩm tra/Thẩm định"),
+    ("BBNT", "Biên bản nghiệm thu", "Chất lượng/Nghiệm thu"),
+    ("CC", "Chứng chỉ / CO-CQ", "Chất lượng/Nghiệm thu"),
+)
+
+# v1.1.0 Executive Summary, Direction & Correspondence Tracking Constants
+URGENCY_LEVELS: tuple[str, ...] = ("Hỏa tốc", "Thượng khẩn", "Khẩn", "Thường")
+DOC_DIRECTIONS: tuple[str, ...] = ("Văn bản Đến", "Văn bản Đi", "Nội bộ")
+REPLY_STATUS_REPLIED = "Đã trả lời"
+REPLY_STATUS_PENDING = "Chờ xử lý"
+REPLY_STATUS_OVERDUE = "Quá hạn"
+REPLY_STATUS_NO_ACTION = "Không cần trả lời"
+REPLY_STATUSES: tuple[str, ...] = (
+    REPLY_STATUS_REPLIED,
+    REPLY_STATUS_PENDING,
+    REPLY_STATUS_OVERDUE,
+    REPLY_STATUS_NO_ACTION,
+)
+
+# Customizable file naming tokens
+RENAME_TOKEN_DATE = "date"
+RENAME_TOKEN_DOC_TYPE = "doc_type"
+RENAME_TOKEN_DOC_NUMBER = "doc_number"
+RENAME_TOKEN_ISSUER = "issuer"
+RENAME_TOKEN_SUMMARY = "summary"
+ALL_RENAME_TOKENS: tuple[str, ...] = (
+    RENAME_TOKEN_DATE,
+    RENAME_TOKEN_DOC_TYPE,
+    RENAME_TOKEN_DOC_NUMBER,
+    RENAME_TOKEN_ISSUER,
+    RENAME_TOKEN_SUMMARY,
+)
+DEFAULT_RENAME_TOKENS: tuple[str, ...] = (
+    RENAME_TOKEN_DATE,
+    RENAME_TOKEN_DOC_TYPE,
+    RENAME_TOKEN_DOC_NUMBER,
+    RENAME_TOKEN_SUMMARY,
+)
+
+SAVE_MODE_IN_PLACE = "IN_PLACE"
+SAVE_MODE_COPY_TO_FOLDER = "COPY_TO_FOLDER"
+SAVE_MODE_ARCHIVE_BAN_QLDA = "ARCHIVE_BAN_QLDA"
+SUPPORTED_SAVE_MODES: tuple[str, ...] = (
+    SAVE_MODE_IN_PLACE,
+    SAVE_MODE_COPY_TO_FOLDER,
+    SAVE_MODE_ARCHIVE_BAN_QLDA,
+)
+
+META_EXTRACTED_SHA256_KEY = "_extracted_sha256"
+META_PIPELINE_VERSION_KEY = "_extraction_pipeline_version"
+META_EXTRACTED_WITH_HEADER_OCR_KEY = "_extracted_with_header_ocr"
+META_NEEDS_REEXTRACT_KEY = "_needs_reextract"
+
+PORTABLE_FLAG_FILENAME = "portable.flag"
+PORTABLE_ENV_VAR = "PDF_DOC_MANAGER_PORTABLE"
+DATA_DIR_ENV_VAR = "PDF_DOC_MANAGER_DATA_DIR"
+
+DEFAULT_DB_FILENAME = "pdf_doc_manager.db"
+DEFAULT_CONFIG_FILENAME = "config.json"
+DEFAULT_APP_LOG_FILENAME = "app.log"
+DEFAULT_ERROR_LOG_FILENAME = "error.log"
+
+DEFAULT_PDF_ENGINE = "pypdfium2"
+SUPPORTED_PDF_ENGINES = ("pypdfium2", "pymupdf")
+
+DEFAULT_DEBOUNCE_SECONDS = 4.0
+DEFAULT_READINESS_RETRIES = 3
+DEFAULT_READINESS_DELAY_SECONDS = 1.0
+
+CONFIDENCE_HIGH_THRESHOLD = 0.85
+CONFIDENCE_MEDIUM_THRESHOLD = 0.60
+DEFAULT_REVIEW_CONFIDENCE_THRESHOLD = 0.75
+
+DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
+DEFAULT_LOG_BACKUP_COUNT = 5
+
+TRACKED_FIELD_NAMES: tuple[str, ...] = (
+    "doc_number",
+    "issue_date",
+    "doc_type",
+    "issuer_name",
+    "signer_name",
+    "signer_title",
+    "summary",
+    "recipients_to",
+    "project",
+    "document_group",
+    "keywords",
+)
+
+EXCEL_EXPORT_COLUMNS: tuple[str, ...] = (
+    "STT",
+    "Số văn bản",
+    "Ngày văn bản",
+    "Loại văn bản",
+    "Cơ quan ban hành",
+    "Người ký",
+    "Trích yếu",
+    "Kính gửi",
+    "Dự án",
+    "Nhóm hồ sơ",
+    "Chiều văn bản",
+    "Độ khẩn",
+    "Trạng thái phản hồi",
+    "Tổng hợp ý chính (AI)",
+    "Yêu cầu / Quyết định chính",
+    "Thời hạn / Đơn vị thực hiện",
+    "Tên file",
+    "Folder",
+    "Số trang",
+    "Trạng thái kiểm tra",
+    "Link PDF",
+)

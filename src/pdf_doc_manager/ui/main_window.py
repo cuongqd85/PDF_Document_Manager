@@ -1,0 +1,1227 @@
+"""Main Application Window coordinating all 7 Vietnamese UI screens, QThreadPool async tab loading, and 300ms progress coalescing."""
+
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPixmap,
+    QShortcut,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QStackedWidget,
+    QStatusBar,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+from pdf_doc_manager.application.backup_service import BackupService
+from pdf_doc_manager.application.document_service import (
+    DocumentService,
+    RenamePreviewItem,
+)
+from pdf_doc_manager.application.excel_export_service import ExcelExportService
+from pdf_doc_manager.application.folder_service import FolderService
+from pdf_doc_manager.application.folder_watcher_service import (
+    FolderWatcherService,
+    WatchedFileEventResult,
+)
+from pdf_doc_manager.application.notification_service import (
+    CompletionAlertPayload,
+    NotificationService,
+    QuotaExhaustedPayload,
+    QuotaKeySwitchPayload,
+    get_default_notification_service,
+)
+from pdf_doc_manager.application.review_service import ReviewService
+from pdf_doc_manager.application.search_service import SearchService
+from pdf_doc_manager.application.settings_service import SettingsService
+from pdf_doc_manager.application.stats_service import DashboardStats, StatsService
+from pdf_doc_manager.config import RENAME_MODE_MANUAL, AppConfig
+from pdf_doc_manager.constants import APP_NAME, APP_VERSION
+from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
+from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
+from pdf_doc_manager.ui.views.about_view import create_about_donate_widget
+from pdf_doc_manager.ui.views.dashboard_view import DashboardView
+from pdf_doc_manager.ui.views.document_detail_dialog import DocumentDetailDialog
+from pdf_doc_manager.ui.views.documents_view import DocumentsView, RenamePreviewDialog
+from pdf_doc_manager.ui.views.export_excel_dialog import ExcelExportDialog
+from pdf_doc_manager.ui.views.folders_view import FoldersView
+from pdf_doc_manager.ui.views.rename_view import RenameView
+from pdf_doc_manager.ui.views.review_view import ReviewView
+from pdf_doc_manager.ui.views.search_view import SearchView
+from pdf_doc_manager.ui.views.settings_view import (
+    MultiKeyOnboardingDialog,
+    SettingsView,
+)
+from pdf_doc_manager.ui.views.statistics_view import StatisticsView
+from pdf_doc_manager.ui.widgets.job_progress_panel import JobProgressPanel
+from pdf_doc_manager.ui.widgets.pdf_viewer import (
+    MAX_PDF_PAGE_CACHE_SIZE,
+    LruPdfPageImageCache,
+)
+from pdf_doc_manager.ui.workers.async_runner import (
+    UiTaskSlot,
+    wait_ui_thread_pool_done,
+)
+from pdf_doc_manager.ui.workers.job_manager import (
+    JobProgressSnapshot,
+    JobRequest,
+    JobType,
+    UiJobManager,
+)
+
+PROGRESS_COALESCE_INTERVAL_MS = 300
+
+
+def build_app_tray_icon() -> QIcon:
+    """Create a crisp 32x32 programmatic badge icon for window titlebar and Windows System Tray."""
+    pix = QPixmap(32, 32)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setBrush(QColor("#1B3A5C"))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawRoundedRect(1, 1, 30, 30, 7, 7)
+    painter.setPen(QColor("#FFFFFF"))
+    font = QFont("Segoe UI", 8, QFont.Weight.Bold)
+    painter.setFont(font)
+    painter.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, "PDF")
+    painter.end()
+    return QIcon(pix)
+
+
+class MainWindow(QMainWindow):
+    """Primary Windows Desktop window for PDF Document Manager (100% Vietnamese)."""
+
+    _watched_file_signal = Signal(object)
+    watcher_batch_completed = Signal(list)
+    _completion_alert_signal = Signal(object)
+    _quota_key_switch_signal = Signal(object)
+    _quota_exhausted_signal = Signal(object)
+
+    IDX_DASHBOARD = 0
+    IDX_DOCUMENTS = 1
+    IDX_SEARCH = 2
+    IDX_REVIEW = 3
+    IDX_RENAME = 4
+    IDX_FOLDERS = 5
+    IDX_STATS = 6
+    IDX_SETTINGS = 7
+
+    def __init__(
+        self,
+        db: DatabaseManager,
+        config: AppConfig,
+        *,
+        notification_service: NotificationService | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.config = config
+        self.notification_service = (
+            notification_service
+            if notification_service is not None
+            else get_default_notification_service()
+        )
+        self._multi_key_onboarding_shown = False
+        self._last_tray_alert_kind = "completion"
+        self._job_started_perf: float | None = None
+
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self._app_icon = build_app_tray_icon()
+        self.setWindowIcon(self._app_icon)
+        self._force_quit = False
+        self._tray_enabled_active = False
+        self._kpi_slot = UiTaskSlot(self)
+        self._dirty_tabs: set[int] = {
+            self.IDX_DASHBOARD,
+            self.IDX_DOCUMENTS,
+            self.IDX_REVIEW,
+            self.IDX_RENAME,
+            self.IDX_FOLDERS,
+            self.IDX_STATS,
+            self.IDX_SETTINGS,
+        }
+        self._pending_progress_snap: JobProgressSnapshot | None = None
+        self._pending_log_lines: list[str] = []
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(PROGRESS_COALESCE_INTERVAL_MS)
+        self._progress_timer.timeout.connect(self._flush_job_progress)
+
+        self.resize(1366, 768)
+        self.setMinimumSize(1120, 660)
+
+        # Application Services
+        self.doc_service = DocumentService(db)
+        self.review_service = ReviewService(db)
+        self.reference_linker = ReferenceLinker(db)
+        self.search_service = SearchService(db)
+        self.stats_service = StatsService(db)
+        self.folder_service = FolderService(db)
+        self.settings_service = SettingsService(db, config)
+        self.backup_service = BackupService(db, config)
+        self.excel_export_service = ExcelExportService(db)
+        self.job_manager = UiJobManager(db, config, parent=self)
+        self.folder_watcher = FolderWatcherService(
+            db,
+            config,
+            notification_service=self.notification_service,
+        )
+        self.folder_watcher.add_listener(self._watched_file_signal.emit)
+        self.folder_watcher.watcher_batch_completed.connect(
+            self.watcher_batch_completed.emit
+        )
+        self.notification_service.completion_notified.connect(
+            self._completion_alert_signal.emit
+        )
+        self.notification_service.api_key_rotated.connect(
+            self._quota_key_switch_signal.emit
+        )
+        self.notification_service.all_api_keys_exhausted.connect(
+            self._quota_exhausted_signal.emit
+        )
+        self.pdf_page_cache = LruPdfPageImageCache(MAX_PDF_PAGE_CACHE_SIZE)
+        self._pending_rename_recommendations: list[RenamePreviewItem] = []
+        self.auto_popup_rename_on_new: bool = False
+
+        # Central layout: TopHeader -> Body (Sidebar + Stacked) -> JobProgressPanel
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_v = QVBoxLayout(central)
+        main_v.setContentsMargins(0, 0, 0, 0)
+        main_v.setSpacing(0)
+
+        # 1. Header bar
+        header = QFrame()
+        header.setObjectName("TopHeader")
+        header.setFixedHeight(50)
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(14, 6, 14, 6)
+
+        lbl_app = QLabel("PDF DOCUMENT MANAGER")
+        lbl_app.setObjectName("AppTitle")
+        self.txt_global_search = QLineEdit()
+        self.txt_global_search.setPlaceholderText("Tìm nhanh FTS5 (Ctrl+K)...")
+        self.txt_global_search.setFixedWidth(290)
+        self.lbl_header_status = QLabel("Offline | Sẵn sàng")
+        self.lbl_header_status.setObjectName("HeaderStatus")
+
+        hl.addWidget(lbl_app)
+        hl.addStretch(1)
+        hl.addWidget(self.txt_global_search)
+        hl.addSpacing(12)
+        hl.addWidget(self.lbl_header_status)
+        main_v.addWidget(header)
+
+        # 1A. Global Quota Exhausted Alert Banner (shown when all Gemini API keys hit HTTP 429)
+        self.quota_alert_banner = QFrame()
+        self.quota_alert_banner.setObjectName("QuotaAlertBanner")
+        self.quota_alert_banner.setStyleSheet(
+            "QFrame#QuotaAlertBanner {"
+            "  background-color: #FEF2F2; border-bottom: 1px solid #DC2626;"
+            "}"
+        )
+        qb_l = QHBoxLayout(self.quota_alert_banner)
+        qb_l.setContentsMargins(14, 6, 14, 6)
+        qb_l.setSpacing(10)
+        self.lbl_quota_alert = QLabel("")
+        self.lbl_quota_alert.setWordWrap(True)
+        self.lbl_quota_alert.setStyleSheet("color: #991B1B; font-weight: 600;")
+        self.btn_add_api_keys = QPushButton("Nạp thêm API Key")
+        self.btn_add_api_keys.setProperty("primary", True)
+        self.btn_quota_guide = QPushButton("Hướng dẫn Multi-Key")
+        self.btn_dismiss_quota_alert = QPushButton("Đóng")
+        qb_l.addWidget(self.lbl_quota_alert, 1)
+        qb_l.addWidget(self.btn_add_api_keys)
+        qb_l.addWidget(self.btn_quota_guide)
+        qb_l.addWidget(self.btn_dismiss_quota_alert)
+        self.quota_alert_banner.setVisible(False)
+        main_v.addWidget(self.quota_alert_banner)
+
+        # 1B. Global 1-click Rename Recommendation Banner (shown when new non-standard files arrive)
+        self.watcher_recommend_banner = QFrame()
+        self.watcher_recommend_banner.setObjectName("WatcherRecommendBanner")
+        self.watcher_recommend_banner.setStyleSheet(
+            "QFrame#WatcherRecommendBanner {"
+            "  background-color: #FFFBEB; border-bottom: 1px solid #F59E0B;"
+            "}"
+        )
+        wb_l = QHBoxLayout(self.watcher_recommend_banner)
+        wb_l.setContentsMargins(14, 6, 14, 6)
+        wb_l.setSpacing(10)
+        self.lbl_watcher_recommend = QLabel("")
+        self.lbl_watcher_recommend.setWordWrap(True)
+        self.lbl_watcher_recommend.setStyleSheet("color: #92400E; font-weight: 600;")
+        self.btn_open_rename_recommend = QPushButton("Kiến nghị đổi tên ngay")
+        self.btn_open_rename_recommend.setProperty("primary", True)
+        self.btn_dismiss_rename_recommend = QPushButton("Bỏ qua")
+        wb_l.addWidget(self.lbl_watcher_recommend, 1)
+        wb_l.addWidget(self.btn_open_rename_recommend)
+        wb_l.addWidget(self.btn_dismiss_rename_recommend)
+        self.watcher_recommend_banner.setVisible(False)
+        main_v.addWidget(self.watcher_recommend_banner)
+
+        # 2. Body: Sidebar + Stack
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(215)
+        sl = QVBoxLayout(sidebar)
+        sl.setContentsMargins(0, 10, 0, 10)
+        sl.setSpacing(4)
+
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        nav_defs = [
+            (self.IDX_DASHBOARD, "DASHBOARD"),
+            (self.IDX_DOCUMENTS, "DANH MỤC VĂN BẢN"),
+            (self.IDX_SEARCH, "TÌM KIẾM"),
+            (self.IDX_REVIEW, "REVIEW & LIÊN KẾT VB"),
+            (self.IDX_RENAME, "ĐỔI TÊN & LƯU TRỮ"),
+            (self.IDX_FOLDERS, "THƯ MỤC QUÉT"),
+            (self.IDX_STATS, "THỐNG KÊ"),
+            (self.IDX_SETTINGS, "CÀI ĐẶT"),
+        ]
+        self.nav_buttons: dict[int, QPushButton] = {}
+        for idx, text in nav_defs:
+            btn = QPushButton(text)
+            btn.setCheckable(True)
+            btn.setProperty("navItem", True)
+            self.nav_group.addButton(btn, idx)
+            sl.addWidget(btn)
+            self.nav_buttons[idx] = btn
+        sl.addStretch(1)
+        self.btn_about = QPushButton("GIỚI THIỆU / BẢN QUYỀN")
+        self.btn_about.setProperty("navItem", True)
+        self.btn_about.clicked.connect(self.show_about_dialog)
+        sl.addWidget(self.btn_about)
+        body.addWidget(sidebar)
+
+        self.stack = QStackedWidget()
+        self.dashboard_view = DashboardView(self.stats_service)
+        self.documents_view = DocumentsView(self.doc_service)
+        self.search_view = SearchView(self.search_service)
+        self.review_view = ReviewView(
+            self.doc_service,
+            self.review_service,
+            self.settings_service.list_projects,
+            page_cache=self.pdf_page_cache,
+            reference_linker=self.reference_linker,
+        )
+        self.rename_view = RenameView(
+            self.doc_service,
+            self.settings_service,
+            suppress_cb=self.folder_watcher._suppress_path,
+        )
+        self.folders_view = FoldersView(self.folder_service)
+        self.statistics_view = StatisticsView(self.stats_service)
+        self.settings_view = SettingsView(
+            self.settings_service,
+            backup_service=self.backup_service,
+            is_busy_provider=self.job_manager.is_busy,
+        )
+
+        for view in (
+            self.dashboard_view,
+            self.documents_view,
+            self.search_view,
+            self.review_view,
+            self.rename_view,
+            self.folders_view,
+            self.statistics_view,
+            self.settings_view,
+        ):
+            self.stack.addWidget(view)
+
+        body.addWidget(self.stack, 1)
+        main_v.addLayout(body, 1)
+
+        # 3. Bottom Job Progress Panel
+        self.job_panel = JobProgressPanel()
+        main_v.addWidget(self.job_panel)
+
+        # 4. Status Bar
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.lbl_status_summary = QLabel("Tổng số văn bản: 0 | OCR: 0 | Cần rà soát: 0 | Trạng thái: Sẵn sàng")
+        self.status_bar.addWidget(self.lbl_status_summary, 1)
+
+        # Ctrl+K shortcut for global search
+        self.shortcut_search = QShortcut(QKeySequence("Ctrl+K"), self)
+        self.shortcut_search.activated.connect(self.txt_global_search.setFocus)
+
+        self._init_system_tray()
+        self._wire_signals()
+        self.stack.setCurrentIndex(self.IDX_DASHBOARD)
+        self.nav_buttons[self.IDX_DASHBOARD].setChecked(True)
+        self.refresh_all_data()
+        if self.config.automation.watch_enabled:
+            self.folder_watcher.start()
+
+    def is_ui_loading(self) -> bool:
+        """Return True while any QThreadPool tab query, API check, or PDF page render is in flight."""
+        return (
+            self._kpi_slot.is_loading()
+            or self.dashboard_view.is_loading()
+            or self.documents_view.is_loading()
+            or self.search_view.is_loading()
+            or self.review_view.is_loading()
+            or self.rename_view.is_loading()
+            or self.folders_view.is_loading()
+            or self.statistics_view.is_loading()
+            or self.settings_view.is_checking_ai()
+        )
+
+    def _wire_signals(self) -> None:
+        self.nav_group.idClicked.connect(self.navigate_to)
+        self.txt_global_search.returnPressed.connect(self._on_global_search)
+
+        # Dashboard & Statistics share KPI sync with status bar
+        self.dashboard_view.stats_loaded.connect(self._apply_status_bar_stats)
+        self.statistics_view.stats_loaded.connect(self._apply_status_bar_stats)
+
+        # Dashboard quick actions
+        self.dashboard_view.add_folder_requested.connect(self._quick_add_folder)
+        self.dashboard_view.scan_requested.connect(self._quick_scan_first_or_prompt)
+        self.dashboard_view.open_search_requested.connect(
+            lambda: self.navigate_to(self.IDX_SEARCH)
+        )
+        self.dashboard_view.open_review_requested.connect(
+            lambda: self.navigate_to(self.IDX_REVIEW)
+        )
+        self.dashboard_view.open_catalog_requested.connect(self._open_catalog_with_preset)
+        self.dashboard_view.open_document_requested.connect(
+            lambda did: self.open_document_detail(did, 1)
+        )
+
+        # Catalog & Search
+        self.documents_view.document_activated.connect(
+            lambda did: self.open_document_detail(did, 1)
+        )
+        self.documents_view.ocr_requested.connect(self._enqueue_ocr_batch)
+        self.documents_view.extract_requested.connect(self._enqueue_extract_batch)
+        self.documents_view.delete_requested.connect(self._delete_documents)
+        self.documents_view.rename_requested.connect(self._on_rename_documents_requested)
+        self.documents_view.summarize_requested.connect(self._enqueue_summarize_batch)
+        self.documents_view.open_rename_recommendation_requested.connect(
+            self.open_rename_recommendation_dialog
+        )
+        self.documents_view.dismiss_rename_recommendation_requested.connect(
+            self.dismiss_rename_recommendations
+        )
+        self.btn_open_rename_recommend.clicked.connect(
+            self.open_rename_recommendation_dialog
+        )
+        self.btn_dismiss_rename_recommend.clicked.connect(
+            self.dismiss_rename_recommendations
+        )
+        self.btn_add_api_keys.clicked.connect(self.open_settings_api_keys)
+        self.btn_quota_guide.clicked.connect(
+            lambda: self.show_multi_key_onboarding_dialog(force=True)
+        )
+        self.btn_dismiss_quota_alert.clicked.connect(
+            lambda: self.quota_alert_banner.setVisible(False)
+        )
+        self.documents_view.export_excel_requested.connect(self._open_export_excel_dialog)
+        self.search_view.document_activated.connect(self.open_document_detail)
+
+        # Review & Rename
+        self.review_view.review_updated.connect(self._on_data_mutated)
+        self.review_view.extract_requested.connect(
+            lambda did: self._enqueue_extract_batch([did])
+        )
+        self.review_view.ai_extract_requested.connect(self._enqueue_ai_extract_batch)
+        self.review_view.summarize_requested.connect(self._enqueue_summarize_batch)
+        self.rename_view.files_updated.connect(self._on_data_mutated)
+
+        # Folders & Background jobs
+        self.folders_view.scan_folder_requested.connect(self._enqueue_scan_folder)
+        self.folders_view.extract_folder_requested.connect(self._enqueue_extract_folder)
+        self.folders_view.retry_failed_requested.connect(self._enqueue_retry_failed)
+        self.folders_view.folders_changed.connect(self._on_data_mutated)
+
+        # Statistics drill-down & Settings
+        self.statistics_view.drill_down_requested.connect(self._open_catalog_with_preset)
+        self.settings_view.settings_saved.connect(self._on_settings_saved)
+        self.settings_view.projects_changed.connect(self._on_data_mutated)
+        self.settings_view.database_restored.connect(self._on_database_restored)
+        self.settings_view.open_rename_tab_requested.connect(
+            lambda: self.navigate_to(self.IDX_RENAME)
+        )
+        self._watched_file_signal.connect(self._on_watched_file_processed)
+        self.watcher_batch_completed.connect(self._on_watcher_batch_completed)
+        self._completion_alert_signal.connect(self._on_completion_notified)
+        self._quota_key_switch_signal.connect(self._on_quota_key_rotated)
+        self._quota_exhausted_signal.connect(self._on_quota_exhausted)
+
+        # JobManager signals (coalesced at 300ms via self._progress_timer)
+        self.job_panel.pause_toggled.connect(self._on_pause_toggled)
+        self.job_panel.cancel_requested.connect(self.job_manager.cancel_current)
+        self.job_manager.job_started.connect(self._on_job_started)
+        self.job_manager.job_progress.connect(self._on_job_progress)
+        self.job_manager.job_log.connect(self._on_job_log)
+        self.job_manager.job_finished.connect(self._on_job_finished)
+        self.job_manager.queue_changed.connect(self.dashboard_view.set_active_jobs_count)
+
+    def _apply_status_bar_stats(self, stats: DashboardStats) -> None:
+        review_btn = self.nav_buttons[self.IDX_REVIEW]
+        review_btn.setText(f"REVIEW & LIÊN KẾT ({stats.needs_review_count})")
+        busy_txt = "Đang xử lý" if self.job_manager.is_busy() else "Sẵn sàng"
+        mode_tag = (
+            "AI + Offline" if (self.config.ai.enabled and self.config.ai.api_keys) else "Offline"
+        )
+        self.lbl_header_status.setText(f"{mode_tag} | {busy_txt}")
+        self.lbl_status_summary.setText(
+            f"Tổng số văn bản: {stats.total_docs} | OCR: {stats.ocr_done_docs} | "
+            f"Cần rà soát: {stats.needs_review_count} | Trạng thái: {busy_txt}"
+        )
+
+    def _reload_tab_async(self, index: int) -> None:
+        self._dirty_tabs.discard(index)
+        if index == self.IDX_DASHBOARD:
+            self.dashboard_view.refresh()
+        elif index == self.IDX_DOCUMENTS:
+            self.documents_view.reload()
+        elif index == self.IDX_REVIEW:
+            self.review_view.reload()
+        elif index == self.IDX_RENAME:
+            self.rename_view.reload()
+        elif index == self.IDX_FOLDERS:
+            self.folders_view.reload()
+        elif index == self.IDX_STATS:
+            self.statistics_view.refresh()
+        elif index == self.IDX_SETTINGS:
+            self.settings_view.reload()
+
+    def navigate_to(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        btn = self.nav_buttons.get(index)
+        if btn:
+            btn.setChecked(True)
+        self._reload_tab_async(index)
+
+    def refresh_all_data(self) -> None:
+        """Mark background tabs dirty and reload only the active tab + KPI summary on QThreadPool."""
+        self.documents_view.mark_filter_options_dirty()
+        self._dirty_tabs.update(
+            {
+                self.IDX_DASHBOARD,
+                self.IDX_DOCUMENTS,
+                self.IDX_REVIEW,
+                self.IDX_RENAME,
+                self.IDX_FOLDERS,
+                self.IDX_STATS,
+            }
+        )
+        cur = self.stack.currentIndex()
+        self._reload_tab_async(cur)
+        if cur not in (self.IDX_DASHBOARD, self.IDX_STATS):
+            self._kpi_slot.submit(
+                self.stats_service.get_dashboard_stats,
+                self._apply_status_bar_stats,
+            )
+
+    def _on_data_mutated(self) -> None:
+        self.documents_view.mark_filter_options_dirty()
+        self._dirty_tabs.update(
+            {
+                self.IDX_DASHBOARD,
+                self.IDX_DOCUMENTS,
+                self.IDX_RENAME,
+                self.IDX_FOLDERS,
+                self.IDX_STATS,
+            }
+        )
+        cur = self.stack.currentIndex()
+        if cur in self._dirty_tabs:
+            self._reload_tab_async(cur)
+        if cur not in (self.IDX_DASHBOARD, self.IDX_STATS):
+            self._kpi_slot.submit(
+                self.stats_service.get_dashboard_stats,
+                self._apply_status_bar_stats,
+            )
+
+    def _on_database_restored(self) -> None:
+        self.pdf_page_cache.clear()
+        self.settings_view.reload()
+        self.refresh_all_data()
+
+    def _on_global_search(self) -> None:
+        q = self.txt_global_search.text().strip()
+        self.navigate_to(self.IDX_SEARCH)
+        if q:
+            self.search_view.run_query(q)
+
+    def _open_catalog_with_preset(self, preset: dict[str, object]) -> None:
+        self.stack.setCurrentIndex(self.IDX_DOCUMENTS)
+        btn = self.nav_buttons.get(self.IDX_DOCUMENTS)
+        if btn:
+            btn.setChecked(True)
+        self._dirty_tabs.discard(self.IDX_DOCUMENTS)
+        self.documents_view.apply_preset_filter(preset)
+
+    def open_document_detail(self, document_id: int, page: int = 1) -> None:
+        dlg = DocumentDetailDialog(
+            self.doc_service,
+            document_id,
+            initial_page=page,
+            page_cache=self.pdf_page_cache,
+            parent=self,
+        )
+        dlg.ocr_requested.connect(lambda did: self._enqueue_ocr_batch([did]))
+        dlg.extract_requested.connect(lambda did: self._enqueue_extract_batch([did]))
+        dlg.delete_requested.connect(lambda did: self._delete_documents([did]))
+        dlg.exec()
+
+    def _open_export_excel_dialog(self) -> None:
+        sort_by, sort_desc = self.documents_view.current_sort()
+        dlg = ExcelExportDialog(
+            self.excel_export_service,
+            self.settings_service,
+            self.documents_view.current_filter(),
+            sort_by=sort_by,
+            sort_desc=sort_desc,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _quick_add_folder(self) -> None:
+        self.navigate_to(self.IDX_FOLDERS)
+        self.folders_view.prompt_add_folder()
+
+    def _quick_scan_first_or_prompt(self) -> None:
+        summaries = self.folder_service.list_folders_with_stats()
+        if not summaries:
+            self.navigate_to(self.IDX_FOLDERS)
+            self.folders_view.prompt_add_folder()
+            summaries = self.folder_service.list_folders_with_stats()
+        for sm in summaries:
+            if sm.folder.id is not None and sm.folder.is_active:
+                self.job_manager.enqueue(
+                    JobRequest(
+                        job_type=JobType.SCAN_AND_EXTRACT_FOLDER,
+                        title=f"Quét & trích xuất: {sm.folder.display_name or sm.folder.path}",
+                        folder_id=sm.folder.id,
+                        auto_ocr_main=True,
+                    )
+                )
+
+    def _enqueue_scan_folder(self, folder_id: int, force_rescan: bool) -> None:
+        self.job_manager.enqueue(
+            JobRequest(
+                job_type=JobType.SCAN_FOLDER,
+                title=f"Quét thư mục #{folder_id}",
+                folder_id=folder_id,
+                force_rescan=force_rescan,
+            )
+        )
+
+    def _enqueue_extract_folder(self, folder_id: int, auto_ocr_main: bool) -> None:
+        self.job_manager.enqueue(
+            JobRequest(
+                job_type=JobType.EXTRACT_FOLDER,
+                title=f"Trích xuất văn bản chính thư mục #{folder_id}",
+                folder_id=folder_id,
+                auto_ocr_main=auto_ocr_main,
+            )
+        )
+
+    def _enqueue_retry_failed(self, folder_id: int) -> None:
+        self.job_manager.enqueue(
+            JobRequest(
+                job_type=JobType.RETRY_FAILED,
+                title=f"Thử lại hồ sơ lỗi / cần kiểm tra (thư mục #{folder_id})",
+                folder_id=folder_id,
+                auto_ocr_main=True,
+            )
+        )
+
+    def _enqueue_ocr_batch(self, doc_ids: list[int]) -> None:
+        if not doc_ids:
+            return
+        self.job_manager.enqueue(
+            JobRequest(
+                job_type=JobType.OCR_BATCH,
+                title=f"OCR toàn bộ trang ({len(doc_ids)} văn bản)",
+                document_ids=list(doc_ids),
+            )
+        )
+
+    def _on_pause_toggled(self, paused: bool) -> None:
+        if paused:
+            self.job_manager.pause_current()
+        else:
+            self.job_manager.resume_current()
+
+    def _on_rename_documents_requested(self, doc_ids: list[int]) -> None:
+        unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
+        if not unique_ids:
+            return
+        if not self.config.auto_rename.allows_manual():
+            reply = QMessageBox.question(
+                self,
+                "Bật chế độ Đổi tên thủ công",
+                "Chế độ đổi tên chuẩn hiện đang Tắt (bảo toàn tên file gốc).\n\n"
+                "Bạn có muốn chuyển sang chế độ 'Chỉ đổi tên thủ công bằng nút bấm' "
+                "và xem trước danh sách Tên cũ -> Tên mới không?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            self.config.auto_rename.set_mode(RENAME_MODE_MANUAL)
+            self.settings_service.save_config()
+            self.settings_view.reload()
+
+        previews = self.doc_service.preview_standardized_renames(
+            unique_ids,
+            self.config.auto_rename,
+        )
+        if not previews:
+            return
+        dlg = RenamePreviewDialog(previews, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        renamed_cnt, skipped_cnt, errors = self.doc_service.apply_standardized_renames(
+            unique_ids,
+            self.config.auto_rename,
+            suppress_cb=self.folder_watcher._suppress_path,
+        )
+        self.refresh_all_data()
+        summary_msg = (
+            f"Đã đổi tên chuẩn {renamed_cnt} tệp (giữ nguyên/đã đúng chuẩn: {skipped_cnt} tệp)."
+        )
+        self.lbl_status_summary.setText(summary_msg)
+        if errors:
+            QMessageBox.warning(
+                self,
+                "Hoàn tất đổi tên (có cảnh báo)",
+                f"{summary_msg}\n\nLỗi ({len(errors)}):\n" + "\n".join(errors[:8]),
+            )
+        else:
+            QMessageBox.information(self, "Đổi tên thành công", summary_msg)
+
+    def _delete_documents(self, doc_ids: list[int]) -> None:
+        unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
+        if not unique_ids:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Xác nhận xóa tài liệu khỏi CSDL",
+            f"Bạn có chắc chắn muốn xóa {len(unique_ids)} tài liệu khỏi cơ sở dữ liệu?\n\n"
+            f"Lưu ý: Chỉ xóa dữ liệu quản lý (metadata, văn bản trích xuất, FTS5). "
+            f"Các tệp PDF gốc trên ổ đĩa KHÔNG bị xóa.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            deleted = self.doc_service.delete_documents(
+                unique_ids,
+                cancel_jobs_cb=self.job_manager.cancel_jobs_for_documents,
+            )
+            self.refresh_all_data()
+            self.lbl_status_summary.setText(
+                f"Đã xóa {deleted} tài liệu khỏi CSDL (file PDF gốc được giữ nguyên)."
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Lỗi xóa tài liệu", f"Không thể xóa tài liệu: {exc}")
+
+    def _enqueue_extract_batch(self, doc_ids: list[int]) -> None:
+        if not doc_ids:
+            return
+        self.job_manager.enqueue(
+            JobRequest(
+                job_type=JobType.EXTRACT_DOCUMENT,
+                title=f"Trích xuất văn bản chính ({len(doc_ids)} văn bản)",
+                document_ids=list(doc_ids),
+                auto_ocr_main=False,
+            )
+        )
+
+    def _enqueue_summarize_batch(self, doc_ids: list[int]) -> None:
+        unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
+        if not unique_ids:
+            return
+        self.job_manager.enqueue(
+            JobRequest(
+                job_type=JobType.EXECUTIVE_SUMMARY_BATCH,
+                title=f"Tổng hợp ý chính AI ({len(unique_ids)} văn bản)",
+                document_ids=unique_ids,
+                auto_ocr_main=False,
+            )
+        )
+
+    def _enqueue_ai_extract_batch(self, doc_ids: list[int]) -> None:
+        unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
+        if not unique_ids:
+            return
+        if not self.config.ai.api_keys:
+            self.show_multi_key_onboarding_dialog(force=True)
+            return
+        self.job_manager.enqueue(
+            JobRequest(
+                job_type=JobType.AI_EXTRACT_BATCH,
+                title=f"Trích xuất bằng Gemini Vision AI ({len(unique_ids)} văn bản)",
+                document_ids=unique_ids,
+                auto_ocr_main=False,
+            )
+        )
+
+    def _on_job_started(self, title: str) -> None:
+        self._job_started_perf = time.perf_counter()
+        self._pending_progress_snap = None
+        self.job_panel.on_job_started(title)
+        if not self._progress_timer.isActive():
+            self._progress_timer.start()
+
+    def _on_job_progress(self, snap: JobProgressSnapshot) -> None:
+        self._pending_progress_snap = snap
+        if snap.finished or snap.cancelled:
+            self._progress_timer.stop()
+            self._flush_job_progress()
+            return
+        if not self._progress_timer.isActive():
+            self._progress_timer.start()
+
+    def _on_job_log(self, line: str) -> None:
+        self._pending_log_lines.append(line)
+        if not self._progress_timer.isActive():
+            self._progress_timer.start()
+
+    def _flush_job_progress(self) -> None:
+        snap = self._pending_progress_snap
+        self._pending_progress_snap = None
+        if snap is not None:
+            self.job_panel.on_progress(snap)
+            mode_tag = (
+                "AI + Offline"
+                if (self.config.ai.enabled and self.config.ai.api_keys)
+                else "Offline"
+            )
+            self.lbl_header_status.setText(
+                f"{mode_tag} | {snap.status_text or 'Đang chạy...'}"
+            )
+        if self._pending_log_lines:
+            lines = self._pending_log_lines
+            self._pending_log_lines = []
+            self.job_panel.append_logs_batch(lines)
+        if snap is None and not self._pending_log_lines and not self.job_manager.is_busy():
+            self._progress_timer.stop()
+
+    def _on_job_finished(self, snap: JobProgressSnapshot) -> None:
+        self._progress_timer.stop()
+        self._pending_progress_snap = snap
+        self._flush_job_progress()
+        self.refresh_all_data()
+        started = self._job_started_perf
+        self._job_started_perf = None
+        if not snap.cancelled:
+            duration_ms = (
+                max(0, int((time.perf_counter() - started) * 1000))
+                if started is not None
+                else 0
+            )
+            try:
+                needs_rev = self.stats_service.get_dashboard_stats().needs_review_count
+            except Exception:
+                needs_rev = 0
+            self.notification_service.notify_completion(
+                CompletionAlertPayload(
+                    source="manual_scan",
+                    title=f"Hoàn tất: {snap.title}",
+                    succeeded_count=max(0, int(snap.succeeded)),
+                    needs_review_count=max(0, int(needs_rev)),
+                    failed_count=max(0, int(snap.failed)),
+                    duration_ms=duration_ms,
+                )
+            )
+
+    def build_about_dialog(self) -> QDialog:
+        """Create the About & Copyright modal dialog with embedded donation QR."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Giới thiệu & Bản quyền — {APP_NAME} v{APP_VERSION}")
+        dlg.setMinimumWidth(620)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(14, 14, 14, 14)
+        v.setSpacing(10)
+        about_widget, _ = create_about_donate_widget(dlg)
+        v.addWidget(about_widget)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_close = QPushButton("Đóng")
+        btn_close.setProperty("primary", True)
+        btn_close.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_close)
+        v.addLayout(btn_row)
+        return dlg
+
+    def show_about_dialog(self) -> None:
+        dlg = self.build_about_dialog()
+        dlg.exec()
+
+    def _init_system_tray(self) -> None:
+        self.tray_icon = QSystemTrayIcon(self._app_icon, self)
+        self.tray_icon.setToolTip(f"{APP_NAME} v{APP_VERSION}")
+        menu = QMenu(self)
+        self.act_tray_open = QAction("Mở giao diện chính", self)
+        self.act_tray_toggle_watch = QAction("Tạm dừng / Tiếp tục giám sát tự động", self)
+        self.act_tray_quit = QAction("Thoát hoàn toàn", self)
+        self.act_tray_open.triggered.connect(self.restore_from_tray)
+        self.act_tray_toggle_watch.triggered.connect(self._toggle_watcher_from_tray)
+        self.act_tray_quit.triggered.connect(self.quit_application)
+        menu.addAction(self.act_tray_open)
+        menu.addAction(self.act_tray_toggle_watch)
+        menu.addSeparator()
+        menu.addAction(self.act_tray_quit)
+        self.tray_icon.setContextMenu(menu)
+        self.tray_icon.activated.connect(self._on_tray_activated)
+        self.tray_icon.messageClicked.connect(self._on_tray_message_clicked)
+
+    def enable_system_tray(self, active: bool = True) -> None:
+        """Activate System Tray icon & close-to-tray behavior for live GUI sessions."""
+        self._tray_enabled_active = bool(active)
+        if active and self.config.tray.enabled and QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray_icon.show()
+        else:
+            self.tray_icon.hide()
+
+    def restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.restore_from_tray()
+
+    def _toggle_watcher_from_tray(self) -> None:
+        if self.folder_watcher.is_running():
+            self.folder_watcher.stop()
+            self.notify_tray("Tạm dừng giám sát", "Đã tạm dừng giám sát thư mục tự động.")
+        else:
+            started = self.folder_watcher.start()
+            msg = (
+                "Đã bật lại giám sát thư mục tự động."
+                if started
+                else "Chưa cấu hình thư mục Hộp thư đến / Dự án hợp lệ trong Cài đặt."
+            )
+            self.notify_tray("Giám sát thư mục", msg)
+        self.refresh_all_data()
+
+    def notify_tray(self, title: str, message: str, duration_ms: int = 4000) -> None:
+        if self.config.tray.enabled and self.config.tray.show_notifications and self.tray_icon.isVisible():
+            self.tray_icon.showMessage(
+                title,
+                message,
+                QSystemTrayIcon.MessageIcon.Information,
+                duration_ms,
+            )
+
+    def open_settings_api_keys(self) -> None:
+        """Navigate directly to Settings tab and focus the Gemini API Keys input box."""
+        self.navigate_to(self.IDX_SETTINGS)
+        self.settings_view.focus_api_keys_input()
+
+    def should_prompt_multi_key_onboarding(self) -> bool:
+        """Return True when AI Hybrid is enabled by default without any configured API keys yet."""
+        return bool(
+            self.config.ai.enabled
+            and not self.config.ai.api_keys
+            and not self._multi_key_onboarding_shown
+        )
+
+    def build_multi_key_onboarding_dialog(self) -> MultiKeyOnboardingDialog:
+        """Create the Multi-Key onboarding dialog with 3-5 Project API Key instructions."""
+        return MultiKeyOnboardingDialog(self)
+
+    def show_multi_key_onboarding_dialog(self, *, force: bool = False) -> bool:
+        """Show Multi-Key onboarding dialog; returns True if user chose to open Settings to paste keys."""
+        if not force and not self.should_prompt_multi_key_onboarding():
+            return False
+        self._multi_key_onboarding_shown = True
+        dlg = self.build_multi_key_onboarding_dialog()
+        dlg.exec()
+        if dlg.go_to_settings_requested:
+            self.open_settings_api_keys()
+            return True
+        return False
+
+    def maybe_show_multi_key_onboarding(self) -> bool:
+        """Show Multi-Key onboarding once on startup when `ai.enabled=True` and `api_keys=[]`."""
+        return self.show_multi_key_onboarding_dialog(force=False)
+
+    def _on_completion_notified(self, payload: object) -> None:
+        if not isinstance(payload, CompletionAlertPayload):
+            return
+        msg = payload.format_message()
+        self.lbl_status_summary.setText(f"{payload.title} — {msg}")
+        self.notification_service.ring_completion_chime(
+            enabled=self.config.tray.sound_enabled
+        )
+        # Watcher batches already emit a rich tray notification via `_on_watcher_batch_completed`
+        if payload.source != "watcher":
+            self._last_tray_alert_kind = "completion"
+            self.notify_tray(payload.title, msg)
+
+    def _on_quota_key_rotated(self, payload: object) -> None:
+        if not isinstance(payload, QuotaKeySwitchPayload):
+            return
+        status_txt = payload.format_status_text()
+        self.lbl_header_status.setText(f"AI + Offline | {status_txt}")
+        self.lbl_status_summary.setText(status_txt)
+
+    def _on_quota_exhausted(self, payload: object) -> None:
+        if not isinstance(payload, QuotaExhaustedPayload):
+            return
+        banner_txt = payload.format_banner_text()
+        self.lbl_quota_alert.setText(banner_txt)
+        self.quota_alert_banner.setVisible(True)
+        self.lbl_status_summary.setText(banner_txt)
+        self._last_tray_alert_kind = "quota"
+        self.notify_tray(
+            "Hết hạn mức Gemini API",
+            payload.format_tray_message(),
+            7000,
+        )
+
+    def _on_settings_saved(self) -> None:
+        self.folder_watcher.reload()
+        if self.config.ai.api_keys:
+            self.quota_alert_banner.setVisible(False)
+        if not self.config.watcher.suggest_rename_on_new or self.config.auto_rename.allows_auto():
+            self.dismiss_rename_recommendations()
+        if self._tray_enabled_active:
+            self.enable_system_tray(True)
+        self.refresh_all_data()
+
+    def _sync_rename_recommendation_banners(self) -> None:
+        actionable = [it for it in self._pending_rename_recommendations if it.will_rename]
+        self._pending_rename_recommendations = actionable
+        self.documents_view.set_rename_recommendations(actionable)
+        if not actionable:
+            self.watcher_recommend_banner.setVisible(False)
+            self.lbl_watcher_recommend.clear()
+            return
+        sample = actionable[0]
+        self.lbl_watcher_recommend.setText(
+            f"💡 Phát hiện {len(actionable)} văn bản mới chưa đạt chuẩn tên file "
+            f"(VD: {sample.old_name} → {sample.new_name})."
+        )
+        self.btn_open_rename_recommend.setText(
+            f"Kiến nghị đổi tên ({len(actionable)} tệp)"
+        )
+        self.watcher_recommend_banner.setVisible(True)
+
+    def dismiss_rename_recommendations(self) -> None:
+        """Clear pending new-file rename recommendations and hide recommendation banners."""
+        self._pending_rename_recommendations = []
+        self._sync_rename_recommendation_banners()
+
+    def open_rename_recommendation_dialog(self) -> bool:
+        """Open `RenamePreviewDialog` (`Tên gốc -> Tên đề xuất chuẩn`) for newly arrived documents."""
+        pending_ids = [
+            it.doc_id
+            for it in self._pending_rename_recommendations
+            if it.doc_id is not None
+        ]
+        if not pending_ids:
+            self.dismiss_rename_recommendations()
+            return False
+
+        fresh_recs = self.doc_service.build_rename_recommendations(
+            pending_ids,
+            self.config.auto_rename,
+        )
+        if not fresh_recs:
+            self.dismiss_rename_recommendations()
+            return False
+
+        self._pending_rename_recommendations = fresh_recs
+        self._sync_rename_recommendation_banners()
+
+        dlg = RenamePreviewDialog(fresh_recs, parent=self, is_recommendation=True)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            self.dismiss_rename_recommendations()
+            return False
+
+        target_ids = [it.doc_id for it in fresh_recs]
+        renamed_cnt, skipped_cnt, errors = self.doc_service.apply_standardized_renames(
+            target_ids,
+            self.config.auto_rename,
+            suppress_cb=self.folder_watcher._suppress_path,
+        )
+        self.dismiss_rename_recommendations()
+        self.documents_view.mark_filter_options_dirty()
+        self.documents_view.reload(refresh_filters=True)
+        self.refresh_all_data()
+        summary_msg = (
+            f"Đã duyệt đổi tên chuẩn {renamed_cnt} tệp (bỏ qua an toàn: {skipped_cnt} tệp)."
+        )
+        self.lbl_status_summary.setText(summary_msg)
+        if errors:
+            QMessageBox.warning(
+                self,
+                "Hoàn tất đổi tên (có cảnh báo)",
+                f"{summary_msg}\n\nLỗi ({len(errors)}):\n" + "\n".join(errors[:8]),
+            )
+        return renamed_cnt > 0
+
+    def _on_tray_message_clicked(self) -> None:
+        self.restore_from_tray()
+        if self._last_tray_alert_kind == "quota":
+            self._last_tray_alert_kind = "completion"
+            self.open_settings_api_keys()
+            return
+        if self._pending_rename_recommendations:
+            self.open_rename_recommendation_dialog()
+
+    def _on_watched_file_processed(self, evt: object) -> None:
+        if isinstance(evt, WatchedFileEventResult):
+            # PDF files with SQLite document_id are handled as a batch in `_on_watcher_batch_completed`
+            if evt.document_id is not None:
+                return
+            title = "Đã xử lý văn bản mới"
+            proj_txt = f" → {evt.moved_to_project}" if evt.moved_to_project else ""
+            num_txt = f" ({evt.doc_number})" if evt.doc_number else ""
+            queue_txt = " [Chờ ghi Excel]" if evt.excel_queued else ""
+            self.notify_tray(
+                title,
+                f"{evt.final_path.name}{num_txt}{proj_txt}{queue_txt}",
+            )
+        self.refresh_all_data()
+
+    def _on_watcher_batch_completed(self, new_doc_ids: list[int]) -> None:
+        """Auto-reload catalog UI, show SystemTray notification, and surface rename recommendations."""
+        unique_ids = [int(d) for d in dict.fromkeys(new_doc_ids or []) if d is not None]
+        if not unique_ids:
+            return
+
+        # Immediately refresh DocumentsView & active tabs without requiring manual "Làm mới"
+        self.refresh_all_data()
+        if self.stack.currentIndex() != self.IDX_DOCUMENTS:
+            self._dirty_tabs.discard(self.IDX_DOCUMENTS)
+            self.documents_view.reload(refresh_filters=True)
+
+        new_recs: list[RenamePreviewItem] = []
+        if (
+            self.config.watcher.suggest_rename_on_new
+            and not self.config.auto_rename.allows_auto()
+        ):
+            new_recs = self.doc_service.build_rename_recommendations(
+                unique_ids,
+                self.config.auto_rename,
+            )
+            if new_recs:
+                existing_by_id = {
+                    it.doc_id: it for it in self._pending_rename_recommendations
+                }
+                for item in new_recs:
+                    existing_by_id[item.doc_id] = item
+                self._pending_rename_recommendations = list(existing_by_id.values())
+                self._sync_rename_recommendation_banners()
+
+        rec_suffix = (
+            f" • Kiến nghị đổi tên {len(new_recs)} tệp" if new_recs else ""
+        )
+        if len(unique_ids) == 1:
+            detail = self.doc_service.get_document_detail(unique_ids[0])
+            if detail is not None:
+                doc = detail.document
+                num_txt = f" ({doc.doc_number})" if doc.doc_number else ""
+                self.notify_tray(
+                    "Đã tự động nạp văn bản mới",
+                    f"{doc.file_name}{num_txt}{rec_suffix}",
+                )
+            else:
+                self.notify_tray(
+                    "Đã tự động nạp văn bản mới",
+                    f"1 văn bản mới đã được cập nhật vào danh mục{rec_suffix}",
+                )
+        else:
+            self.notify_tray(
+                "Đã tự động nạp văn bản mới",
+                f"Đã nạp {len(unique_ids)} văn bản mới vào danh mục{rec_suffix}",
+            )
+
+        if new_recs and self.auto_popup_rename_on_new:
+            QTimer.singleShot(0, self.open_rename_recommendation_dialog)
+
+    def quit_application(self) -> None:
+        """Cleanly stop background watcher/jobs, hide tray icon, and exit window."""
+        self._force_quit = True
+        self.folder_watcher.stop()
+        self.tray_icon.hide()
+        self.close()
+        app = QApplication.instance()
+        if isinstance(app, QApplication) and not app.quitOnLastWindowClosed():
+            app.quit()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if (
+            not self._force_quit
+            and self._tray_enabled_active
+            and self.config.tray.enabled
+            and self.config.tray.minimize_to_tray
+        ):
+            self.hide()
+            self.notify_tray(
+                APP_NAME,
+                "Ứng dụng vẫn đang chạy ngầm dưới khay hệ thống Windows.",
+            )
+            event.ignore()
+            return
+        self._progress_timer.stop()
+        self.notification_service.completion_notified.disconnect(
+            self._completion_alert_signal.emit
+        )
+        self.notification_service.api_key_rotated.disconnect(
+            self._quota_key_switch_signal.emit
+        )
+        self.notification_service.all_api_keys_exhausted.disconnect(
+            self._quota_exhausted_signal.emit
+        )
+        self._kpi_slot.shutdown()
+        self.dashboard_view.shutdown_async()
+        self.documents_view.shutdown_async()
+        self.search_view.shutdown_async()
+        self.review_view.shutdown_async()
+        self.rename_view.shutdown_async()
+        self.folders_view.shutdown_async()
+        self.statistics_view.shutdown_async()
+        self.settings_view.shutdown_async()
+        self.folder_watcher.stop()
+        self.tray_icon.hide()
+        self.job_manager.shutdown(timeout_ms=5000)
+        wait_ui_thread_pool_done(2000)
+        super().closeEvent(event)
