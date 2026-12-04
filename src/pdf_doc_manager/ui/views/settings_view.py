@@ -49,6 +49,8 @@ from pdf_doc_manager.constants import (
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     API_TEST_TIMEOUT_SECONDS,
     GeminiConnectionStatus,
+    build_vertex_key_guidance_vi,
+    is_vertex_ai_api_key,
 )
 from pdf_doc_manager.infrastructure.ai.key_provisioner import (
     AI_STUDIO_APIKEY_URL,
@@ -169,7 +171,8 @@ class AutoKeyProvisionWizardDialog(QDialog):
         )
 
         self.cmb_browser_channel = QComboBox()
-        self.cmb_browser_channel.addItem("Tự động (Ưu tiên Microsoft Edge / Google Chrome trên máy)", "auto")
+        self.cmb_browser_channel.addItem("Tự động (Ưu tiên CDP 9222 nếu đang mở, hoặc Edge / Chrome trên máy)", "auto")
+        self.cmb_browser_channel.addItem("Kết nối Chrome/Edge thật qua CDP (127.0.0.1:9222 — Vượt chặn OAuth)", "cdp")
         self.cmb_browser_channel.addItem("Microsoft Edge (msedge)", "msedge")
         self.cmb_browser_channel.addItem("Google Chrome (chrome)", "chrome")
         self.cmb_browser_channel.addItem("Playwright Chromium", "chromium")
@@ -529,7 +532,7 @@ class SettingsView(QWidget):
         )
         self.txt_ai_keys = QPlainTextEdit()
         self.txt_ai_keys.setPlaceholderText(
-            "Nhập 1 hoặc nhiều Gemini API Key (Google AI Studio), mỗi dòng 1 key hoặc cách nhau bằng dấu phẩy.\n"
+            "Nhập 1 hoặc nhiều Gemini API Key chuẩn Google AI Studio (bắt đầu bằng AIzaSy... tại aistudio.google.com/apikey), mỗi dòng 1 key.\n"
             "Hệ thống tự động xoay vòng key nếu gặp giới hạn tốc độ (HTTP 429)."
         )
         self.txt_ai_keys.setFixedHeight(78)
@@ -1090,16 +1093,24 @@ class SettingsView(QWidget):
         self.txt_ai_keys.selectAll()
 
     def _check_gemini_api(self) -> None:
-        """Run Gemini API connectivity test asynchronously on QThreadPool (8s timeout, non-blocking UI)."""
+        """Run Gemini API connectivity test asynchronously on QThreadPool (30s timeout, non-blocking UI)."""
         keys = parse_api_keys(self.txt_ai_keys.toPlainText())
+        has_vertex_key = any(is_vertex_ai_api_key(k) for k in keys)
         model = self.cmb_ai_model.currentText().strip() or DEFAULT_GEMINI_MODEL
         routing_mode = str(self.cmb_ai_routing_mode.currentData() or AUTO_MODEL_ROUTING_MODE)
         self.btn_check_ai.setEnabled(False)
         self.btn_check_ai.setText("Đang kiểm tra...")
         self.lbl_ai_status.setStyleSheet("color: #1B5E9E; font-weight: 600;")
-        self.lbl_ai_status.setText(
-            f"Đang kiểm tra kết nối Gemini API (tối đa {API_TEST_TIMEOUT_SECONDS}s)..."
-        )
+        if has_vertex_key:
+            self.lbl_ai_status.setText(
+                f"Đang kiểm tra kết nối Gemini API (tối đa {API_TEST_TIMEOUT_SECONDS}s)... "
+                "Phát hiện key 'AQ....' (Vertex AI) — đang thử định tuyến Vertex AI Express Mode "
+                "(khuyến nghị dùng key 'AIzaSy...' từ aistudio.google.com/apikey)."
+            )
+        else:
+            self.lbl_ai_status.setText(
+                f"Đang kiểm tra kết nối Gemini API (tối đa {API_TEST_TIMEOUT_SECONDS}s, tự động dò model hoạt động)..."
+            )
 
         def _work() -> GeminiConnectionStatus:
             return self.settings_service.check_gemini_api(
@@ -1112,17 +1123,24 @@ class SettingsView(QWidget):
         def _on_done(st: GeminiConnectionStatus) -> None:
             self.btn_check_ai.setEnabled(True)
             self.btn_check_ai.setText("Kiểm tra kết nối API")
+            msg = st.message
             if st.ok:
                 self.lbl_ai_status.setStyleSheet("color: #137333; font-weight: 600;")
+                if st.model and self.cmb_ai_model.findText(st.model) < 0:
+                    self.cmb_ai_model.addItem(st.model)
             else:
                 self.lbl_ai_status.setStyleSheet("color: #C5221F; font-weight: 600;")
-            self.lbl_ai_status.setText(st.message)
+                if has_vertex_key and "aistudio.google.com/apikey" not in msg:
+                    msg = f"{msg} — {build_vertex_key_guidance_vi()}"
+            self.lbl_ai_status.setText(msg)
             self.ai_check_finished.emit(st)
 
         def _on_err(err_msg: str) -> None:
             self.btn_check_ai.setEnabled(True)
             self.btn_check_ai.setText("Kiểm tra kết nối API")
             self.lbl_ai_status.setStyleSheet("color: #C5221F; font-weight: 600;")
+            if has_vertex_key and "aistudio.google.com/apikey" not in err_msg:
+                err_msg = f"{err_msg} — {build_vertex_key_guidance_vi()}"
             self.lbl_ai_status.setText(f"Lỗi kiểm tra API: {err_msg}")
 
         self._ai_check_slot.submit(_work, _on_done, _on_err)
@@ -1154,6 +1172,9 @@ class SettingsView(QWidget):
         cfg.ai.model = self.cmb_ai_model.currentText().strip() or DEFAULT_GEMINI_MODEL
         cfg.ai.request_delay_seconds = float(self.spin_ai_delay.value())
         cfg.ai.api_keys = parse_api_keys(self.txt_ai_keys.toPlainText())
+        if any(is_vertex_ai_api_key(k) for k in cfg.ai.api_keys):
+            self.lbl_ai_status.setStyleSheet("color: #B06000; font-weight: 600;")
+            self.lbl_ai_status.setText(build_vertex_key_guidance_vi())
         cfg.automation.watch_enabled = self.chk_watch_enabled.isChecked()
         cfg.automation.inbox_dir = self.txt_inbox_dir.text().strip() or None
         cfg.automation.project_dirs = [

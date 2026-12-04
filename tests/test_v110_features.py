@@ -66,11 +66,17 @@ from pdf_doc_manager.domain.models import (
     WatchedFolder,
 )
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
+    API_TEST_HTTP_OPTIONS,
+    API_TEST_TIMEOUT_MS,
+    API_TEST_TIMEOUT_SECONDS,
     GEMINI_FALLBACK_MODELS,
     GeminiVisionClient,
+    build_genai_client_kwargs,
     build_model_fallback_chain,
+    create_genai_client,
 )
 from pdf_doc_manager.infrastructure.ai.key_provisioner import (
+    DEFAULT_CDP_ENDPOINT,
     GOOGLE_LOGOUT_URL,
     ApiKeyProvisioner,
     KeyProvisionConfig,
@@ -303,10 +309,110 @@ def test_v110_key_provisioner_portable_profile_edge_chrome_priority_and_exact_er
     assert all(Path(c["user_data_dir"]).resolve() == expected_profile for c in launch_calls)
     # Must NOT require/attempt bundled playwright chromium when browser_channel="auto"
     assert all("channel" in c for c in launch_calls)
+    # Must suppress Playwright automation flags & never pass --no-sandbox (Google OAuth safety)
+    for c in launch_calls:
+        assert c.get("ignore_default_args") == ["--enable-automation"]
+        assert "--disable-blink-features=AutomationControlled" in (c.get("args") or [])
+        assert "--no-sandbox" not in (c.get("args") or [])
     # Must log exact exception types & messages to wizard log box
     joined_logs = "\n".join(log_lines)
     assert "RuntimeError: Edge profile locked by policy" in joined_logs
     assert "OSError: Chrome binary missing at expected path" in joined_logs
+
+
+def test_v110_key_provisioner_cdp_attach_option_and_fallback(
+    tmp_path: Path,
+) -> None:
+    cdp_calls: list[str] = []
+    launch_calls: list[dict[str, Any]] = []
+    context_closed = False
+    browser_disconnected = False
+
+    class _CdpLocator:
+        def __init__(self, page: "_CdpPage", selector: str) -> None:
+            self._page = page
+            self._selector = selector
+            self.first = self
+
+        def click(self, timeout: int = 5000) -> None:
+            if "new project" in self._selector.lower():
+                self._page.idx += 1
+                self._page.current_key = f"AIzaSyCdpAttachedKey_{self._page.idx:02d}_ABCDEFGHIJKLMNO"
+
+        def inner_text(self, timeout: int = 3000) -> str:
+            return self._page.content()
+
+    class _CdpPage:
+        def __init__(self) -> None:
+            self.idx = 0
+            self.current_key = ""
+            self.url = "https://aistudio.google.com/apikey"
+
+        def goto(self, url: str, timeout: int = 10000) -> None:
+            self.url = url
+
+        def locator(self, selector: str) -> _CdpLocator:
+            return _CdpLocator(self, selector)
+
+        def content(self) -> str:
+            return f"<div>{self.current_key}</div>"
+
+    class _CdpContext:
+        def __init__(self) -> None:
+            self.pages = [_CdpPage()]
+
+        def new_page(self) -> _CdpPage:
+            p = _CdpPage()
+            self.pages.append(p)
+            return p
+
+        def close(self) -> None:
+            nonlocal context_closed
+            context_closed = True
+
+    class _CdpBrowser:
+        def __init__(self) -> None:
+            self.contexts = [_CdpContext()]
+
+        def close(self) -> None:
+            nonlocal browser_disconnected
+            browser_disconnected = True
+
+    class _CdpChromium:
+        def connect_over_cdp(self, endpoint_url: str) -> _CdpBrowser:
+            cdp_calls.append(endpoint_url)
+            return _CdpBrowser()
+
+        def launch_persistent_context(self, **kwargs: Any) -> Any:
+            launch_calls.append(dict(kwargs))
+            raise RuntimeError("Should not launch persistent context when CDP attaches")
+
+    class _FakeCdpPW:
+        chromium = _CdpChromium()
+
+        def __enter__(self) -> "_FakeCdpPW":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+    cfg = AppConfig.create(base_dir=tmp_path / "cdp_cfg", portable=True)
+    res = ApiKeyProvisioner(
+        playwright_factory=lambda: _FakeCdpPW(),
+        validator_fn=lambda _k: (True, "OK"),
+        sleep_fn=lambda _s: None,
+        cdp_probe_fn=lambda url: url == DEFAULT_CDP_ENDPOINT,
+    ).provision_and_save(
+        cfg,
+        KeyProvisionConfig(target_count=2, browser_channel="auto", validate_live=True),
+    )
+
+    assert res.ok is True
+    assert cdp_calls == ["http://127.0.0.1:9222"]
+    assert launch_calls == []
+    assert len(cfg.ai.api_keys) == 2
+    assert context_closed is False
+    assert browser_disconnected is True
 
 
 def test_v110_key_provisioner_flexible_range_multi_account_append_and_logout(
@@ -517,6 +623,112 @@ def test_v110_dynamic_model_router_discovery_and_task_routing() -> None:
         manual_model="gemini-3.5-flash-lite",
     )
     assert manual_router.select_model(TaskType.EXECUTIVE_SUMMARY) == "gemini-3.5-flash-lite"
+
+
+def test_v110_api_key_prefix_routing_30s_timeout_and_live_models_list_ping() -> None:
+    # 1. Verify 30s timeout and http_options={"timeout": 30000}
+    assert API_TEST_TIMEOUT_MS == 30_000
+    assert API_TEST_TIMEOUT_SECONDS == 30
+    assert API_TEST_HTTP_OPTIONS == {"timeout": 30_000}
+
+    # 2. Verify genai.Client kwargs for AIzaSy... vs AQ....
+    aistudio_kwargs = build_genai_client_kwargs("AIzaSyStandardKey123456789012345678")
+    assert aistudio_kwargs == {
+        "api_key": "AIzaSyStandardKey123456789012345678",
+        "http_options": {"timeout": 30_000},
+    }
+    assert "vertexai" not in aistudio_kwargs
+
+    vertex_kwargs = build_genai_client_kwargs("AQ.Ab8RN6VertexExpressKey1234567890")
+    assert vertex_kwargs == {
+        "api_key": "AQ.Ab8RN6VertexExpressKey1234567890",
+        "vertexai": True,
+        "http_options": {"timeout": 30_000},
+    }
+
+    captured_clients: list[dict[str, Any]] = []
+
+    class _FakeGenaiModule:
+        @staticmethod
+        def Client(**kwargs: Any) -> dict[str, Any]:
+            captured_clients.append(kwargs)
+            return kwargs
+
+    create_genai_client("AIzaSyStandardKey123456789012345678", genai_module=_FakeGenaiModule)
+    create_genai_client("AQ.Ab8RN6VertexExpressKey1234567890", genai_module=_FakeGenaiModule)
+    assert captured_clients[0].get("vertexai") is None
+    assert captured_clients[1].get("vertexai") is True
+    assert captured_clients[0]["http_options"] == {"timeout": 30_000}
+
+    # 3. test_connection() auto-selects active model from models.list() (e.g. gemini-flash-latest / gemini-3-flash-preview)
+    live_models_payload = {
+        "models": [
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3-flash-preview", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }
+    called_get_timeouts: list[int] = []
+    called_post_urls: list[str] = []
+    called_post_timeouts: list[int] = []
+
+    def fake_get(url: str, headers: dict[str, str], timeout: int) -> tuple[int, str]:
+        called_get_timeouts.append(timeout)
+        return 200, json.dumps(live_models_payload)
+
+    def fake_post(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int
+    ) -> tuple[int, str]:
+        called_post_urls.append(url)
+        called_post_timeouts.append(timeout)
+        return _ok_gemini_json({"ok": True})
+
+    cfg_studio = AiConfig(
+        enabled=True,
+        api_keys=["AIzaSyLiveStudioKey12345678901234567"],
+        model="gemini-3.8-flash",
+    )
+    st_studio = GeminiVisionClient(
+        cfg_studio, http_post=fake_post, http_get=fake_get, sleep_fn=lambda _: None
+    ).test_connection()
+    assert st_studio.ok is True
+    assert st_studio.model == "gemini-flash-latest"
+    assert called_get_timeouts == [30]
+    assert called_post_timeouts == [30]
+    assert len(called_post_urls) == 1
+    assert "generativelanguage.googleapis.com" in called_post_urls[0]
+    assert "gemini-flash-latest:generateContent" in called_post_urls[0]
+    assert "gemini-3.8-flash" not in called_post_urls[0]
+
+    # 4. AQ.... key routes to Vertex AI Express Mode endpoint & shows helpful Vietnamese guidance on auth failure
+    vertex_urls: list[str] = []
+
+    def fake_vertex_ok(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int
+    ) -> tuple[int, str]:
+        vertex_urls.append(url)
+        return _ok_gemini_json({"ok": True})
+
+    cfg_vertex = AiConfig(enabled=True, api_keys=["AQ.Ab8RN6VertexExpressKey1234567890"])
+    st_vertex_ok = GeminiVisionClient(
+        cfg_vertex, http_post=fake_vertex_ok, sleep_fn=lambda _: None
+    ).test_connection()
+    assert st_vertex_ok.ok is True
+    assert any("aiplatform.googleapis.com/v1/publishers/google/models/" in u for u in vertex_urls)
+    assert "Vertex AI" in st_vertex_ok.message
+
+    def fake_vertex_denied(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int
+    ) -> tuple[int, str]:
+        return 401, '{"error": {"message": "API key not valid"}}'
+
+    st_vertex_fail = GeminiVisionClient(
+        cfg_vertex, http_post=fake_vertex_denied, sleep_fn=lambda _: None
+    ).test_connection()
+    assert st_vertex_fail.ok is False
+    assert "AQ...." in st_vertex_fail.message
+    assert "AIzaSy..." in st_vertex_fail.message
+    assert "aistudio.google.com/apikey" in st_vertex_fail.message
 
 
 # ---------------------------------------------------------------------------

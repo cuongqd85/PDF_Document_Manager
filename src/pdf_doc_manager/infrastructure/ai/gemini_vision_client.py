@@ -36,6 +36,7 @@ from pdf_doc_manager.infrastructure.ai.model_router import (
     DiscoveredModel,
     DynamicModelRouter,
     TaskType,
+    filter_usable_gemini_models,
     is_deprecated_gemini_model,
     normalize_model_id,
 )
@@ -94,12 +95,112 @@ HttpGetFn = Callable[[str, dict[str, str], int], tuple[int, str]]
 _GEMINI_GENERATE_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 )
+_VERTEX_AI_GENERATE_URL = (
+    "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
+)
 _GEMINI_LIST_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-API_TEST_TIMEOUT_SECONDS = 8
+API_TEST_TIMEOUT_MS = 30_000
+API_TEST_TIMEOUT_SECONDS = API_TEST_TIMEOUT_MS // 1000
+API_TEST_HTTP_OPTIONS: dict[str, int] = {"timeout": API_TEST_TIMEOUT_MS}
 DEFAULT_PER_KEY_MIN_INTERVAL = 0.8
 OVERLOAD_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
 GEMINI_FALLBACK_MODELS: tuple[str, ...] = FAST_SCAN_GEMINI_MODELS
+PREFERRED_PING_MODELS: tuple[str, ...] = (
+    "gemini-flash-latest",
+    "gemini-3-flash-preview",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+)
+
+
+def is_ai_studio_api_key(api_key: str | None) -> bool:
+    """Return True if key has standard Google AI Studio prefix (`AIzaSy...`)."""
+    return (api_key or "").strip().startswith("AIzaSy")
+
+
+def is_vertex_ai_api_key(api_key: str | None) -> bool:
+    """Return True if key has Vertex AI Express Mode prefix (`AQ....`)."""
+    return (api_key or "").strip().startswith("AQ.")
+
+
+def classify_api_key(api_key: str | None) -> str:
+    """Classify API key backend: `'ai_studio'` (`AIzaSy...`), `'vertex_ai'` (`AQ....`), or `'generic'`."""
+    cleaned = (api_key or "").strip()
+    if cleaned.startswith("AIzaSy"):
+        return "ai_studio"
+    if cleaned.startswith("AQ."):
+        return "vertex_ai"
+    return "generic"
+
+
+def build_vertex_key_guidance_vi() -> str:
+    """Clear Vietnamese guidance when a Vertex AI `AQ....` key fails or needs explanation."""
+    return (
+        "Phát hiện API Key bắt đầu bằng 'AQ....' (khóa Vertex AI Express Mode, không dùng trực tiếp trên "
+        "Google AI Studio). Vui lòng mở https://aistudio.google.com/apikey để sao chép API Key chuẩn bắt đầu "
+        "bằng 'AIzaSy...' (hoặc kiểm tra lại quyền truy cập Vertex AI của khóa này)."
+    )
+
+
+def build_genai_client_kwargs(
+    api_key: str,
+    *,
+    timeout_ms: int = API_TEST_TIMEOUT_MS,
+) -> dict[str, Any]:
+    """Build `google.genai.Client` constructor kwargs routing `AIzaSy...` to AI Studio and `AQ....` to Vertex AI."""
+    cleaned = (api_key or "").strip()
+    kwargs: dict[str, Any] = {
+        "api_key": cleaned,
+        "http_options": {"timeout": max(1_000, int(timeout_ms or API_TEST_TIMEOUT_MS))},
+    }
+    if is_vertex_ai_api_key(cleaned):
+        kwargs["vertexai"] = True
+    return kwargs
+
+
+def create_genai_client(
+    api_key: str,
+    *,
+    timeout_ms: int = API_TEST_TIMEOUT_MS,
+    genai_module: Any | None = None,
+) -> Any:
+    """Instantiate `google.genai.Client` with proper backend (`vertexai=True` for `AQ....`) and 30s timeout."""
+    mod = genai_module
+    if mod is None:
+        from google import genai as mod  # type: ignore[import-not-found]
+    return mod.Client(**build_genai_client_kwargs(api_key, timeout_ms=timeout_ms))
+
+
+def _resolve_generate_url(model: str, api_key: str) -> str:
+    """Route `AQ....` keys to Vertex AI Express Mode endpoint and `AIzaSy...` keys to Google AI Studio."""
+    if is_vertex_ai_api_key(api_key):
+        return _VERTEX_AI_GENERATE_URL.format(model=model)
+    return _GEMINI_GENERATE_URL.format(model=model)
+
+
+def select_active_models_for_ping(discovered_models: list[str]) -> list[str]:
+    """Pick an ordered list of active models from `models.list()` for connection tests (prefers live Flash)."""
+    if not discovered_models:
+        return []
+    discovered_set = set(discovered_models)
+    ordered: list[str] = []
+    for cand in PREFERRED_PING_MODELS:
+        if cand in discovered_set and cand not in ordered:
+            ordered.append(cand)
+    for mid in discovered_models:
+        low = mid.lower()
+        if mid not in ordered and "flash" in low and "lite" not in low:
+            ordered.append(mid)
+    for mid in discovered_models:
+        low = mid.lower()
+        if mid not in ordered and "flash" in low:
+            ordered.append(mid)
+    for mid in discovered_models:
+        if mid not in ordered:
+            ordered.append(mid)
+    return ordered
 
 
 @dataclass(frozen=True, slots=True)
@@ -694,6 +795,7 @@ class GeminiVisionClient:
             else get_default_notification_service()
         )
         self.last_used_model: str | None = None
+        self.last_used_endpoint_type: str = "ai_studio"
         self._rate_lock = threading.Lock()
         self._last_live_call_at: float | None = None
         self._backoff_lock = threading.Lock()
@@ -712,6 +814,8 @@ class GeminiVisionClient:
             return []
         eff_timeout = max(2, int(timeout_seconds or API_TEST_TIMEOUT_SECONDS))
         for _, api_key in candidates:
+            if is_vertex_ai_api_key(api_key):
+                continue
             headers = {"x-goog-api-key": api_key}
             try:
                 status_code, raw_body = self._http_get(
@@ -856,6 +960,7 @@ class GeminiVisionClient:
         timeout_override: int | None = None,
         task_type: str | TaskType = TaskType.FAST_SCAN,
         use_live_discovery: bool = False,
+        explicit_model_chain: list[str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         candidates = self.rotator.acquire_ordered_candidates()
         if not candidates:
@@ -865,9 +970,13 @@ class GeminiVisionClient:
         self.router.routing_mode = routing_mode
         configured_model = (self.config.model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
         self.router.manual_model = configured_model
-        model_chain = self.router.get_fallback_chain(
-            task_type,
-            use_live_discovery=(use_live_discovery and self._http_get is _default_http_get),
+        model_chain = (
+            list(explicit_model_chain)
+            if explicit_model_chain
+            else self.router.get_fallback_chain(
+                task_type,
+                use_live_discovery=(use_live_discovery and self._http_get is _default_http_get),
+            )
         )
         eff_timeout = (
             max(1, int(timeout_override))
@@ -879,7 +988,6 @@ class GeminiVisionClient:
         last_error: Exception | None = None
 
         for model_idx, active_model in enumerate(model_chain):
-            url = _GEMINI_GENERATE_URL.format(model=active_model)
             if model_idx > 0:
                 logger.warning(
                     "Chuyển sang model dự phòng '%s' sau khi model trước quá tải/hạn chế.",
@@ -918,6 +1026,8 @@ class GeminiVisionClient:
                             cancellation_token=cancellation_token,
                         )
 
+                    url = _resolve_generate_url(active_model, api_key)
+                    key_kind = classify_api_key(api_key)
                     headers = {
                         "Content-Type": "application/json",
                         "Connection": "keep-alive",
@@ -942,6 +1052,7 @@ class GeminiVisionClient:
                         if not isinstance(parsed, dict):
                             raise GeminiApiError("Phản hồi JSON từ Gemini không đúng định dạng.")
                         self.last_used_model = active_model
+                        self.last_used_endpoint_type = key_kind
                         self._register_success()
                         return idx_1based, parsed
 
@@ -992,6 +1103,12 @@ class GeminiVisionClient:
                         break
 
                     all_overloaded = False
+                    if status_code in (400, 401, 403) and key_kind == "vertex_ai":
+                        last_error = GeminiApiError(
+                            f"API Key #{idx_1based} (HTTP {status_code}): {build_vertex_key_guidance_vi()}"
+                        )
+                        continue
+
                     if status_code in (401, 403):
                         last_error = GeminiApiError(
                             f"API Key #{idx_1based} không hợp lệ hoặc bị từ chối (HTTP {status_code})."
@@ -1035,9 +1152,10 @@ class GeminiVisionClient:
         *,
         timeout_seconds: int | None = API_TEST_TIMEOUT_SECONDS,
     ) -> GeminiConnectionStatus:
-        """Check configured Gemini keys and connectivity with an 8s non-blocking ping + 503/429 fallback."""
+        """Check configured Gemini keys with a 30s timeout and live `models.list()` active model selection."""
         configured_model = (self.config.model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
-        total_keys = self.rotator.count()
+        all_keys = self.rotator.keys
+        total_keys = len(all_keys)
         if total_keys == 0:
             return GeminiConnectionStatus(
                 ok=False,
@@ -1051,6 +1169,32 @@ class GeminiVisionClient:
             if timeout_seconds is not None
             else API_TEST_TIMEOUT_SECONDS
         )
+
+        # Auto-select an active model from live `models.list()` instead of hardcoding gemini-3.8-flash
+        live_ping_chain: list[str] | None = None
+        has_non_vertex_key = any(not is_vertex_ai_api_key(k) for k in all_keys)
+        should_discover = (self._http_get is not _default_http_get) or (
+            self._http_post is _default_http_post
+        )
+        if should_discover and has_non_vertex_key:
+            try:
+                raw_discovered = self.list_models(timeout_seconds=eff_timeout)
+                usable = filter_usable_gemini_models(raw_discovered)
+            except Exception as exc:
+                logger.warning("Không truy vấn được models.list() trước khi ping: %s", exc)
+                usable = []
+            if usable:
+                # Cache live discovered models into router for subsequent AI operations
+                with self.router._lock:
+                    self.router._cached_models = list(usable)
+                    self.router._cache_timestamp = time.monotonic()
+                live_ping_chain = select_active_models_for_ping(usable)
+        if live_ping_chain is None and (
+            not has_non_vertex_key or self._http_post is _default_http_post
+        ):
+            # When using live network without discovery results (e.g. AQ.... Vertex keys), try active aliases first
+            live_ping_chain = list(PREFERRED_PING_MODELS)
+
         ping_payload: dict[str, Any] = {
             "contents": [{"role": "user", "parts": [{"text": 'Trả về JSON {"ok": true}'}]}],
             "generationConfig": {
@@ -1063,9 +1207,20 @@ class GeminiVisionClient:
             key_idx, _ = self._call_with_rotation(
                 ping_payload,
                 timeout_override=eff_timeout,
+                explicit_model_chain=live_ping_chain,
             )
             used_model = self.last_used_model or configured_model
-            if used_model != configured_model:
+            if self.last_used_endpoint_type == "vertex_ai":
+                msg = (
+                    f"Kết nối thành công tới {used_model} qua Vertex AI Express Mode "
+                    f"(Key #{key_idx}/{total_keys})."
+                )
+            elif live_ping_chain:
+                msg = (
+                    f"Kết nối thành công tới {used_model} (tự động chọn từ models.list(), "
+                    f"Key #{key_idx}/{total_keys})."
+                )
+            elif used_model != configured_model:
                 msg = (
                     f"Kết nối thành công qua model dự phòng {used_model} "
                     f"(model {configured_model} đang quá tải, Key #{key_idx}/{total_keys})."
@@ -1080,9 +1235,12 @@ class GeminiVisionClient:
                 working_key_index=key_idx,
             )
         except GeminiApiError as exc:
+            err_msg = str(exc)
+            if any(is_vertex_ai_api_key(k) for k in all_keys) and "aistudio.google.com/apikey" not in err_msg:
+                err_msg = f"{err_msg} — {build_vertex_key_guidance_vi()}"
             return GeminiConnectionStatus(
                 ok=False,
-                message=str(exc),
+                message=err_msg,
                 model=self.last_used_model or configured_model,
                 keys_tested=total_keys,
             )

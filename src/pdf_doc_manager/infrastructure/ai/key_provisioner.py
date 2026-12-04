@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import socket
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -24,6 +26,9 @@ logger = get_logger("infrastructure.ai.key_provisioner")
 
 AI_STUDIO_APIKEY_URL = "https://aistudio.google.com/apikey"
 GOOGLE_LOGOUT_URL = "https://accounts.google.com/Logout"
+DEFAULT_CDP_ENDPOINT = "http://127.0.0.1:9222"
+PLAYWRIGHT_IGNORE_DEFAULT_ARGS: tuple[str, ...] = ("--enable-automation",)
+PLAYWRIGHT_STEALTH_ARGS: tuple[str, ...] = ("--disable-blink-features=AutomationControlled",)
 API_KEY_PATTERN = re.compile(r"\bAIzaSy[A-Za-z0-9_\-]{20,60}\b")
 PLAYWRIGHT_PROFILE_DIRNAME = "playwright_profile"
 MIN_TARGET_KEYS = 1
@@ -36,13 +41,15 @@ class KeyProvisionConfig:
     """Configuration for automated multi-project Gemini API key creation."""
 
     target_count: int = DEFAULT_TARGET_KEYS
-    browser_channel: str = "auto"  # "auto" | "msedge" | "chrome" | "chromium"
+    browser_channel: str = "auto"  # "auto" | "cdp" | "msedge" | "chrome" | "chromium"
     user_data_dir: Path | None = None
     headless: bool = False
     login_timeout_seconds: int = 180
     step_timeout_ms: int = 15_000
     validate_live: bool = True
     logout_before_start: bool = False
+    cdp_endpoint: str | None = DEFAULT_CDP_ENDPOINT
+    prefer_cdp: bool = True
 
     def __post_init__(self) -> None:
         self.target_count = max(
@@ -52,6 +59,8 @@ class KeyProvisionConfig:
         self.login_timeout_seconds = max(10, int(self.login_timeout_seconds or 180))
         self.step_timeout_ms = max(2_000, int(self.step_timeout_ms or 15_000))
         self.logout_before_start = bool(self.logout_before_start)
+        self.cdp_endpoint = (self.cdp_endpoint or "").strip() or None
+        self.prefer_cdp = bool(self.prefer_cdp)
 
 
 @dataclass(slots=True)
@@ -130,13 +139,25 @@ def extract_api_keys_from_text(text: str | None) -> list[str]:
     return found
 
 
+def is_cdp_endpoint_reachable(endpoint_url: str, timeout: float = 0.4) -> bool:
+    """Fast local TCP probe checking whether Chrome/Edge CDP (--remote-debugging-port) is listening."""
+    try:
+        parsed = urllib.parse.urlsplit(endpoint_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def build_manual_fallback_instructions(target_count: int, reason: str) -> str:
     """Build clear Vietnamese fallback instructions when Playwright or browsers are unavailable."""
     return (
         f"Không thể chạy tự động hóa trình duyệt ({reason}).\n\n"
-        f"Cách 1 — Kiểm tra trình duyệt hệ thống & Playwright:\n"
-        f"  • Đảm bảo máy có Microsoft Edge hoặc Google Chrome (không cần tải thêm Chromium).\n"
-        f"  • Nếu chạy từ mã nguồn: pip install playwright\n\n"
+        f"Cách 1 — Vượt chặn Google OAuth bằng Chrome/Edge thật (CDP 9222):\n"
+        f"  • Đóng toàn bộ Chrome/Edge, mở lại bằng lệnh: msedge.exe --remote-debugging-port=9222 (hoặc chrome.exe --remote-debugging-port=9222).\n"
+        f"  • Đăng nhập tài khoản Google như bình thường, rồi bấm 'Bắt đầu tạo tự động' — phần mềm sẽ tự nối vào phiên trình duyệt đó.\n\n"
         f"Cách 2 — Tạo nhanh {target_count} API Key thủ công (mỗi Key 1 Project riêng, mất ~1 phút):\n"
         f"  1. Mở {AI_STUDIO_APIKEY_URL} và đăng nhập Google / 2FA.\n"
         f"  2. Lặp lại {target_count} lần: bấm 'Create API key' -> chọn 'Create API key in new project'.\n"
@@ -151,7 +172,12 @@ def _default_validate_key(api_key: str, *, model: str = DEFAULT_GEMINI_MODEL) ->
         GeminiVisionClient,
     )
 
-    cfg = AiConfig(enabled=True, api_keys=[api_key], model=model, timeout_seconds=10)
+    cfg = AiConfig(
+        enabled=True,
+        api_keys=[api_key],
+        model=model,
+        timeout_seconds=API_TEST_TIMEOUT_SECONDS,
+    )
     st = GeminiVisionClient(cfg).test_connection(timeout_seconds=API_TEST_TIMEOUT_SECONDS)
     return st.ok, st.message
 
@@ -179,10 +205,12 @@ class ApiKeyProvisioner:
         playwright_factory: Callable[[], Any] | None = None,
         validator_fn: Callable[[str], tuple[bool, str]] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
+        cdp_probe_fn: Callable[[str], bool] | None = None,
     ) -> None:
         self._playwright_factory = playwright_factory
         self._validator_fn = validator_fn or _default_validate_key
         self._sleep_fn = sleep_fn or time.sleep
+        self._cdp_probe_fn = cdp_probe_fn
 
     def _emit_log(
         self,
@@ -328,8 +356,12 @@ class ApiKeyProvisioner:
         base_launch_kwargs: dict[str, Any] = {
             "user_data_dir": str(profile_dir),
             "headless": prov_config.headless,
+            "ignore_default_args": list(PLAYWRIGHT_IGNORE_DEFAULT_ARGS),
+            "args": list(PLAYWRIGHT_STEALTH_ARGS),
         }
-        launch_candidates = self._build_launch_candidates(prov_config.browser_channel)
+        pref_channel = (prov_config.browser_channel or "auto").strip().lower()
+        cdp_url = prov_config.cdp_endpoint
+        launch_candidates = self._build_launch_candidates(pref_channel)
 
         self._emit_status("Đang mở trình duyệt Google AI Studio...", status_cb)
         self._emit_log(
@@ -346,31 +378,112 @@ class ApiKeyProvisioner:
         try:
             with factory() as pw:
                 context = None
+                cdp_browser = None
+                attached_via_cdp = False
+                cdp_attempted = False
                 launch_errors: list[str] = []
-                for label, extra_kwargs in launch_candidates:
-                    attempt_kwargs = {**base_launch_kwargs, **extra_kwargs}
+
+                def _try_attach_cdp(endpoint: str) -> bool:
+                    nonlocal context, cdp_browser, attached_via_cdp, cdp_attempted
+                    cdp_attempted = True
+                    connect_fn = getattr(pw.chromium, "connect_over_cdp", None)
+                    if not callable(connect_fn):
+                        return False
                     self._emit_log(
                         logs,
-                        f"Đang thử mở trình duyệt hệ thống ({label})...",
+                        f"Đang kết nối phiên Chrome/Edge thật qua CDP ({endpoint})...",
                         log_cb,
                     )
                     try:
-                        context = pw.chromium.launch_persistent_context(**attempt_kwargs)
+                        cdp_browser = connect_fn(endpoint)
+                        contexts = getattr(cdp_browser, "contexts", None) or []
+                        context = contexts[0] if contexts else cdp_browser.new_context()
+                        attached_via_cdp = True
                         self._emit_log(
                             logs,
-                            f"✓ Đã mở trình duyệt thành công ({label}).",
+                            f"✓ Đã gắn trực tiếp vào phiên trình duyệt thật qua CDP ({endpoint}).",
                             log_cb,
                         )
-                        break
-                    except Exception as attempt_exc:
-                        exc_detail = f"{type(attempt_exc).__name__}: {attempt_exc}"
-                        launch_errors.append(f"{label} -> {exc_detail}")
+                        return True
+                    except Exception as cdp_exc:
+                        exc_detail = f"{type(cdp_exc).__name__}: {cdp_exc}"
+                        launch_errors.append(f"cdp='{endpoint}' -> {exc_detail}")
                         self._emit_log(
                             logs,
-                            f"⚠ Khởi chạy thất bại ({label}): {exc_detail}",
+                            f"⚠ Không gắn được CDP ({endpoint}): {exc_detail}",
                             log_cb,
                         )
-                        logger.warning("Playwright launch failed for %s: %s", label, exc_detail)
+                        logger.warning("Playwright CDP attach failed for %s: %s", endpoint, exc_detail)
+                        return False
+
+                # 1. Explicit CDP mode or automatic attach when a real --remote-debugging-port=9222 browser is already running
+                if pref_channel == "cdp":
+                    target_cdp = cdp_url or DEFAULT_CDP_ENDPOINT
+                    if not _try_attach_cdp(target_cdp):
+                        raise RuntimeError(
+                            f"Không kết nối được trình duyệt qua CDP ({target_cdp}). "
+                            "Hãy mở Chrome/Edge với tham số --remote-debugging-port=9222 và đăng nhập Google trước."
+                        )
+                elif (
+                    prov_config.prefer_cdp
+                    and cdp_url
+                    and callable(getattr(pw.chromium, "connect_over_cdp", None))
+                ):
+                    should_try_cdp = (
+                        self._cdp_probe_fn(cdp_url)
+                        if self._cdp_probe_fn is not None
+                        else (
+                            is_cdp_endpoint_reachable(cdp_url)
+                            if self._playwright_factory is None
+                            else True
+                        )
+                    )
+                    if should_try_cdp:
+                        _try_attach_cdp(cdp_url)
+
+                # 2. Launch persistent system Edge/Chrome with OAuth-safe anti-automation flags (no --no-sandbox)
+                if context is None:
+                    for label, extra_kwargs in launch_candidates:
+                        attempt_kwargs = {**base_launch_kwargs, **extra_kwargs}
+                        self._emit_log(
+                            logs,
+                            f"Đang thử mở trình duyệt hệ thống ({label})...",
+                            log_cb,
+                        )
+                        try:
+                            context = pw.chromium.launch_persistent_context(**attempt_kwargs)
+                            add_init = getattr(context, "add_init_script", None)
+                            if callable(add_init):
+                                try:
+                                    add_init(
+                                        "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+                                    )
+                                except Exception:
+                                    pass
+                            self._emit_log(
+                                logs,
+                                f"✓ Đã mở trình duyệt thành công ({label}).",
+                                log_cb,
+                            )
+                            break
+                        except Exception as attempt_exc:
+                            exc_detail = f"{type(attempt_exc).__name__}: {attempt_exc}"
+                            launch_errors.append(f"{label} -> {exc_detail}")
+                            self._emit_log(
+                                logs,
+                                f"⚠ Khởi chạy thất bại ({label}): {exc_detail}",
+                                log_cb,
+                            )
+                            logger.warning("Playwright launch failed for %s: %s", label, exc_detail)
+
+                # 3. Fallback CDP attach if persistent launch failed and CDP hasn't been tried yet
+                if (
+                    context is None
+                    and not cdp_attempted
+                    and cdp_url
+                    and callable(getattr(pw.chromium, "connect_over_cdp", None))
+                ):
+                    _try_attach_cdp(cdp_url)
 
                 if context is None:
                     raise RuntimeError(
@@ -380,7 +493,10 @@ class ApiKeyProvisioner:
 
                 try:
                     pages = getattr(context, "pages", None) or []
-                    page = pages[0] if pages else context.new_page()
+                    if attached_via_cdp and callable(getattr(context, "new_page", None)):
+                        page = context.new_page()
+                    else:
+                        page = pages[0] if pages else context.new_page()
 
                     if prov_config.logout_before_start:
                         self._emit_status(
@@ -558,10 +674,18 @@ class ApiKeyProvisioner:
                             progress_cb(step_idx, target_n)
                         self._sleep_fn(0.4)
                 finally:
-                    try:
-                        context.close()
-                    except Exception:
-                        pass
+                    if attached_via_cdp:
+                        # Disconnect CDP cleanly without closing the user's real browser session/tabs
+                        if cdp_browser is not None and callable(getattr(cdp_browser, "close", None)):
+                            try:
+                                cdp_browser.close()
+                            except Exception:
+                                pass
+                    else:
+                        try:
+                            context.close()
+                        except Exception:
+                            pass
         except Exception as exc:
             err_msg = f"{type(exc).__name__}: {exc}"
             is_binary_missing = any(

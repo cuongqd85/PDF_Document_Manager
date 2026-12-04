@@ -98,10 +98,10 @@ def _ok_gemini_json(obj: dict[str, Any]) -> tuple[int, str]:
 
 
 # ---------------------------------------------------------------------------
-# 1. Non-blocking Test API (8s) + HTTP 503/429 Retries (1.5s, 3.0s) & Fallback
+# 1. Non-blocking Test API (30s) + HTTP 503/429 Retries (1.5s, 3.0s) & Fallback
 # ---------------------------------------------------------------------------
 def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
-    assert API_TEST_TIMEOUT_SECONDS == 8
+    assert API_TEST_TIMEOUT_SECONDS == 30
     assert OVERLOAD_RETRY_DELAYS == (1.5, 3.0)
     assert GEMINI_FALLBACK_MODELS == (
         "gemini-3.8-flash",
@@ -141,7 +141,7 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
     assert st.ok is True
     assert st.model == "gemini-3.5-flash-lite"
     assert "gemini-3.5-flash-lite" in st.message
-    assert all(t == 8 for t in recorded_timeouts)
+    assert all(t == 30 for t in recorded_timeouts)
     # 2 retries on gemini-3.8-flash (1.5s, 3.0s) + 1 retry on gemini-3.5-flash-lite (1.5s)
     assert recorded_sleeps == [1.5, 3.0, 1.5]
     assert sum("gemini-3.8-flash:" in u for u in called_urls) == 3

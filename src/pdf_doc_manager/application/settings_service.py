@@ -79,7 +79,7 @@ class SettingsService:
         model_routing_mode: str | None = None,
         timeout_seconds: int = API_TEST_TIMEOUT_SECONDS,
     ) -> GeminiConnectionStatus:
-        """Test Gemini API connectivity using provided keys/model or persisted config (8s timeout)."""
+        """Test Gemini API connectivity using provided keys/model or persisted config (30s timeout)."""
         parsed_keys = (
             parse_api_keys(api_keys)
             if api_keys is not None
