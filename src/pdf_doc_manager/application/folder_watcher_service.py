@@ -26,6 +26,8 @@ from pdf_doc_manager.application.file_renamer import (
 from pdf_doc_manager.application.notification_service import (
     CompletionAlertPayload,
     NotificationService,
+    ProjectNotificationItem,
+    build_project_notifications,
     get_default_notification_service,
 )
 from pdf_doc_manager.application.scan_service import ScanService
@@ -526,6 +528,16 @@ class FolderWatcherService:
             rename_recommendations_count=rename_rec_cnt,
         )
         self.last_batch_summary = summary
+        project_alerts: list[ProjectNotificationItem] = []
+        try:
+            project_alerts = build_project_notifications(self.db, unique_ids)
+        except Exception as exc:
+            logger.debug("Lỗi nhóm thông báo theo dự án: %s", exc)
+        if project_alerts:
+            try:
+                self.notification_service.notify_project_alerts(project_alerts, db=self.db)
+            except Exception as exc:
+                logger.debug("Lỗi phát thông báo theo dự án: %s", exc)
         try:
             self.watcher_batch_completed.emit(list(unique_ids))
         except Exception as exc:

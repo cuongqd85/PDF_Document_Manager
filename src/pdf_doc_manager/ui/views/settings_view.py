@@ -38,7 +38,14 @@ from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.config import (
     DEFAULT_GEMINI_MODEL,
     SUPPORTED_GEMINI_MODELS,
+    detect_project_root,
     parse_api_keys,
+    read_storage_preference_mode,
+    resolve_local_appdata_data_dir,
+)
+from pdf_doc_manager.core.updater import (
+    GitHubUpdater,
+    migrate_user_data_storage,
 )
 from pdf_doc_manager.constants import (
     AUTO_MODEL_ROUTING_LABEL,
@@ -62,6 +69,7 @@ from pdf_doc_manager.ui.labels_vi import DOSSIER_GROUPS_VI
 from pdf_doc_manager.ui.theme import apply_app_theme
 from pdf_doc_manager.ui.views.about_view import (
     AboutDonateWidget,
+    AppUpdateDialog,
     create_about_donate_widget,
 )
 from pdf_doc_manager.ui.workers.async_runner import UiTaskSlot
@@ -397,6 +405,7 @@ class SettingsView(QWidget):
     database_restored = Signal()
     ai_check_finished = Signal(object)
     open_rename_tab_requested = Signal()
+    restart_for_update_requested = Signal()
 
     def __init__(
         self,
@@ -431,17 +440,43 @@ class SettingsView(QWidget):
         lbl.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
         root.addWidget(lbl)
 
-        # Group 1: Storage & System Info
-        gb_sys = QGroupBox("Lưu trữ & Chế độ chạy (Offline)")
+        # Group 1: Storage, Safe Data Persistence & Built-in GitHub Updater
+        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn & Cập nhật phần mềm (v1.2.0)")
         fs = QFormLayout(gb_sys)
         self.lbl_data_dir = QLabel()
         self.lbl_db_path = QLabel()
         self.lbl_portable = QLabel()
         for w in (self.lbl_data_dir, self.lbl_db_path, self.lbl_portable):
             w.setWordWrap(True)
+
+        storage_action_row = QHBoxLayout()
+        self.chk_use_local_appdata = QCheckBox(
+            "Lưu dữ liệu người dùng tại %LOCALAPPDATA%\\PDF_Document_Manager "
+            "(tự động di chuyển DB, config.json & playwright_profile — thay thế thư mục app không bao giờ mất dữ liệu)"
+        )
+        self.btn_migrate_storage = QPushButton("Áp dụng & Di chuyển dữ liệu")
+        storage_action_row.addWidget(self.chk_use_local_appdata, 1)
+        storage_action_row.addWidget(self.btn_migrate_storage)
+
+        update_row = QHBoxLayout()
+        self.btn_check_update = QPushButton("Kiểm tra & Cập nhật phiên bản mới")
+        self.btn_check_update.setProperty("primary", True)
+        self.btn_check_update.setToolTip(
+            "Truy vấn GitHub Releases (cuongqd85/PDF_Document_Manager), tải bản mới & giải nén bỏ qua portable_data/"
+        )
+        self.lbl_pre_mig_backup = QLabel(
+            "Tự động sao lưu CSDL trước mọi migration vào backups/documents_pre_v*.db (giữ 5 bản gần nhất)."
+        )
+        self.lbl_pre_mig_backup.setWordWrap(True)
+        self.lbl_pre_mig_backup.setStyleSheet("color: #475569; font-size: 9pt;")
+        update_row.addWidget(self.btn_check_update, 0)
+        update_row.addWidget(self.lbl_pre_mig_backup, 1)
+
         fs.addRow("Thư mục dữ liệu:", self.lbl_data_dir)
         fs.addRow("Tệp cơ sở dữ liệu:", self.lbl_db_path)
-        fs.addRow("Chế độ Portable:", self.lbl_portable)
+        fs.addRow("Chế độ lưu trữ:", self.lbl_portable)
+        fs.addRow("Bảo vệ dữ liệu:", storage_action_row)
+        fs.addRow("Cập nhật GitHub:", update_row)
         root.addWidget(gb_sys)
 
         # Group 2: OCR Engine (Windows Native OCR / Tesseract 5)
@@ -747,6 +782,11 @@ class SettingsView(QWidget):
         root.addWidget(gb_about)
 
         # Signals
+        self.btn_migrate_storage.clicked.connect(self._on_migrate_storage_clicked)
+        self.btn_check_update.clicked.connect(self._open_update_dialog)
+        self.about_donate_widget.restart_for_update_requested.connect(
+            self.restart_for_update_requested.emit
+        )
         self.btn_check_tess.clicked.connect(self._check_tesseract)
         self.btn_auto_provision_keys.clicked.connect(self._open_auto_key_wizard)
         self.btn_api_key_guide.clicked.connect(self._show_api_key_guide)
@@ -773,6 +813,14 @@ class SettingsView(QWidget):
         self.lbl_data_dir.setText(str(cfg.paths.base_dir))
         self.lbl_db_path.setText(str(cfg.paths.db_path))
         self.lbl_portable.setText("Bật (Portable)" if cfg.portable_mode else "Tắt (LocalAppData)")
+        local_dir = resolve_local_appdata_data_dir()
+        using_local_appdata = (
+            read_storage_preference_mode() == "localappdata"
+            or cfg.paths.base_dir.resolve() == local_dir
+        )
+        self.chk_use_local_appdata.blockSignals(True)
+        self.chk_use_local_appdata.setChecked(using_local_appdata)
+        self.chk_use_local_appdata.blockSignals(False)
 
         idx_eng = self.cmb_ocr_engine.findData((cfg.ocr.engine or "auto").strip().lower())
         self.cmb_ocr_engine.setCurrentIndex(max(0, idx_eng))
@@ -811,6 +859,47 @@ class SettingsView(QWidget):
         self._reload_custom_rules()
         self._reload_projects()
         self._reload_backup_info()
+
+    def _open_update_dialog(self) -> None:
+        dlg = AppUpdateDialog(updater=GitHubUpdater(), parent=self)
+        dlg.restart_requested.connect(self.restart_for_update_requested.emit)
+        dlg.exec()
+
+    def _on_migrate_storage_clicked(self) -> None:
+        if self._is_busy_provider is not None and self._is_busy_provider():
+            QMessageBox.warning(
+                self,
+                "Đang có tác vụ nền",
+                "Vui lòng đợi hoặc hủy tác vụ quét/OCR đang chạy trước khi di chuyển thư mục dữ liệu.",
+            )
+            return
+        to_local = self.chk_use_local_appdata.isChecked()
+        target_label = (
+            str(resolve_local_appdata_data_dir())
+            if to_local
+            else str((detect_project_root() / "portable_data").resolve())
+        )
+        reply = QMessageBox.question(
+            self,
+            "Xác nhận di chuyển dữ liệu người dùng",
+            f"Sao chép an toàn CSDL SQLite, config.json (API Key) và playwright_profile sang:\n"
+            f"{target_label}\n\n"
+            "Dữ liệu gốc vẫn được giữ làm dự phòng. Tiếp tục?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        res = migrate_user_data_storage(
+            self.settings_service.get_config(),
+            to_local_appdata=to_local,
+            db=self.settings_service.db,
+            app_root=detect_project_root(),
+        )
+        if res.ok:
+            QMessageBox.information(self, "Di chuyển dữ liệu thành công", res.message)
+        else:
+            QMessageBox.critical(self, "Lỗi di chuyển dữ liệu", res.message)
 
     def _sync_model_routing_ui(self) -> None:
         is_manual = str(self.cmb_ai_routing_mode.currentData() or AUTO_MODEL_ROUTING_MODE) == MANUAL_MODEL_ROUTING_MODE

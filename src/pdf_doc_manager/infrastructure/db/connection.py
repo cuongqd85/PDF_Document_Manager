@@ -22,10 +22,14 @@ class DatabaseManager:
         db_path: Path,
         config: DatabaseConfig | None = None,
         migrations_dir: Path | None = None,
+        backups_dir: Path | None = None,
     ) -> None:
         self.db_path = db_path.expanduser().resolve()
         self.config = config or DatabaseConfig()
-        self.migrator = MigrationRunner(migrations_dir=migrations_dir)
+        self.migrator = MigrationRunner(
+            migrations_dir=migrations_dir,
+            backups_dir=backups_dir,
+        )
         self._write_lock = threading.RLock()
         self._writer_conn: sqlite3.Connection | None = None
         self._read_lock = threading.RLock()
@@ -80,10 +84,10 @@ class DatabaseManager:
             )
 
     def initialize(self) -> list[str]:
-        """Initialize the database file, pragmas, migrations, and integrity checks."""
+        """Initialize the database file, pragmas, pre-migration backup, migrations, and integrity checks."""
         with self._write_lock:
             conn = self._get_writer_connection()
-            applied = self.migrator.apply_pending(conn)
+            applied = self.migrator.apply_pending(conn, db_path=self.db_path)
             self._ensure_performance_indexes(conn)
             if not self.check_fts5_support():
                 raise RuntimeError("SQLite FTS5 extension is required but unavailable.")

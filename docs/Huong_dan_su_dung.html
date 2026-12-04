@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Hướng dẫn sử dụng — PDF Document Manager v1.1.0</title>
+<title>Hướng dẫn sử dụng — PDF Document Manager v1.2.0</title>
 <style>
   :root {
     --navy: #1B3A5C;
@@ -251,9 +251,9 @@
 <body>
   <aside class="sidebar">
     <div class="brand">PDF Document Manager</div>
-    <div class="brand-sub">Phiên bản v1.1.0 • Ban QLDA &amp; Tài liệu Offline</div>
+    <div class="brand-sub">Phiên bản v1.2.0 • Multi-Project &amp; Auto-Update</div>
     <ul class="nav-list">
-      <li><a href="#tong-quan" class="active">1. Tổng quan v1.1.0 &amp; Phân loại kỹ thuật</a></li>
+      <li><a href="#tong-quan" class="active">1. Tổng quan v1.2.0 &amp; Đa dự án / Auto-Update</a></li>
       <li><a href="#cai-dat-multikey">2. Tự động tạo API Key &amp; Dynamic Router</a></li>
       <li><a href="#quet-giam-sat">3. Quét &amp; Giám sát tự động</a></li>
       <li><a href="#danh-muc-doi-ten">4. Danh mục, Tổng hợp AI &amp; Đổi tên Lưu trữ</a></li>
@@ -270,21 +270,29 @@
 
   <main class="content">
     <div class="hero">
-      <h1>Hướng dẫn sử dụng PDF Document Manager v1.1.0</h1>
-      <p>Phần mềm Windows Desktop Tiếng Việt chuyên dụng cho <strong>Ban Quản lý dự án (Ban QLDA)</strong> — kết hợp <strong>Dynamic Model Router</strong>, <strong>Tự động tạo nhiều API Key (Multi-Project)</strong>, <strong>Tổng hợp ý chính AI</strong>, <strong>Chuỗi Hỏi – Trả lời / Căn cứ</strong>, <strong>Lưu trữ 6 nhóm hồ sơ chuẩn Ban QLDA</strong> và <strong>100% Offline WinRT / Tesseract 5</strong>.</p>
+      <h1>Hướng dẫn sử dụng PDF Document Manager v1.2.0</h1>
+      <p>Phần mềm Windows Desktop Tiếng Việt chuyên dụng cho <strong>Ban Quản lý dự án (Ban QLDA)</strong> — kết hợp <strong>Cô lập đa Dự án &amp; Thông báo riêng theo từng Dự án</strong>, <strong>Cập nhật tự động qua GitHub Releases (giữ nguyên 100% dữ liệu)</strong>, <strong>Dynamic Model Router</strong>, <strong>Tự động tạo nhiều API Key (Multi-Project)</strong>, <strong>Tổng hợp ý chính AI</strong>, <strong>Chuỗi Hỏi – Trả lời / Căn cứ</strong> và <strong>100% Offline WinRT / Tesseract 5</strong>.</p>
       <div class="badges">
-        <span class="badge">v1.1.0 Ban QLDA Edition</span>
+        <span class="badge">v1.2.0 Multi-Project &amp; Auto-Update</span>
+        <span class="badge">Safe GitHub Updater &amp; Pre-Migration Backup</span>
+        <span class="badge">Per-Project Filter &amp; Notification Center</span>
         <span class="badge">Dynamic Model Router (Gemini 3.8 / 4)</span>
-        <span class="badge">Auto Multi-Project Key Wizard</span>
-        <span class="badge">Chuỗi Căn cứ &amp; Hỏi – Trả lời</span>
         <span class="badge">Lưu trữ 01_Phap_ly .. 06_GPMB</span>
       </div>
     </div>
 
     <section id="tong-quan">
-      <h2>1. Tổng quan nâng cấp v1.1.0 &amp; Phân loại Hồ sơ Kỹ thuật</h2>
-      <p><strong>PDF Document Manager v1.1.0</strong> mở rộng toàn diện cho quy trình vận hành thực tế của <strong>Ban Quản lý dự án đầu tư xây dựng</strong>: không chỉ trích xuất chuẩn văn bản hành chính theo Nghị định 30/2020/NĐ-CP mà còn phân loại chính xác 9+ loại hồ sơ kỹ thuật phi hành chính:</p>
+      <h2>1. Tổng quan nâng cấp v1.2.0 — Đa Dự án &amp; Cập nhật An toàn</h2>
+      <p><strong>PDF Document Manager v1.2.0</strong> bổ sung kiến trúc <strong>bảo toàn dữ liệu tuyệt đối khi nâng cấp</strong> và <strong>phân tách không gian làm việc / thông báo riêng cho từng Dự án</strong> bên cạnh bộ phân loại 9+ loại hồ sơ kỹ thuật xây dựng:</p>
       <div class="grid-2">
+        <div class="feat-card">
+          <strong>🔄 Cập nhật GitHub 1 chạm &amp; Bảo toàn 100% dữ liệu</strong>
+          Nút <strong>Kiểm tra &amp; Cập nhật phiên bản mới</strong> trong tab Cài đặt / Giới thiệu tự tải bản Portable mới và giải nén <strong>tuyệt đối bỏ qua <code>portable_data/</code></strong>; hỗ trợ di chuyển dữ liệu sang <code>%LOCALAPPDATA%\PDF_Document_Manager</code> và tự động sao lưu CSDL trước mọi migration vào <code>backups/documents_pre_v*.db</code> (giữ 5 bản gần nhất).
+        </div>
+        <div class="feat-card">
+          <strong>📂 Lọc tức thì theo Dự án &amp; Trung tâm Thông báo riêng</strong>
+          Gán <strong>Tên / Mã Dự án</strong> và công tắc thông báo riêng (<code>Mới / Hỏa tốc / Quá hạn SLA</code>) cho từng thư mục. Thanh chọn <strong>Dự án</strong> trên đỉnh cửa sổ lọc tức thì toàn bộ Dashboard, Danh mục, Review &amp; Đổi tên; thông báo khay hệ thống &amp; ngăn kéo <strong>Trung tâm Thông báo theo Dự án</strong> nhóm chặt theo từng dự án (VD: <code>[Dự án Cầu Cẩm Lý] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)</code>).
+        </div>
         <div class="feat-card">
           <strong>📐 Phân loại Hồ sơ Kỹ thuật &amp; Bản vẽ (BV)</strong>
           Nhận diện tự động <code>Hợp đồng (HĐ)</code>, <code>Phụ lục hợp đồng (PLHĐ)</code>, <code>Bản vẽ (BV)</code> (tự đọc khung tên góc dưới-phải bản vẽ khổ ngang lấy mã bản vẽ &amp; tên bản vẽ), <code>Chỉ dẫn kỹ thuật (CDKT)</code>, <code>Dự toán (DT)</code>, <code>HSMT/HSDT</code>, <code>BCKS/BCTT</code>, <code>BBNT</code>, <code>CO-CQ (CC)</code> và quy tắc tùy chỉnh (Custom Rules).

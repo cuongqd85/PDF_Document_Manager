@@ -64,6 +64,8 @@ class DashboardView(QWidget):
         self.stats_service = stats_service
         self._task_slot = UiTaskSlot(self)
         self._active_jobs_count = 0
+        self._scope_folder_id: int | None = None
+        self._scope_label: str | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -83,7 +85,14 @@ class DashboardView(QWidget):
         top_bar = QHBoxLayout()
         lbl_h1 = QLabel("Tổng quan hệ thống")
         lbl_h1.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
+        self.lbl_scope_badge = QLabel("")
+        self.lbl_scope_badge.setStyleSheet(
+            "background-color: #DBEAFE; color: #1E40AF; border: 1px solid #93C5FD; "
+            "border-radius: 10px; padding: 2px 10px; font-weight: 600;"
+        )
+        self.lbl_scope_badge.setVisible(False)
         top_bar.addWidget(lbl_h1)
+        top_bar.addWidget(self.lbl_scope_badge)
         top_bar.addStretch(1)
 
         self.btn_add_folder = QPushButton("+ Thêm thư mục quét")
@@ -313,12 +322,31 @@ class DashboardView(QWidget):
                     item.setData(Qt.ItemDataRole.UserRole, doc.id)
                 self.list_recent.addItem(item)
 
+    def set_scope_folder_id(
+        self,
+        folder_id: int | None,
+        project_label: str | None = None,
+    ) -> None:
+        """Dynamically filter Dashboard KPIs, charts & recent docs to a specific project folder (no rescan)."""
+        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+        self._scope_label = project_label
+        if self._scope_folder_id is not None and project_label:
+            self.lbl_scope_badge.setText(f"Phạm vi: {project_label}")
+            self.lbl_scope_badge.setVisible(True)
+        else:
+            self.lbl_scope_badge.setVisible(False)
+
     def refresh(self) -> None:
+        scope_fid = self._scope_folder_id
+
+        def _work() -> DashboardStats:
+            return self.stats_service.get_dashboard_stats(folder_id=scope_fid)
+
         def _on_done(s: DashboardStats) -> None:
             self.apply_stats(s)
             self.stats_loaded.emit(s)
 
-        self._task_slot.submit(self.stats_service.get_dashboard_stats, _on_done)
+        self._task_slot.submit(_work, _on_done)
 
     def _on_recent_activated(self, item: QListWidgetItem) -> None:
         doc_id = item.data(Qt.ItemDataRole.UserRole)

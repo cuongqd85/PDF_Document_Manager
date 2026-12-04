@@ -19,6 +19,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -49,16 +50,23 @@ from pdf_doc_manager.application.folder_watcher_service import (
 from pdf_doc_manager.application.notification_service import (
     CompletionAlertPayload,
     NotificationService,
+    ProjectNotificationItem,
     QuotaExhaustedPayload,
     QuotaKeySwitchPayload,
+    build_project_notifications,
     get_default_notification_service,
+    scan_overdue_sla_notifications,
 )
 from pdf_doc_manager.application.review_service import ReviewService
 from pdf_doc_manager.application.search_service import SearchService
 from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.application.stats_service import DashboardStats, StatsService
 from pdf_doc_manager.config import RENAME_MODE_MANUAL, AppConfig
-from pdf_doc_manager.constants import APP_NAME, APP_VERSION
+from pdf_doc_manager.constants import (
+    APP_NAME,
+    APP_VERSION,
+    REPLY_STATUS_OVERDUE,
+)
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
 from pdf_doc_manager.ui.views.about_view import create_about_donate_widget
@@ -76,6 +84,9 @@ from pdf_doc_manager.ui.views.settings_view import (
 )
 from pdf_doc_manager.ui.views.statistics_view import StatisticsView
 from pdf_doc_manager.ui.widgets.job_progress_panel import JobProgressPanel
+from pdf_doc_manager.ui.widgets.notification_drawer import (
+    ProjectNotificationCenterDrawer,
+)
 from pdf_doc_manager.ui.widgets.pdf_viewer import (
     MAX_PDF_PAGE_CACHE_SIZE,
     LruPdfPageImageCache,
@@ -119,6 +130,7 @@ class MainWindow(QMainWindow):
     _completion_alert_signal = Signal(object)
     _quota_key_switch_signal = Signal(object)
     _quota_exhausted_signal = Signal(object)
+    _project_notifications_signal = Signal(list)
 
     IDX_DASHBOARD = 0
     IDX_DOCUMENTS = 1
@@ -147,6 +159,9 @@ class MainWindow(QMainWindow):
         )
         self._multi_key_onboarding_shown = False
         self._last_tray_alert_kind = "completion"
+        self._last_tray_project_alert: ProjectNotificationItem | None = None
+        self._tray_toast_history: list[tuple[str, str]] = []
+        self._active_folder_scope_id: int | None = None
         self._job_started_perf: float | None = None
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
@@ -202,6 +217,9 @@ class MainWindow(QMainWindow):
         self.notification_service.all_api_keys_exhausted.connect(
             self._quota_exhausted_signal.emit
         )
+        self.notification_service.project_notifications_emitted.connect(
+            self._project_notifications_signal.emit
+        )
         self.pdf_page_cache = LruPdfPageImageCache(MAX_PDF_PAGE_CACHE_SIZE)
         self._pending_rename_recommendations: list[RenamePreviewItem] = []
         self.auto_popup_rename_on_new: bool = False
@@ -213,25 +231,55 @@ class MainWindow(QMainWindow):
         main_v.setContentsMargins(0, 0, 0, 0)
         main_v.setSpacing(0)
 
-        # 1. Header bar
+        # 1. Header bar (with prominent Project / Folder Filter Selector & Notification Center Bell)
         header = QFrame()
         header.setObjectName("TopHeader")
-        header.setFixedHeight(50)
+        header.setFixedHeight(52)
         hl = QHBoxLayout(header)
         hl.setContentsMargins(14, 6, 14, 6)
+        hl.setSpacing(10)
 
         lbl_app = QLabel("PDF DOCUMENT MANAGER")
         lbl_app.setObjectName("AppTitle")
+
+        lbl_scope = QLabel("Dự án:")
+        lbl_scope.setStyleSheet("color: #CBD5E1; font-weight: 600;")
+        self.cmb_project_scope = QComboBox()
+        self.cmb_project_scope.setObjectName("ProjectScopeSelector")
+        self.cmb_project_scope.setMinimumWidth(220)
+        self.cmb_project_scope.setMaximumWidth(300)
+        self.cmb_project_scope.setToolTip(
+            "Lọc nhanh toàn bộ Dashboard, Danh mục, Review & Đổi tên theo Dự án / Thư mục (không cần quét lại file)"
+        )
+        self.cmb_project_scope.addItem("📁 Tất cả dự án", None)
+
         self.txt_global_search = QLineEdit()
         self.txt_global_search.setPlaceholderText("Tìm nhanh FTS5 (Ctrl+K)...")
-        self.txt_global_search.setFixedWidth(290)
+        self.txt_global_search.setFixedWidth(250)
+
+        self.btn_notification_center = QPushButton("🔔 Thông báo (0)")
+        self.btn_notification_center.setObjectName("NotificationCenterButton")
+        self.btn_notification_center.setToolTip(
+            "Mở Trung tâm Thông báo theo Dự án (nhóm riêng từng dự án / thư mục)"
+        )
+        self.btn_notification_center.setStyleSheet(
+            "QPushButton#NotificationCenterButton {"
+            "  background-color: #1E4E79; color: #FFFFFF; border: 1px solid #3B82F6; "
+            "  border-radius: 5px; padding: 4px 10px; font-weight: 600;"
+            "}"
+            "QPushButton#NotificationCenterButton:hover { background-color: #2563EB; }"
+        )
+
         self.lbl_header_status = QLabel("Offline | Sẵn sàng")
         self.lbl_header_status.setObjectName("HeaderStatus")
 
         hl.addWidget(lbl_app)
+        hl.addSpacing(8)
+        hl.addWidget(lbl_scope)
+        hl.addWidget(self.cmb_project_scope)
         hl.addStretch(1)
         hl.addWidget(self.txt_global_search)
-        hl.addSpacing(12)
+        hl.addWidget(self.btn_notification_center)
         hl.addWidget(self.lbl_header_status)
         main_v.addWidget(header)
 
@@ -359,6 +407,12 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(view)
 
         body.addWidget(self.stack, 1)
+
+        # Collapsible right-side Project Notification Center Drawer
+        self.notification_drawer = ProjectNotificationCenterDrawer(self)
+        self.notification_drawer.setVisible(False)
+        body.addWidget(self.notification_drawer)
+
         main_v.addLayout(body, 1)
 
         # 3. Bottom Job Progress Panel
@@ -377,6 +431,8 @@ class MainWindow(QMainWindow):
 
         self._init_system_tray()
         self._wire_signals()
+        self.refresh_project_scope_options()
+        self._load_persisted_notifications()
         self.stack.setCurrentIndex(self.IDX_DASHBOARD)
         self.nav_buttons[self.IDX_DASHBOARD].setChecked(True)
         self.refresh_all_data()
@@ -400,6 +456,14 @@ class MainWindow(QMainWindow):
     def _wire_signals(self) -> None:
         self.nav_group.idClicked.connect(self.navigate_to)
         self.txt_global_search.returnPressed.connect(self._on_global_search)
+        self.cmb_project_scope.currentIndexChanged.connect(self._on_project_scope_changed)
+        self.btn_notification_center.clicked.connect(self.toggle_notification_drawer)
+        self.notification_drawer.close_requested.connect(
+            lambda: self.notification_drawer.setVisible(False)
+        )
+        self.notification_drawer.notification_selected.connect(self.open_project_notification)
+        self.notification_drawer.mark_all_read_requested.connect(self.mark_all_project_notifications_read)
+        self.notification_drawer.scan_sla_requested.connect(self.scan_and_notify_overdue_sla)
 
         # Dashboard & Statistics share KPI sync with status bar
         self.dashboard_view.stats_loaded.connect(self._apply_status_bar_stats)
@@ -473,11 +537,13 @@ class MainWindow(QMainWindow):
         self.settings_view.open_rename_tab_requested.connect(
             lambda: self.navigate_to(self.IDX_RENAME)
         )
+        self.settings_view.restart_for_update_requested.connect(self.quit_application)
         self._watched_file_signal.connect(self._on_watched_file_processed)
         self.watcher_batch_completed.connect(self._on_watcher_batch_completed)
         self._completion_alert_signal.connect(self._on_completion_notified)
         self._quota_key_switch_signal.connect(self._on_quota_key_rotated)
         self._quota_exhausted_signal.connect(self._on_quota_exhausted)
+        self._project_notifications_signal.connect(self._on_project_notifications_emitted)
 
         # JobManager signals (coalesced at 300ms via self._progress_timer)
         self.job_panel.pause_toggled.connect(self._on_pause_toggled)
@@ -525,8 +591,165 @@ class MainWindow(QMainWindow):
             btn.setChecked(True)
         self._reload_tab_async(index)
 
+    def refresh_project_scope_options(self) -> None:
+        """Reload top-bar Project / Folder scope selector from SQLite without rescanning files."""
+        folders = self.folder_service.list_folders()
+        cur_id = self._active_folder_scope_id
+        self.cmb_project_scope.blockSignals(True)
+        self.cmb_project_scope.clear()
+        self.cmb_project_scope.addItem("📁 Tất cả dự án", None)
+        for fld in folders:
+            if fld.id is not None:
+                self.cmb_project_scope.addItem(f"📂 {fld.effective_project_label}", fld.id)
+        idx = self.cmb_project_scope.findData(cur_id)
+        if idx >= 0:
+            self.cmb_project_scope.setCurrentIndex(idx)
+        else:
+            self.cmb_project_scope.setCurrentIndex(0)
+            self._active_folder_scope_id = None
+        self.cmb_project_scope.blockSignals(False)
+
+    def active_folder_scope_id(self) -> int | None:
+        return self._active_folder_scope_id
+
+    def set_project_scope(self, folder_id: int | None, *, reload_active: bool = True) -> None:
+        """Dynamically switch Project/Folder scope across Dashboard, Documents, Review, Rename & Statistics."""
+        target = int(folder_id) if folder_id is not None else None
+        self.refresh_project_scope_options()
+        idx = self.cmb_project_scope.findData(target)
+        if idx < 0:
+            target = None
+            idx = 0
+        self.cmb_project_scope.blockSignals(True)
+        self.cmb_project_scope.setCurrentIndex(idx)
+        self.cmb_project_scope.blockSignals(False)
+        self._apply_project_scope(target, reload_active=reload_active)
+
+    def _on_project_scope_changed(self, _index: int) -> None:
+        chosen = self.cmb_project_scope.currentData()
+        folder_id = int(chosen) if isinstance(chosen, int) else None
+        self._apply_project_scope(folder_id, reload_active=True)
+
+    def _apply_project_scope(self, folder_id: int | None, *, reload_active: bool = True) -> None:
+        self._active_folder_scope_id = folder_id
+        project_label: str | None = None
+        if folder_id is not None:
+            fld = self.folder_service.folder_repo.get_by_id(folder_id)
+            project_label = fld.effective_project_label if fld is not None else f"Thư mục #{folder_id}"
+
+        self.dashboard_view.set_scope_folder_id(folder_id, project_label=project_label)
+        self.documents_view.set_scope_folder_id(folder_id)
+        self.review_view.set_scope_folder_id(folder_id)
+        self.rename_view.set_scope_folder_id(folder_id)
+        self.statistics_view.set_scope_folder_id(folder_id)
+
+        self._dirty_tabs.update(
+            {
+                self.IDX_DASHBOARD,
+                self.IDX_DOCUMENTS,
+                self.IDX_REVIEW,
+                self.IDX_RENAME,
+                self.IDX_STATS,
+            }
+        )
+        if reload_active:
+            cur = self.stack.currentIndex()
+            self._reload_tab_async(cur)
+            if cur not in (self.IDX_DASHBOARD, self.IDX_STATS):
+                scope_fid = self._active_folder_scope_id
+                self._kpi_slot.submit(
+                    lambda: self.stats_service.get_dashboard_stats(folder_id=scope_fid),
+                    self._apply_status_bar_stats,
+                )
+
+    def _load_persisted_notifications(self) -> None:
+        persisted = self.notification_service.load_persisted_project_notifications(self.db, limit=50)
+        self.notification_drawer.set_notifications(persisted)
+        self._update_notification_badge()
+
+    def _update_notification_badge(self) -> None:
+        unread = self.notification_drawer.unread_count()
+        self.btn_notification_center.setText(f"🔔 Thông báo ({unread})")
+        if unread > 0:
+            self.btn_notification_center.setStyleSheet(
+                "QPushButton#NotificationCenterButton {"
+                "  background-color: #DC2626; color: #FFFFFF; border: 1px solid #FCA5A5; "
+                "  border-radius: 5px; padding: 4px 10px; font-weight: 700;"
+                "}"
+                "QPushButton#NotificationCenterButton:hover { background-color: #B91C1C; }"
+            )
+        else:
+            self.btn_notification_center.setStyleSheet(
+                "QPushButton#NotificationCenterButton {"
+                "  background-color: #1E4E79; color: #FFFFFF; border: 1px solid #3B82F6; "
+                "  border-radius: 5px; padding: 4px 10px; font-weight: 600;"
+                "}"
+                "QPushButton#NotificationCenterButton:hover { background-color: #2563EB; }"
+            )
+
+    def toggle_notification_drawer(self) -> None:
+        self.notification_drawer.setVisible(not self.notification_drawer.isVisible())
+
+    def mark_all_project_notifications_read(self) -> None:
+        self.notification_service.mark_all_notifications_read(self.db)
+        self.notification_drawer.mark_all_read()
+        self._update_notification_badge()
+
+    def scan_and_notify_overdue_sla(self) -> list[ProjectNotificationItem]:
+        alerts = scan_overdue_sla_notifications(self.db)
+        if alerts:
+            self.notification_service.notify_project_alerts(alerts, db=self.db)
+        return alerts
+
+    def _on_project_notifications_emitted(self, items: list[object]) -> None:
+        valid = [it for it in items if isinstance(it, ProjectNotificationItem)]
+        if not valid:
+            return
+        self.notification_drawer.add_notifications(valid)
+        self._update_notification_badge()
+        # Emit separate Windows System Tray toast notifications strictly per Project / Folder
+        for it in valid:
+            self._last_tray_alert_kind = "project_notification"
+            self._last_tray_project_alert = it
+            self.notify_tray(it.format_toast_title(), it.format_toast_message(), 5500)
+
+    def open_project_notification(self, item: object) -> None:
+        """Restore window, switch Project scope to `item.folder_id`, and filter directly to new/urgent/overdue items."""
+        if not isinstance(item, ProjectNotificationItem):
+            return
+        self.restore_from_tray()
+        if item.notification_id is not None:
+            self.notification_service.mark_notification_read(self.db, item.notification_id)
+        self.notification_drawer.mark_item_read(item)
+        self._update_notification_badge()
+
+        # Scope top-bar selector directly to this project folder
+        self.set_project_scope(item.folder_id, reload_active=False)
+
+        preset: dict[str, object] = {}
+        if item.folder_id is not None:
+            preset["folder_id"] = item.folder_id
+        if item.overdue_count > 0 and item.new_docs_count == 0:
+            # Open Review & Correspondence view filtered directly to this project's overdue docs
+            self.stack.setCurrentIndex(self.IDX_REVIEW)
+            btn = self.nav_buttons.get(self.IDX_REVIEW)
+            if btn:
+                btn.setChecked(True)
+            self._dirty_tabs.discard(self.IDX_REVIEW)
+            self.review_view.apply_notification_filter(
+                folder_id=item.folder_id,
+                reply_status=REPLY_STATUS_OVERDUE,
+                show_all_docs=True,
+            )
+            return
+
+        if item.urgent_count > 0 and item.new_docs_count == 0:
+            preset["urgency_level"] = "Hỏa tốc" if item.hoa_toc_count > 0 else "Khẩn"
+        self._open_catalog_with_preset(preset)
+
     def refresh_all_data(self) -> None:
         """Mark background tabs dirty and reload only the active tab + KPI summary on QThreadPool."""
+        self.refresh_project_scope_options()
         self.documents_view.mark_filter_options_dirty()
         self._dirty_tabs.update(
             {
@@ -541,12 +764,14 @@ class MainWindow(QMainWindow):
         cur = self.stack.currentIndex()
         self._reload_tab_async(cur)
         if cur not in (self.IDX_DASHBOARD, self.IDX_STATS):
+            scope_fid = self._active_folder_scope_id
             self._kpi_slot.submit(
-                self.stats_service.get_dashboard_stats,
+                lambda: self.stats_service.get_dashboard_stats(folder_id=scope_fid),
                 self._apply_status_bar_stats,
             )
 
     def _on_data_mutated(self) -> None:
+        self.refresh_project_scope_options()
         self.documents_view.mark_filter_options_dirty()
         self._dirty_tabs.update(
             {
@@ -561,8 +786,9 @@ class MainWindow(QMainWindow):
         if cur in self._dirty_tabs:
             self._reload_tab_async(cur)
         if cur not in (self.IDX_DASHBOARD, self.IDX_STATS):
+            scope_fid = self._active_folder_scope_id
             self._kpi_slot.submit(
-                self.stats_service.get_dashboard_stats,
+                lambda: self.stats_service.get_dashboard_stats(folder_id=scope_fid),
                 self._apply_status_bar_stats,
             )
 
@@ -873,6 +1099,8 @@ class MainWindow(QMainWindow):
         v.setContentsMargins(14, 14, 14, 14)
         v.setSpacing(10)
         about_widget, _ = create_about_donate_widget(dlg)
+        about_widget.restart_for_update_requested.connect(dlg.accept)
+        about_widget.restart_for_update_requested.connect(self.quit_application)
         v.addWidget(about_widget)
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
@@ -940,6 +1168,9 @@ class MainWindow(QMainWindow):
         self.refresh_all_data()
 
     def notify_tray(self, title: str, message: str, duration_ms: int = 4000) -> None:
+        self._tray_toast_history.append((title, message))
+        if len(self._tray_toast_history) > 50:
+            self._tray_toast_history = self._tray_toast_history[-50:]
         if self.config.tray.enabled and self.config.tray.show_notifications and self.tray_icon.isVisible():
             self.tray_icon.showMessage(
                 title,
@@ -1103,6 +1334,14 @@ class MainWindow(QMainWindow):
             self._last_tray_alert_kind = "completion"
             self.open_settings_api_keys()
             return
+        if (
+            self._last_tray_alert_kind == "project_notification"
+            and self._last_tray_project_alert is not None
+        ):
+            alert = self._last_tray_project_alert
+            self._last_tray_alert_kind = "completion"
+            self.open_project_notification(alert)
+            return
         if self._pending_rename_recommendations:
             self.open_rename_recommendation_dialog()
 
@@ -1151,28 +1390,49 @@ class MainWindow(QMainWindow):
                 self._pending_rename_recommendations = list(existing_by_id.values())
                 self._sync_rename_recommendation_banners()
 
-        rec_suffix = (
-            f" • Kiến nghị đổi tên {len(new_recs)} tệp" if new_recs else ""
-        )
-        if len(unique_ids) == 1:
-            detail = self.doc_service.get_document_detail(unique_ids[0])
-            if detail is not None:
-                doc = detail.document
-                num_txt = f" ({doc.doc_number})" if doc.doc_number else ""
-                self.notify_tray(
-                    "Đã tự động nạp văn bản mới",
-                    f"{doc.file_name}{num_txt}{rec_suffix}",
-                )
+        # Build per-project grouped notifications (avoiding a merged global count across projects)
+        # Note: FolderWatcherService may have already emitted via `project_notifications_emitted`;
+        # if triggered directly via signal in UI/tests without prior emission, dispatch per-project alerts now.
+        project_alerts = build_project_notifications(self.db, unique_ids)
+        if project_alerts:
+            recent_pool = (
+                self.notification_drawer.get_notifications()[: len(project_alerts) + 4]
+                + self.notification_service.project_notification_history[: len(project_alerts) + 4]
+            )
+            recent_sigs = {
+                (it.folder_id, tuple(it.document_ids))
+                for it in recent_pool
+            }
+            fresh_alerts = [
+                it
+                for it in project_alerts
+                if (it.folder_id, tuple(it.document_ids)) not in recent_sigs
+            ]
+            if fresh_alerts:
+                self.notification_service.notify_project_alerts(fresh_alerts, db=self.db)
+        else:
+            rec_suffix = (
+                f" • Kiến nghị đổi tên {len(new_recs)} tệp" if new_recs else ""
+            )
+            if len(unique_ids) == 1:
+                detail = self.doc_service.get_document_detail(unique_ids[0])
+                if detail is not None:
+                    doc = detail.document
+                    num_txt = f" ({doc.doc_number})" if doc.doc_number else ""
+                    self.notify_tray(
+                        "Đã tự động nạp văn bản mới",
+                        f"{doc.file_name}{num_txt}{rec_suffix}",
+                    )
+                else:
+                    self.notify_tray(
+                        "Đã tự động nạp văn bản mới",
+                        f"1 văn bản mới đã được cập nhật vào danh mục{rec_suffix}",
+                    )
             else:
                 self.notify_tray(
                     "Đã tự động nạp văn bản mới",
-                    f"1 văn bản mới đã được cập nhật vào danh mục{rec_suffix}",
+                    f"Đã nạp {len(unique_ids)} văn bản mới vào danh mục{rec_suffix}",
                 )
-        else:
-            self.notify_tray(
-                "Đã tự động nạp văn bản mới",
-                f"Đã nạp {len(unique_ids)} văn bản mới vào danh mục{rec_suffix}",
-            )
 
         if new_recs and self.auto_popup_rename_on_new:
             QTimer.singleShot(0, self.open_rename_recommendation_dialog)
@@ -1210,6 +1470,9 @@ class MainWindow(QMainWindow):
         )
         self.notification_service.all_api_keys_exhausted.disconnect(
             self._quota_exhausted_signal.emit
+        )
+        self.notification_service.project_notifications_emitted.disconnect(
+            self._project_notifications_signal.emit
         )
         self._kpi_slot.shutdown()
         self.dashboard_view.shutdown_async()

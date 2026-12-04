@@ -54,12 +54,12 @@ class StatsService:
         self.folder_repo = FolderRepository(db)
         self.job_repo = JobRepository(db)
 
-    def get_dashboard_stats(self) -> DashboardStats:
-        raw = self.doc_repo.get_statistics()
+    def get_dashboard_stats(self, folder_id: int | None = None) -> DashboardStats:
+        raw = self.doc_repo.get_statistics(folder_id=folder_id)
         by_review = raw["by_review_status"]
         by_pdf = raw["by_pdf_type"]
         folders = self.folder_repo.list_all()
-        recent_jobs = self.job_repo.list_jobs(limit=15)
+        recent_jobs = self.job_repo.list_jobs(folder_id=folder_id, limit=15)
 
         total_docs = raw["total_docs"]
         extracted_docs = raw["extracted_docs"]
@@ -89,7 +89,7 @@ class StatsService:
             pdf_hybrid_docs=by_pdf.get(PdfType.HYBRID.value, 0),
             duplicate_docs=raw["duplicate_docs"],
             total_projects=raw["total_projects"],
-            total_folders=len(folders),
+            total_folders=1 if folder_id is not None else len(folders),
             by_review_status=by_review,
             by_pdf_type=by_pdf,
             by_sync_state=raw["by_sync_state"],

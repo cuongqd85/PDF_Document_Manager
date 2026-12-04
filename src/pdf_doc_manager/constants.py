@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v1.1.0."""
+"""Application-wide constants for PDF Document Manager v1.2.0."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -134,6 +134,15 @@ META_NEEDS_REEXTRACT_KEY = "_needs_reextract"
 PORTABLE_FLAG_FILENAME = "portable.flag"
 PORTABLE_ENV_VAR = "PDF_DOC_MANAGER_PORTABLE"
 DATA_DIR_ENV_VAR = "PDF_DOC_MANAGER_DATA_DIR"
+LOCAL_APPDATA_APP_DIR_NAME = "PDF_Document_Manager"
+STORAGE_PREFERENCE_FILENAME = "storage_preference.json"
+PRE_MIGRATION_BACKUP_RETENTION = 5
+
+GITHUB_REPO_OWNER = "cuongqd85"
+GITHUB_REPO_NAME = "PDF_Document_Manager"
+GITHUB_LATEST_RELEASE_URL = (
+    f"https://api.github.com/repos/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}/releases/latest"
+)
 
 DEFAULT_DB_FILENAME = "pdf_doc_manager.db"
 DEFAULT_CONFIG_FILENAME = "config.json"

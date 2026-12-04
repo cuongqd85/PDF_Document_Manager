@@ -165,10 +165,11 @@ def test_ui_layer_has_no_direct_sqlite_imports() -> None:
 def test_project_is_100_percent_offline_no_network_imports() -> None:
     src_root = Path(__file__).resolve().parents[2] / "src" / "pdf_doc_manager"
     ai_dir = src_root / "infrastructure" / "ai"
+    updater_file = src_root / "core" / "updater.py"
     forbidden = ("requests", "httpx", "aiohttp", "urllib.request", "urllib3", "socket")
     for py_file in src_root.rglob("*.py"):
-        # Optional P1-B Gemini Vision API client lives strictly under infrastructure/ai/
-        if ai_dir in py_file.parents:
+        # Optional Gemini Vision AI client & explicit user-triggered GitHub Releases updater
+        if ai_dir in py_file.parents or py_file.resolve() == updater_file.resolve():
             continue
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):

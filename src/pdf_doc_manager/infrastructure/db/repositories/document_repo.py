@@ -1905,61 +1905,88 @@ class DocumentRepository:
                 ),
             )
 
-    def get_statistics(self) -> dict[str, Any]:
-        """Compute real SQLite aggregations for Dashboard and Statistics screens."""
+    def get_statistics(self, folder_id: int | None = None) -> dict[str, Any]:
+        """Compute real SQLite aggregations for Dashboard and Statistics screens (optionally scoped to `folder_id`)."""
+        params: tuple[Any, ...] = (int(folder_id),) if folder_id is not None else ()
+        where_d = "WHERE folder_id = ?" if folder_id is not None else ""
+        where_d_alias = "WHERE d.folder_id = ?" if folder_id is not None else ""
+        and_d = "AND folder_id = ?" if folder_id is not None else ""
+
         with self.db.read_connection() as conn:
-            total_docs = int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+            total_docs = int(
+                conn.execute(f"SELECT COUNT(*) FROM documents {where_d}", params).fetchone()[0]
+            )
             extracted_docs = int(
-                conn.execute("SELECT COUNT(*) FROM documents WHERE content_extracted_at IS NOT NULL").fetchone()[0]
+                conn.execute(
+                    f"SELECT COUNT(*) FROM documents WHERE content_extracted_at IS NOT NULL {and_d}",
+                    params,
+                ).fetchone()[0]
             )
             ocr_done_docs = int(
-                conn.execute("SELECT COUNT(*) FROM documents WHERE ocr_pages_count > 0").fetchone()[0]
+                conn.execute(
+                    f"SELECT COUNT(*) FROM documents WHERE ocr_pages_count > 0 {and_d}",
+                    params,
+                ).fetchone()[0]
             )
             needs_ocr_docs = int(
-                conn.execute("SELECT COUNT(*) FROM documents WHERE needs_ocr = 1").fetchone()[0]
+                conn.execute(
+                    f"SELECT COUNT(*) FROM documents WHERE needs_ocr = 1 {and_d}",
+                    params,
+                ).fetchone()[0]
             )
             duplicate_docs = int(
-                conn.execute("SELECT COUNT(*) FROM documents WHERE is_duplicate_content = 1").fetchone()[0]
+                conn.execute(
+                    f"SELECT COUNT(*) FROM documents WHERE is_duplicate_content = 1 {and_d}",
+                    params,
+                ).fetchone()[0]
             )
-            total_projects = int(conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0])
+            if folder_id is not None:
+                total_projects = 1
+            else:
+                proj_cnt = int(conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0])
+                folder_cnt = int(
+                    conn.execute("SELECT COUNT(*) FROM watched_folders WHERE is_active = 1").fetchone()[0]
+                )
+                total_projects = max(proj_cnt, folder_cnt) if proj_cnt == 0 else proj_cnt
 
-            def _group_counts(sql: str) -> list[tuple[str, int]]:
+            def _group_counts(sql: str, q_params: tuple[Any, ...] = params) -> list[tuple[str, int]]:
                 return [
                     (str(r[0]), int(r[1]))
-                    for r in conn.execute(sql).fetchall()
+                    for r in conn.execute(sql, q_params).fetchall()
                 ]
 
             by_review = dict(
-                _group_counts("SELECT review_status, COUNT(*) FROM documents GROUP BY review_status")
+                _group_counts(f"SELECT review_status, COUNT(*) FROM documents {where_d} GROUP BY review_status")
             )
             by_pdf_type = dict(
-                _group_counts("SELECT pdf_type, COUNT(*) FROM documents GROUP BY pdf_type")
+                _group_counts(f"SELECT pdf_type, COUNT(*) FROM documents {where_d} GROUP BY pdf_type")
             )
             by_sync_state = dict(
-                _group_counts("SELECT file_sync_state, COUNT(*) FROM documents GROUP BY file_sync_state")
+                _group_counts(f"SELECT file_sync_state, COUNT(*) FROM documents {where_d} GROUP BY file_sync_state")
             )
             by_doc_type = _group_counts(
-                "SELECT COALESCE(NULLIF(TRIM(doc_type), ''), 'Chưa phân loại'), COUNT(*) FROM documents GROUP BY 1 ORDER BY 2 DESC"
+                f"SELECT COALESCE(NULLIF(TRIM(doc_type), ''), 'Chưa phân loại'), COUNT(*) FROM documents {where_d} GROUP BY 1 ORDER BY 2 DESC"
             )
             by_project = _group_counts(
-                "SELECT COALESCE(p.name, 'Chưa gán dự án'), COUNT(*) FROM documents d LEFT JOIN projects p ON p.id = d.project_id GROUP BY 1 ORDER BY 2 DESC"
+                f"SELECT COALESCE(p.name, 'Chưa gán dự án'), COUNT(*) FROM documents d LEFT JOIN projects p ON p.id = d.project_id {where_d_alias} GROUP BY 1 ORDER BY 2 DESC"
             )
             by_issuer = _group_counts(
-                "SELECT COALESCE(NULLIF(TRIM(issuer_name), ''), 'Chưa xác định'), COUNT(*) FROM documents GROUP BY 1 ORDER BY 2 DESC LIMIT 15"
+                f"SELECT COALESCE(NULLIF(TRIM(issuer_name), ''), 'Chưa xác định'), COUNT(*) FROM documents {where_d} GROUP BY 1 ORDER BY 2 DESC LIMIT 15"
             )
             by_group = _group_counts(
-                "SELECT COALESCE(NULLIF(TRIM(document_group), ''), 'Chưa phân nhóm'), COUNT(*) FROM documents GROUP BY 1 ORDER BY 2 DESC"
+                f"SELECT COALESCE(NULLIF(TRIM(document_group), ''), 'Chưa phân nhóm'), COUNT(*) FROM documents {where_d} GROUP BY 1 ORDER BY 2 DESC"
             )
             by_year = _group_counts(
-                "SELECT COALESCE(NULLIF(SUBSTR(issue_date, 1, 4), ''), 'Không rõ'), COUNT(*) FROM documents GROUP BY 1 ORDER BY 1 DESC"
+                f"SELECT COALESCE(NULLIF(SUBSTR(issue_date, 1, 4), ''), 'Không rõ'), COUNT(*) FROM documents {where_d} GROUP BY 1 ORDER BY 1 DESC"
             )
             by_month = _group_counts(
-                "SELECT SUBSTR(issue_date, 1, 7) AS ym, COUNT(*) FROM documents WHERE issue_date IS NOT NULL AND LENGTH(issue_date) >= 7 GROUP BY ym ORDER BY ym DESC LIMIT 12"
+                f"SELECT SUBSTR(issue_date, 1, 7) AS ym, COUNT(*) FROM documents WHERE issue_date IS NOT NULL AND LENGTH(issue_date) >= 7 {and_d} GROUP BY ym ORDER BY ym DESC LIMIT 12"
             )
             by_month.reverse()
 
             recent_rows = conn.execute(
-                "SELECT * FROM documents ORDER BY updated_at DESC, id DESC LIMIT 10"
+                f"SELECT * FROM documents {where_d} ORDER BY updated_at DESC, id DESC LIMIT 10",
+                params,
             ).fetchall()
 
             return {

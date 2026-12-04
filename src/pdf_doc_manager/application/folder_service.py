@@ -68,21 +68,55 @@ class FolderService:
         *,
         display_name: str | None = None,
         default_project_id: int | None = None,
+        project_name: str | None = None,
+        project_code: str | None = None,
+        notify_new_docs: bool = True,
+        notify_urgent: bool = True,
+        notify_overdue_sla: bool = True,
         watch_realtime: bool = True,
     ) -> WatchedFolder:
         resolved = folder_path.expanduser().resolve()
         is_gdrive = detect_google_drive_path(resolved)
+        base_label = display_name or project_name or resolved.name or str(resolved)
         return self.folder_repo.ensure_folder(
             WatchedFolder(
                 path=str(resolved),
-                display_name=display_name or resolved.name or str(resolved),
+                display_name=base_label,
                 default_project_id=default_project_id,
+                project_name=project_name or base_label,
+                project_code=project_code,
+                notify_new_docs=notify_new_docs,
+                notify_urgent=notify_urgent,
+                notify_overdue_sla=notify_overdue_sla,
                 is_active=True,
                 watch_realtime=watch_realtime,
                 is_google_drive=is_gdrive,
                 google_drive_mode="STREAM" if is_gdrive else "UNKNOWN",
             )
         )
+
+    def update_folder_project_settings(
+        self,
+        folder_id: int,
+        *,
+        project_name: str,
+        project_code: str | None = None,
+        notify_new_docs: bool = True,
+        notify_urgent: bool = True,
+        notify_overdue_sla: bool = True,
+    ) -> WatchedFolder:
+        """Update a watched folder's associated Project Name/Code and per-folder notification toggles."""
+        return self.folder_repo.update_project_and_notifications(
+            folder_id,
+            project_name=project_name,
+            project_code=project_code,
+            notify_new_docs=notify_new_docs,
+            notify_urgent=notify_urgent,
+            notify_overdue_sla=notify_overdue_sla,
+        )
+
+    def list_folders(self) -> list[WatchedFolder]:
+        return self.folder_repo.list_all()
 
     def set_folder_active(self, folder_id: int, is_active: bool) -> None:
         fld = self.folder_repo.get_by_id(folder_id)

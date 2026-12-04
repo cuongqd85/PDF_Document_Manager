@@ -79,6 +79,7 @@ class RenameView(QWidget):
         self.settings_service = settings_service
         self._suppress_cb = suppress_cb
         self._task_slot = UiTaskSlot(self)
+        self._scope_folder_id: int | None = None
         self._documents: list[DocumentRecord] = []
         self._custom_targets: dict[int, str] = {}
 
@@ -302,13 +303,21 @@ class RenameView(QWidget):
         cfg.auto_rename.target_dir = self.txt_target_dir.text().strip() or None
         self.settings_service.save_config()
 
+    def set_scope_folder_id(self, folder_id: int | None) -> None:
+        """Filter Rename & Archive table strictly to a monitored project folder (or all when None)."""
+        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+
     def reload(self) -> None:
         """Load indexed documents asynchronously and populate the editable rename table."""
         only_unstd = self.chk_only_unstandardized.isChecked()
+        scope_fid = self._scope_folder_id
 
         def _work() -> list[DocumentRecord]:
             rows, _, _ = self.doc_service.list_documents(
-                DocumentFilter(file_sync_state=FileSyncState.READY.value),
+                DocumentFilter(
+                    file_sync_state=FileSyncState.READY.value,
+                    folder_id=scope_fid,
+                ),
                 page=1,
                 page_size=MAX_UI_BATCH_ROWS,
                 sort_by="issue_date",

@@ -7,11 +7,15 @@ from typing import Any
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
     QFileDialog,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -23,6 +27,7 @@ from PySide6.QtWidgets import (
 from pdf_doc_manager.application.folder_service import FolderService, FolderSummary
 from pdf_doc_manager.domain.enums import FileSyncState
 from pdf_doc_manager.domain.models import (
+    WatchedFolder,
     compute_job_duration_ms,
     format_scan_duration,
     format_scan_timestamp,
@@ -32,6 +37,62 @@ from pdf_doc_manager.ui.workers.async_runner import (
     UiTaskSlot,
     suspend_widget_updates,
 )
+
+
+class FolderProjectConfigDialog(QDialog):
+    """Dialog to edit a monitored folder's Project Name/Code and per-folder notification toggles."""
+
+    def __init__(
+        self,
+        folder: WatchedFolder,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.folder = folder
+        self.setWindowTitle("Cấu hình Dự án & Thông báo riêng cho thư mục")
+        self.setMinimumWidth(480)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        lbl_path = QLabel(f"<b>Thư mục:</b> {folder.path}")
+        lbl_path.setWordWrap(True)
+        root.addWidget(lbl_path)
+
+        form = QFormLayout()
+        self.txt_project_name = QLineEdit(folder.effective_project_name)
+        self.txt_project_name.setPlaceholderText("VD: Dự án Cầu Cẩm Lý")
+        self.txt_project_code = QLineEdit(folder.project_code or "")
+        self.txt_project_code.setPlaceholderText("VD: CCL-2026 (tùy chọn)")
+        form.addRow("Tên Dự án:", self.txt_project_name)
+        form.addRow("Mã Dự án:", self.txt_project_code)
+        root.addLayout(form)
+
+        gb_notify = QGroupBox("Bật/tắt thông báo riêng cho dự án này")
+        vn = QVBoxLayout(gb_notify)
+        self.chk_notify_new = QCheckBox("Thông báo khi có văn bản mới (notify_new_docs)")
+        self.chk_notify_new.setChecked(bool(folder.notify_new_docs))
+        self.chk_notify_urgent = QCheckBox("Thông báo văn bản Hỏa tốc / Thượng khẩn / Khẩn (notify_urgent)")
+        self.chk_notify_urgent.setChecked(bool(folder.notify_urgent))
+        self.chk_notify_overdue = QCheckBox("Cảnh báo văn bản quá hạn / sắp đến hạn SLA (notify_overdue_sla)")
+        self.chk_notify_overdue.setChecked(bool(folder.notify_overdue_sla))
+        vn.addWidget(self.chk_notify_new)
+        vn.addWidget(self.chk_notify_urgent)
+        vn.addWidget(self.chk_notify_overdue)
+        root.addWidget(gb_notify)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.btn_save = QPushButton("Lưu cấu hình dự án")
+        self.btn_save.setProperty("primary", True)
+        self.btn_cancel = QPushButton("Hủy")
+        btn_row.addWidget(self.btn_save)
+        btn_row.addWidget(self.btn_cancel)
+        root.addLayout(btn_row)
+
+        self.btn_save.clicked.connect(self.accept)
+        self.btn_cancel.clicked.connect(self.reject)
 
 
 class FoldersView(QWidget):
@@ -81,6 +142,10 @@ class FoldersView(QWidget):
         tb = QHBoxLayout()
         self.btn_add = QPushButton("+ Thêm thư mục")
         self.btn_add.setProperty("primary", True)
+        self.btn_edit_project = QPushButton("✏️ Dự án & Thông báo")
+        self.btn_edit_project.setToolTip(
+            "Gán Tên/Mã Dự án riêng và bật/tắt thông báo Mới / Hỏa tốc / Quá hạn SLA cho thư mục đang chọn"
+        )
         self.btn_remove = QPushButton("Xóa khỏi theo dõi")
         self.btn_toggle_active = QPushButton("Bật/tắt theo dõi")
         self.btn_scan_inc = QPushButton("Quét ngay (Incremental)")
@@ -90,6 +155,7 @@ class FoldersView(QWidget):
 
         for b in (
             self.btn_add,
+            self.btn_edit_project,
             self.btn_remove,
             self.btn_toggle_active,
             self.btn_scan_inc,
@@ -102,11 +168,13 @@ class FoldersView(QWidget):
         root.addLayout(tb)
 
         # Folders Table
-        self.tbl_folders = QTableWidget(0, 12)
+        self.tbl_folders = QTableWidget(0, 14)
         self.tbl_folders.setHorizontalHeaderLabels(
             [
                 "ID",
+                "Dự án / Mã DA",
                 "Đường dẫn thư mục",
+                "Thông báo (Mới/Khẩn/SLA)",
                 "Google Drive",
                 "Theo dõi",
                 "Tổng file",
@@ -126,8 +194,10 @@ class FoldersView(QWidget):
         self.tbl_folders.verticalHeader().setVisible(False)
         self.tbl_folders.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.tbl_folders.setColumnWidth(0, 40)
-        self.tbl_folders.setColumnWidth(1, 280)
-        self.tbl_folders.setColumnWidth(11, 150)
+        self.tbl_folders.setColumnWidth(1, 185)
+        self.tbl_folders.setColumnWidth(2, 240)
+        self.tbl_folders.setColumnWidth(3, 155)
+        self.tbl_folders.setColumnWidth(13, 145)
         root.addWidget(self.tbl_folders, 2)
 
         # Recent scan jobs history
@@ -166,6 +236,8 @@ class FoldersView(QWidget):
         # Connections
         self.btn_refresh.clicked.connect(self.reload)
         self.btn_add.clicked.connect(self.prompt_add_folder)
+        self.btn_edit_project.clicked.connect(self.edit_selected_folder_project)
+        self.tbl_folders.doubleClicked.connect(lambda _idx: self.edit_selected_folder_project())
         self.btn_remove.clicked.connect(self._remove_selected)
         self.btn_toggle_active.clicked.connect(self._toggle_selected)
         self.btn_scan_inc.clicked.connect(lambda: self._emit_scan(False))
@@ -199,6 +271,26 @@ class FoldersView(QWidget):
         chosen = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa hồ sơ PDF")
         if chosen:
             self.add_folder_path(Path(chosen))
+
+    def edit_selected_folder_project(self) -> bool:
+        """Open dialog to edit Project Name/Code and per-folder notification toggles."""
+        sm = self._selected_summary()
+        if sm is None or sm.folder.id is None:
+            return False
+        dlg = FolderProjectConfigDialog(sm.folder, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        self.folder_service.update_folder_project_settings(
+            sm.folder.id,
+            project_name=dlg.txt_project_name.text().strip() or sm.folder.effective_project_name,
+            project_code=dlg.txt_project_code.text().strip() or None,
+            notify_new_docs=dlg.chk_notify_new.isChecked(),
+            notify_urgent=dlg.chk_notify_urgent.isChecked(),
+            notify_overdue_sla=dlg.chk_notify_overdue.isChecked(),
+        )
+        self.reload()
+        self.folders_changed.emit()
+        return True
 
     def _remove_selected(self) -> None:
         sm = self._selected_summary()
@@ -264,9 +356,20 @@ class FoldersView(QWidget):
                 self.tbl_folders.setRowCount(len(self._summaries))
                 for r, sm in enumerate(self._summaries):
                     f = sm.folder
+                    notify_flags = "/".join(
+                        flag
+                        for flag, on in (
+                            ("Mới", f.notify_new_docs),
+                            ("Khẩn", f.notify_urgent),
+                            ("SLA", f.notify_overdue_sla),
+                        )
+                        if on
+                    ) or "Tắt"
                     vals = [
                         str(f.id or ""),
+                        f.effective_project_label,
                         f.path,
+                        notify_flags,
                         f"Có ({f.google_drive_mode})" if f.is_google_drive else "Local",
                         "Đang bật" if f.is_active else "Tạm dừng",
                         str(sm.total_files),

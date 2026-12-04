@@ -25,11 +25,27 @@ class FolderRepository:
 
     @staticmethod
     def _row_to_model(row: sqlite3.Row) -> WatchedFolder:
+        keys = set(row.keys())
+        path_val = str(row["path"])
+        display_name = row["display_name"]
+        raw_proj_name = row["project_name"] if "project_name" in keys else None
+        effective_proj_name = (
+            str(raw_proj_name).strip()
+            if raw_proj_name and str(raw_proj_name).strip()
+            else (str(display_name).strip() if display_name and str(display_name).strip() else (Path(path_val).name or path_val))
+        )
         return WatchedFolder(
             id=int(row["id"]),
-            path=str(row["path"]),
-            display_name=row["display_name"],
+            path=path_val,
+            display_name=display_name,
             default_project_id=row["default_project_id"],
+            project_name=effective_proj_name,
+            project_code=(str(row["project_code"]).strip() or None)
+            if ("project_code" in keys and row["project_code"] is not None)
+            else None,
+            notify_new_docs=bool(row["notify_new_docs"]) if "notify_new_docs" in keys else True,
+            notify_urgent=bool(row["notify_urgent"]) if "notify_urgent" in keys else True,
+            notify_overdue_sla=bool(row["notify_overdue_sla"]) if "notify_overdue_sla" in keys else True,
             is_active=bool(row["is_active"]),
             watch_realtime=bool(row["watch_realtime"]),
             is_google_drive=bool(row["is_google_drive"]),
@@ -73,20 +89,37 @@ class FolderRepository:
     def add_folder(self, folder: WatchedFolder) -> int:
         normalized = _normalize_folder_path(folder.path)
         display_name = folder.display_name or Path(normalized).name or normalized
+        project_name = (
+            folder.project_name.strip()
+            if folder.project_name and folder.project_name.strip()
+            else display_name
+        )
+        project_code = (
+            folder.project_code.strip()
+            if folder.project_code and folder.project_code.strip()
+            else None
+        )
         try:
             with self.db.transaction() as conn:
                 cursor = conn.execute(
                     """
                     INSERT INTO watched_folders (
-                        path, display_name, default_project_id, is_active,
-                        watch_realtime, is_google_drive, google_drive_mode,
+                        path, display_name, default_project_id,
+                        project_name, project_code,
+                        notify_new_docs, notify_urgent, notify_overdue_sla,
+                        is_active, watch_realtime, is_google_drive, google_drive_mode,
                         exclude_patterns_json, last_scanned_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         normalized,
                         display_name,
                         folder.default_project_id,
+                        project_name,
+                        project_code,
+                        int(folder.notify_new_docs),
+                        int(folder.notify_urgent),
+                        int(folder.notify_overdue_sla),
                         int(folder.is_active),
                         int(folder.watch_realtime),
                         int(folder.is_google_drive),
@@ -99,7 +132,9 @@ class FolderRepository:
                 folder.id = folder_id
                 folder.path = normalized
                 folder.display_name = display_name
-                logger.info("Đã thêm thư mục quét #%d: %s", folder_id, normalized)
+                folder.project_name = project_name
+                folder.project_code = project_code
+                logger.info("Đã thêm thư mục quét #%d (%s): %s", folder_id, project_name, normalized)
                 return folder_id
         except sqlite3.IntegrityError as exc:
             logger.error("Lỗi thêm thư mục quét '%s': %s", normalized, exc)
@@ -117,11 +152,23 @@ class FolderRepository:
         if folder.id is None:
             raise ValueError("WatchedFolder.id không được rỗng khi cập nhật.")
         normalized = _normalize_folder_path(folder.path)
+        project_name = (
+            folder.project_name.strip()
+            if folder.project_name and folder.project_name.strip()
+            else (folder.display_name or Path(normalized).name or normalized)
+        )
+        project_code = (
+            folder.project_code.strip()
+            if folder.project_code and folder.project_code.strip()
+            else None
+        )
         with self.db.transaction() as conn:
             conn.execute(
                 """
                 UPDATE watched_folders
                 SET path = ?, display_name = ?, default_project_id = ?,
+                    project_name = ?, project_code = ?,
+                    notify_new_docs = ?, notify_urgent = ?, notify_overdue_sla = ?,
                     is_active = ?, watch_realtime = ?, is_google_drive = ?,
                     google_drive_mode = ?, exclude_patterns_json = ?,
                     last_scanned_at = ?
@@ -131,6 +178,11 @@ class FolderRepository:
                     normalized,
                     folder.display_name,
                     folder.default_project_id,
+                    project_name,
+                    project_code,
+                    int(folder.notify_new_docs),
+                    int(folder.notify_urgent),
+                    int(folder.notify_overdue_sla),
                     int(folder.is_active),
                     int(folder.watch_realtime),
                     int(folder.is_google_drive),
@@ -140,6 +192,31 @@ class FolderRepository:
                     folder.id,
                 ),
             )
+            folder.project_name = project_name
+            folder.project_code = project_code
+
+    def update_project_and_notifications(
+        self,
+        folder_id: int,
+        *,
+        project_name: str,
+        project_code: str | None = None,
+        notify_new_docs: bool = True,
+        notify_urgent: bool = True,
+        notify_overdue_sla: bool = True,
+    ) -> WatchedFolder:
+        fld = self.get_by_id(folder_id)
+        if fld is None:
+            raise KeyError(f"Không tìm thấy thư mục #{folder_id}")
+        clean_name = project_name.strip() or Path(fld.path).name or fld.path
+        fld.project_name = clean_name
+        fld.display_name = clean_name
+        fld.project_code = (project_code or "").strip() or None
+        fld.notify_new_docs = bool(notify_new_docs)
+        fld.notify_urgent = bool(notify_urgent)
+        fld.notify_overdue_sla = bool(notify_overdue_sla)
+        self.update_folder(fld)
+        return fld
 
     def mark_scanned(self, folder_id: int, scanned_at: str) -> None:
         with self.db.transaction() as conn:

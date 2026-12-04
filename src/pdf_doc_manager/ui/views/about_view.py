@@ -1,21 +1,30 @@
-"""Reusable About, Author Copyright, and crisp 260x260 Donate QR + One-Click Copy STK widget."""
+"""Reusable About, Author Copyright, Built-in GitHub Updater, and crisp 260x260 Donate QR + Copy STK widget."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+import sys
+import tempfile
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from pdf_doc_manager.config import detect_assets_root
+from pdf_doc_manager.config import detect_assets_root, detect_project_root
 from pdf_doc_manager.constants import (
     APP_AUTHOR,
     APP_COPYRIGHT_FULL,
@@ -25,16 +34,295 @@ from pdf_doc_manager.constants import (
     DONATE_ACCOUNT_OWNER,
     DONATE_CHANNEL,
     DONATE_SUGGESTED_NOTE,
+    GITHUB_REPO_NAME,
+    GITHUB_REPO_OWNER,
+)
+from pdf_doc_manager.core.updater import (
+    GitHubUpdater,
+    ReleaseInfo,
+    UpdateApplyResult,
+    UpdateCheckResult,
 )
 
 DONATE_QR_SIZE_PX = 260
 
 
-class AboutDonateWidget(QFrame):
-    """Displays official v1.0.0 copyright, crisp 260x260 QR code, and one-click Copy STK button."""
+class _UpdateCheckWorker(QThread):
+    finished_check = Signal(object)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        updater: GitHubUpdater,
+        current_version: str = APP_VERSION,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._updater = updater
+        self._current_version = current_version
+
+    def run(self) -> None:
+        res = self._updater.check_for_updates(current_version=self._current_version)
+        self.finished_check.emit(res)
+
+
+class _UpdateDownloadWorker(QThread):
+    progress_changed = Signal(int, int)
+    finished_apply = Signal(object)
+
+    def __init__(
+        self,
+        updater: GitHubUpdater,
+        release: ReleaseInfo,
+        app_dir: Path,
+        *,
+        launch_helper: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._updater = updater
+        self._release = release
+        self._app_dir = app_dir
+        self._launch_helper = launch_helper
+
+    def run(self) -> None:
+        try:
+            dl_dir = Path(tempfile.gettempdir()) / "pdm_updates"
+            zip_path = self._updater.download_release_zip(
+                self._release,
+                dl_dir,
+                progress_cb=self.progress_changed.emit,
+            )
+            res = self._updater.stage_update_and_build_restart_script(
+                zip_path,
+                self._app_dir,
+                launch_helper=self._launch_helper,
+            )
+        except Exception as exc:
+            res = UpdateApplyResult(ok=False, message=f"Lỗi tải/giải nén bản cập nhật: {exc}")
+        self.finished_apply.emit(res)
+
+
+class AppUpdateDialog(QDialog):
+    """Built-in GitHub Releases Updater dialog (strictly preserves `portable_data/` & API keys)."""
+
+    restart_requested = Signal()
+
+    def __init__(
+        self,
+        *,
+        updater: GitHubUpdater | None = None,
+        current_version: str = APP_VERSION,
+        app_dir: Path | None = None,
+        auto_check: bool = True,
+        launch_helper: bool | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.updater = updater or GitHubUpdater()
+        self.current_version = current_version
+        self.app_dir = app_dir or detect_project_root()
+        self._launch_helper = (
+            bool(getattr(sys, "frozen", False)) if launch_helper is None else bool(launch_helper)
+        )
+        self._check_worker: _UpdateCheckWorker | None = None
+        self._dl_worker: _UpdateDownloadWorker | None = None
+        self.last_check_result: UpdateCheckResult | None = None
+        self.last_apply_result: UpdateApplyResult | None = None
+
+        self.setWindowTitle(f"Kiểm tra & Cập nhật phiên bản mới — {APP_NAME}")
+        self.resize(620, 460)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        lbl_head = QLabel(f"Cập nhật tự động qua GitHub Releases ({GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME})")
+        lbl_head.setStyleSheet("font-size: 11.5pt; font-weight: 700; color: #1B3A5C;")
+        lbl_head.setWordWrap(True)
+        root.addWidget(lbl_head)
+
+        lbl_safe = QLabel(
+            f"Phiên bản hiện tại: <b>v{self.current_version}</b> • "
+            "Cơ chế cập nhật an toàn <b>tuyệt đối bỏ qua thư mục <code>portable_data/</code></b> "
+            "(giữ nguyên 100% cơ sở dữ liệu văn bản, API Key và hồ sơ Playwright)."
+        )
+        lbl_safe.setWordWrap(True)
+        lbl_safe.setTextFormat(Qt.TextFormat.RichText)
+        lbl_safe.setStyleSheet(
+            "background: #F0FDF4; color: #166534; border: 1px solid #BBF7D0; "
+            "border-radius: 6px; padding: 8px 10px;"
+        )
+        root.addWidget(lbl_safe)
+
+        self.lbl_status = QLabel("Sẵn sàng kiểm tra phiên bản mới từ GitHub Releases...")
+        self.lbl_status.setWordWrap(True)
+        self.lbl_status.setStyleSheet("font-weight: 600; color: #1B5E9E;")
+        root.addWidget(self.lbl_status)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setVisible(False)
+        root.addWidget(self.progress)
+
+        self.txt_notes = QPlainTextEdit()
+        self.txt_notes.setReadOnly(True)
+        self.txt_notes.setPlaceholderText("Thông tin ghi chú phát hành (Release Notes) sẽ hiển thị tại đây...")
+        root.addWidget(self.txt_notes, 1)
+
+        btn_row = QHBoxLayout()
+        self.btn_recheck = QPushButton("Kiểm tra lại")
+        self.btn_open_release = QPushButton("Mở trang GitHub Release")
+        self.btn_open_release.setEnabled(False)
+        self.btn_download_apply = QPushButton("⬇ Tải & Cập nhật ngay (Giữ nguyên dữ liệu)")
+        self.btn_download_apply.setProperty("primary", True)
+        self.btn_download_apply.setEnabled(False)
+        self.btn_close = QPushButton("Đóng")
+        btn_row.addWidget(self.btn_recheck)
+        btn_row.addWidget(self.btn_open_release)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.btn_download_apply)
+        btn_row.addWidget(self.btn_close)
+        root.addLayout(btn_row)
+
+        self.btn_recheck.clicked.connect(self.start_check)
+        self.btn_open_release.clicked.connect(self._open_release_page)
+        self.btn_download_apply.clicked.connect(self.start_download_and_apply)
+        self.btn_close.clicked.connect(self.accept)
+
+        if auto_check:
+            self.start_check()
+
+    def start_check(self) -> None:
+        if self._check_worker is not None and self._check_worker.isRunning():
+            return
+        self.btn_recheck.setEnabled(False)
+        self.btn_download_apply.setEnabled(False)
+        self.lbl_status.setStyleSheet("font-weight: 600; color: #1B5E9E;")
+        self.lbl_status.setText("Đang kiểm tra phiên bản mới nhất trên GitHub Releases...")
+        worker = _UpdateCheckWorker(self.updater, self.current_version, parent=self)
+        worker.finished_check.connect(self._on_check_finished)
+        self._check_worker = worker
+        worker.start()
+
+    def _on_check_finished(self, result: object) -> None:
+        if self._check_worker is not None:
+            self._check_worker.wait(2000)
+            self._check_worker.deleteLater()
+            self._check_worker = None
+        assert isinstance(result, UpdateCheckResult)
+        self.last_check_result = result
+        self.btn_recheck.setEnabled(True)
+
+        if result.error_message:
+            self.lbl_status.setStyleSheet("font-weight: 600; color: #C5221F;")
+            self.lbl_status.setText(result.error_message)
+            return
+
+        rel = result.release
+        if rel is not None:
+            self.btn_open_release.setEnabled(bool(rel.html_url))
+            self.txt_notes.setPlainText(
+                f"{rel.title} ({rel.tag_name})\n\n{rel.body or '(Không có ghi chú phát hành)'}"
+            )
+        if result.has_update and rel is not None:
+            self.lbl_status.setStyleSheet("font-weight: 600; color: #15803D;")
+            sz_mb = f" ({rel.portable_zip_size / (1024 * 1024):.1f} MB)" if rel.portable_zip_size else ""
+            self.lbl_status.setText(
+                f"🎉 Có phiên bản mới: v{result.latest_version} (hiện tại: v{result.current_version}){sz_mb}"
+            )
+            self.btn_download_apply.setEnabled(bool(rel.portable_zip_url))
+        else:
+            self.lbl_status.setStyleSheet("font-weight: 600; color: #15803D;")
+            self.lbl_status.setText(
+                f"✓ Bạn đang dùng phiên bản mới nhất (v{result.current_version})."
+            )
+            self.btn_download_apply.setEnabled(False)
+
+    def _open_release_page(self) -> None:
+        if self.last_check_result and self.last_check_result.release and self.last_check_result.release.html_url:
+            QDesktopServices.openUrl(QUrl(self.last_check_result.release.html_url))
+
+    def start_download_and_apply(self) -> None:
+        if self._dl_worker is not None and self._dl_worker.isRunning():
+            return
+        if not self.last_check_result or not self.last_check_result.release:
+            return
+        rel = self.last_check_result.release
+        if not rel.portable_zip_url:
+            return
+        self.btn_download_apply.setEnabled(False)
+        self.btn_recheck.setEnabled(False)
+        self.progress.setVisible(True)
+        self.progress.setValue(0)
+        self.lbl_status.setStyleSheet("font-weight: 600; color: #1B5E9E;")
+        self.lbl_status.setText(f"Đang tải {rel.portable_zip_name or rel.tag_name}...")
+
+        worker = _UpdateDownloadWorker(
+            self.updater,
+            rel,
+            self.app_dir,
+            launch_helper=self._launch_helper,
+            parent=self,
+        )
+        worker.progress_changed.connect(self._on_download_progress)
+        worker.finished_apply.connect(self._on_apply_finished)
+        self._dl_worker = worker
+        worker.start()
+
+    def _on_download_progress(self, downloaded: int, total: int) -> None:
+        if total > 0:
+            pct = int(min(100, (downloaded * 100) // total))
+            self.progress.setValue(pct)
+            self.lbl_status.setText(
+                f"Đang tải bản cập nhật: {downloaded / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MB ({pct}%)"
+            )
+        else:
+            self.lbl_status.setText(f"Đang tải bản cập nhật: {downloaded / (1024 * 1024):.1f} MB...")
+
+    def _on_apply_finished(self, result: object) -> None:
+        if self._dl_worker is not None:
+            self._dl_worker.wait(2000)
+            self._dl_worker.deleteLater()
+            self._dl_worker = None
+        assert isinstance(result, UpdateApplyResult)
+        self.last_apply_result = result
+        self.btn_recheck.setEnabled(True)
+
+        if not result.ok:
+            self.lbl_status.setStyleSheet("font-weight: 600; color: #C5221F;")
+            self.lbl_status.setText(result.message or "Cập nhật thất bại.")
+            self.btn_download_apply.setEnabled(True)
+            return
+
+        self.progress.setValue(100)
+        self.lbl_status.setStyleSheet("font-weight: 600; color: #15803D;")
+        self.lbl_status.setText(f"✓ {result.message}")
+        if self._launch_helper:
+            QMessageBox.information(
+                self,
+                "Sẵn sàng khởi động lại để hoàn tất cập nhật",
+                f"{result.message}\n\n"
+                "Ứng dụng sẽ đóng ngay bây giờ để cập nhật tệp thực thi mới (giữ nguyên toàn bộ portable_data/) "
+                "và tự động khởi động lại.",
+            )
+            self.restart_requested.emit()
+            self.accept()
+
+
+class AboutDonateWidget(QFrame):
+    """Displays official copyright, built-in GitHub updater button, crisp 260x260 QR code, and one-click Copy STK."""
+
+    restart_for_update_requested = Signal()
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        updater: GitHubUpdater | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._updater = updater
         self.setStyleSheet(
             "QFrame { background-color: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 8px; }"
         )
@@ -42,6 +330,8 @@ class AboutDonateWidget(QFrame):
         outer.setContentsMargins(14, 12, 14, 12)
         outer.setSpacing(10)
 
+        head_row = QHBoxLayout()
+        title_col = QVBoxLayout()
         self.lbl_title = QLabel(f"{APP_NAME} v{APP_VERSION}")
         self.lbl_title.setStyleSheet(
             "font-size: 12pt; font-weight: 700; color: #1B3A5C; border: none;"
@@ -49,8 +339,17 @@ class AboutDonateWidget(QFrame):
         self.lbl_copyright = QLabel(f"Tác giả: {APP_AUTHOR}  •  {APP_COPYRIGHT_FULL}")
         self.lbl_copyright.setWordWrap(True)
         self.lbl_copyright.setStyleSheet("font-weight: 600; color: #334155; border: none;")
-        outer.addWidget(self.lbl_title)
-        outer.addWidget(self.lbl_copyright)
+        title_col.addWidget(self.lbl_title)
+        title_col.addWidget(self.lbl_copyright)
+
+        self.btn_check_update = QPushButton("Kiểm tra & Cập nhật phiên bản mới")
+        self.btn_check_update.setProperty("primary", True)
+        self.btn_check_update.setToolTip(
+            "Kiểm tra phiên bản mới từ GitHub Releases và cập nhật an toàn không mất dữ liệu portable_data/"
+        )
+        head_row.addLayout(title_col, 1)
+        head_row.addWidget(self.btn_check_update, 0, Qt.AlignmentFlag.AlignTop)
+        outer.addLayout(head_row)
 
         donate_box = QGroupBox("Ủng hộ tác giả phát triển ứng dụng (Tùy chọn tự nguyện)")
         donate_box.setStyleSheet(
@@ -134,6 +433,13 @@ class AboutDonateWidget(QFrame):
         outer.addWidget(donate_box)
 
         self.btn_copy_stk.clicked.connect(self.copy_account_number)
+        self.btn_check_update.clicked.connect(self.open_update_dialog)
+
+    def open_update_dialog(self) -> AppUpdateDialog:
+        dlg = AppUpdateDialog(updater=self._updater, parent=self)
+        dlg.restart_requested.connect(self.restart_for_update_requested.emit)
+        dlg.exec()
+        return dlg
 
     def copy_account_number(self) -> None:
         cb = QApplication.clipboard()

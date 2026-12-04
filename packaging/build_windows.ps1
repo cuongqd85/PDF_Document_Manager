@@ -1,4 +1,4 @@
-# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.1.0
+# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.2.0
 # Builds PyInstaller --onedir Portable distribution + bundled Tesseract 5 + release_manifest.json + ZIP.
 # Compatible with Windows PowerShell 5.1.
 
@@ -8,7 +8,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $SpecFile = Join-Path $ScriptDir "pyinstaller.spec"
-$AppVersion = "1.1.0"
+$AppVersion = "1.2.0"
 
 if (-not (Test-Path $VenvPython)) {
     throw "Khong tim thay Python venv tai $VenvPython"
@@ -58,7 +58,7 @@ Copy-Item -Path (Join-Path $PyInstallerOut "*") -Destination $PortableDir -Recur
 Set-Content -Path (Join-Path $PortableDir "portable.flag") -Value "1" -Encoding ASCII
 $PortableDataDir = Join-Path $PortableDir "portable_data"
 if (Test-Path $PortableDataDir) { Remove-Item -Recurse -Force $PortableDataDir }
-foreach ($sub in @("data", "logs", "cache")) {
+foreach ($sub in @("data", "logs", "cache", "backups")) {
     New-Item -ItemType Directory -Force -Path (Join-Path $PortableDataDir $sub) | Out-Null
 }
 $env:PDM_CLEAN_PORTABLE_DATA = $PortableDataDir

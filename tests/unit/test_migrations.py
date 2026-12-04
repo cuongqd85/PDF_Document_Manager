@@ -95,7 +95,7 @@ def test_migrations_are_idempotent(tmp_config: AppConfig) -> None:
     try:
         first_applied = db.initialize()
         second_applied = db.initialize()
-        assert first_applied == ["001", "002", "003", "004", "005", "006", "007"]
+        assert first_applied == ["001", "002", "003", "004", "005", "006", "007", "008"]
         assert second_applied == []
     finally:
         db.close()

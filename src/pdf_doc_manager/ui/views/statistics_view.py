@@ -36,6 +36,7 @@ class StatisticsView(QWidget):
         super().__init__(parent)
         self.stats_service = stats_service
         self._task_slot = UiTaskSlot(self)
+        self._scope_folder_id: int | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -161,9 +162,17 @@ class StatisticsView(QWidget):
             ]
             self.c_review.set_data(rev_items, max_items=10)
 
+    def set_scope_folder_id(self, folder_id: int | None) -> None:
+        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+
     def refresh(self) -> None:
+        scope_fid = self._scope_folder_id
+
+        def _work() -> DashboardStats:
+            return self.stats_service.get_dashboard_stats(folder_id=scope_fid)
+
         def _on_done(s: DashboardStats) -> None:
             self.apply_stats(s)
             self.stats_loaded.emit(s)
 
-        self._task_slot.submit(self.stats_service.get_dashboard_stats, _on_done)
+        self._task_slot.submit(_work, _on_done)

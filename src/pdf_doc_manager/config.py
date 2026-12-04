@@ -28,10 +28,12 @@ from pdf_doc_manager.constants import (
     DEFAULT_READINESS_RETRIES,
     DEFAULT_RENAME_TOKENS,
     DEFAULT_REVIEW_CONFIDENCE_THRESHOLD,
+    LOCAL_APPDATA_APP_DIR_NAME,
     MANUAL_MODEL_ROUTING_MODE,
     PORTABLE_ENV_VAR,
     PORTABLE_FLAG_FILENAME,
     SAVE_MODE_IN_PLACE,
+    STORAGE_PREFERENCE_FILENAME,
     SUPPORTED_GEMINI_MODELS,
     SUPPORTED_PDF_ENGINES,
     SUPPORTED_SAVE_MODES,
@@ -103,16 +105,59 @@ def is_portable_mode(app_root: Path | None = None) -> bool:
     return (root / PORTABLE_FLAG_FILENAME).exists()
 
 
+def resolve_local_appdata_data_dir() -> Path:
+    """Resolve the persistent user-data directory under `%LOCALAPPDATA%\\PDF_Document_Manager`."""
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        return (Path(local_app_data) / LOCAL_APPDATA_APP_DIR_NAME).resolve()
+    return (Path.home() / f".{LOCAL_APPDATA_APP_DIR_NAME.lower()}").resolve()
+
+
+def read_storage_preference_mode() -> str | None:
+    """Read optional user storage preference ('localappdata' | 'portable') stored outside the app folder."""
+    pref_path = resolve_local_appdata_data_dir() / STORAGE_PREFERENCE_FILENAME
+    if not pref_path.is_file():
+        return None
+    try:
+        raw = json.loads(pref_path.read_text(encoding="utf-8"))
+        mode = str(raw.get("storage_mode") or "").strip().lower()
+        return mode if mode in ("localappdata", "portable") else None
+    except Exception:
+        return None
+
+
+def write_storage_preference_mode(mode: str) -> Path:
+    """Persist user storage preference ('localappdata' | 'portable') under `%LOCALAPPDATA%\\PDF_Document_Manager`."""
+    norm = mode.strip().lower()
+    if norm not in ("localappdata", "portable"):
+        raise ValueError(f"Unsupported storage mode: {mode!r}")
+    target_dir = resolve_local_appdata_data_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    pref_path = target_dir / STORAGE_PREFERENCE_FILENAME
+    pref_path.write_text(
+        json.dumps({"storage_mode": norm}, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return pref_path
+
+
 def resolve_default_base_dir(
     portable: bool | None = None,
     app_root: Path | None = None,
 ) -> tuple[Path, bool]:
-    """Resolve the base storage directory for DB, logs, cache, and config."""
+    """Resolve the base storage directory for DB, logs, cache, backups, and config."""
     root = app_root or detect_project_root()
 
     env_data_dir = os.environ.get(DATA_DIR_ENV_VAR, "").strip()
     if env_data_dir:
         return Path(env_data_dir).expanduser().resolve(), bool(portable)
+
+    # Respect persistent %LOCALAPPDATA%\PDF_Document_Manager preference even after replacing a Portable app folder
+    if portable is None:
+        env_portable = os.environ.get(PORTABLE_ENV_VAR, "").strip().lower()
+        if env_portable not in {"1", "true", "yes", "on"}:
+            if read_storage_preference_mode() == "localappdata":
+                return resolve_local_appdata_data_dir(), False
 
     use_portable = is_portable_mode(root) if portable is None else portable
     if use_portable:
@@ -134,6 +179,7 @@ class StoragePaths:
     logs_dir: Path
     cache_dir: Path
     ocr_cache_dir: Path
+    backups_dir: Path
     db_path: Path
     config_path: Path
     app_log_path: Path
@@ -146,12 +192,14 @@ class StoragePaths:
         logs_dir = resolved / "logs"
         cache_dir = resolved / "cache"
         ocr_cache_dir = cache_dir / "ocr"
+        backups_dir = resolved / "backups"
         return cls(
             base_dir=resolved,
             data_dir=data_dir,
             logs_dir=logs_dir,
             cache_dir=cache_dir,
             ocr_cache_dir=ocr_cache_dir,
+            backups_dir=backups_dir,
             db_path=data_dir / DEFAULT_DB_FILENAME,
             config_path=resolved / DEFAULT_CONFIG_FILENAME,
             app_log_path=logs_dir / DEFAULT_APP_LOG_FILENAME,
@@ -386,6 +434,7 @@ class AppConfig:
             self.paths.logs_dir,
             self.paths.cache_dir,
             self.paths.ocr_cache_dir,
+            self.paths.backups_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 

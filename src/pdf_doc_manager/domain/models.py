@@ -490,12 +490,17 @@ class DocumentRecord:
 
 @dataclass(slots=True)
 class WatchedFolder:
-    """A root folder monitored for PDF documents."""
+    """A root folder monitored for PDF documents, bound to a Project & per-folder notification toggles."""
 
     path: str
     display_name: str | None = None
     id: int | None = None
     default_project_id: int | None = None
+    project_name: str | None = None
+    project_code: str | None = None
+    notify_new_docs: bool = True
+    notify_urgent: bool = True
+    notify_overdue_sla: bool = True
     is_active: bool = True
     watch_realtime: bool = True
     is_google_drive: bool = False
@@ -503,6 +508,25 @@ class WatchedFolder:
     exclude_patterns: list[str] = field(default_factory=list)
     last_scanned_at: str | None = None
     created_at: str = field(default_factory=_utc_now_iso)
+
+    @property
+    def effective_project_name(self) -> str:
+        """Resolve project name cleanly (explicit project_name -> display_name -> folder base name)."""
+        if self.project_name and self.project_name.strip():
+            return self.project_name.strip()
+        if self.display_name and self.display_name.strip():
+            return self.display_name.strip()
+        base = Path(self.path).name
+        return base or self.path
+
+    @property
+    def effective_project_label(self) -> str:
+        """Human-friendly label combining optional project code and project name."""
+        name = self.effective_project_name
+        code = (self.project_code or "").strip()
+        if code and code.lower() not in name.lower():
+            return f"[{code}] {name}"
+        return name
 
 
 @dataclass(slots=True)

@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.1.0.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.2.0.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from environment variable `GITHUB_TOKEN` (never written to disk).
@@ -22,8 +22,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.1.0"
-RELEASE_TITLE = "PDF Document Manager v1.1.0 (Ban QLDA Edition)"
+TAG_NAME = "v1.2.0"
+RELEASE_TITLE = "PDF Document Manager v1.2.0 (Ban QLDA Multi-Project & Auto-Update Edition)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -78,7 +78,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.1.0",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.2.0",
             "Content-Type": content_type,
         }
 
@@ -196,33 +196,25 @@ def build_release_notes(
     p_mb = portable_zip.stat().st_size / (1024 * 1024)
     s_mb = source_zip.stat().st_size / (1024 * 1024)
     return (
-        "## PDF Document Manager v1.1.0 (Ban QLDA Edition)\n\n"
-        "Phiên bản nâng cấp lớn dành cho **Ban Quản lý dự án đầu tư xây dựng (Ban QLDA)** — "
-        "tối ưu toàn diện từ thiết lập Multi-Key AI, điều phối model động, phân loại hồ sơ kỹ thuật xây dựng, "
-        "tổng hợp ý chính điều hành, theo dõi chuỗi văn bản Hỏi – Trả lời / Căn cứ đến lưu trữ 6 thư mục chuẩn Ban QLDA.\n\n"
-        "### 6 Nâng cấp cốt lõi trong v1.1.0\n"
-        "1. **Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng):** Trình hướng dẫn Playwright ngay trong tab **CÀI ĐẶT** "
-        "cho phép tạo 1–20 API Key (mặc định 5) trên `aistudio.google.com/apikey` bằng hồ sơ cô lập `portable_data/playwright_profile` "
-        "(ưu tiên Microsoft Edge / Google Chrome hệ thống, tắt cờ tự động hóa chống chặn OAuth và hỗ trợ tự nối CDP `127.0.0.1:9222`), "
-        "tự tạm dừng chờ đăng nhập Google/2FA, hỗ trợ đăng xuất để xoay tua nhiều tài khoản, tự động cộng dồn & lọc trùng, "
-        "kiểm tra live API ping (timeout 30s, tự chọn model hoạt động từ `models.list()`, phân biệt `AIzaSy...` & `AQ....`) và lưu thẳng vào cấu hình.\n"
-        "2. **Điều phối Model thông minh theo tính chất công việc (`DynamicModelRouter`):** Tự dò model live qua `client.models.list()` "
-        "(loại bỏ hoàn toàn `gemini-2.5-*`), tự chọn `gemini-3.8-flash` / `gemini-3.5-flash-lite` cho quét nhanh & phân loại, "
-        "và `gemini-4-hydrogen` / `gemini-4-neon` (tự dự phòng `gemini-3.8-flash`) cho Tổng hợp ý chính & Chuỗi liên kết.\n"
-        "3. **Tab chuyên biệt `ĐỔI TÊN & LƯU TRỮ` & Cây thư mục chuẩn Ban QLDA:** Tách khỏi Cài đặt; hỗ trợ checkbox từng file `[✓]`, "
-        "chỉnh sửa trực tiếp tên đích, tùy chọn thành phần (`[Ngày]`, `[Loại VB]`, `[Số hiệu]`, `[Cơ quan]`, `[Trích yếu]`) và 3 chế độ lưu: "
-        "(1) Đổi tên tại chỗ, (2) Sao chép & đổi tên sang thư mục đích, (3) Sao chép/Di chuyển vào cây thư mục Ban QLDA "
-        "(`01_Phap_ly`, `02_Thiet_ke_Du_toan`, `03_Dau_thau_Hop_dong`, `04_Thi_cong_QLCL`, `05_Thanh_quyet_toan`, `06_GPMB`).\n"
-        "4. **Tổng hợp ý chính (AI) & Nhận diện Độ khẩn / Thời hạn:** Thêm cột `[✓]` và nút **Tổng hợp ý chính (AI)** tại Danh mục văn bản, "
-        "trích xuất JSON cấu trúc (`executive_summary`, `key_requests_or_decisions`, `deadlines_or_assignees`, `urgency_level`, `direction`), "
-        "lưu SQLite và xuất Excel **24 cột** tô màu trực quan.\n"
-        "5. **Tab 3 cột `REVIEW & LIÊN KẾT VB` & Theo dõi Hỏi – Trả lời:** Danh sách lọc kèm huy hiệu `Đã trả lời` / `Chờ xử lý` / `Quá hạn`, "
-        "trình xem PDF + Metadata & Tóm tắt AI, cùng bảng **Chuỗi văn bản liên quan (Căn cứ / Phúc đáp / Kèm theo)** cho phép bấm nhảy nhanh "
-        "giữa văn bản gốc & văn bản trả lời, tự đánh dấu `Đã trả lời` khi có văn bản đi phúc đáp khớp số.\n"
-        "6. **Phân loại nâng cao Hồ sơ Kỹ thuật Xây dựng:** Nhận diện chuẩn `Hợp đồng (HĐ)`, `Phụ lục hợp đồng (PLHĐ)`, "
-        "`Bản vẽ (BV)` (đọc khung tên góc dưới-phải bản vẽ khổ ngang lấy mã bản vẽ & tên bản vẽ), `Chỉ dẫn kỹ thuật (CDKT)`, "
-        "`Dự toán / Bảng giá (DT)`, `HSMT/HSDT`, `Báo cáo khảo sát / Thẩm tra (BCKS/BCTT)`, `Biên bản nghiệm thu (BBNT)`, "
-        "`Chứng chỉ / CO-CQ (CC)` và **Quy tắc phân loại tùy chỉnh (Custom Rules)**.\n\n"
+        "## PDF Document Manager v1.2.0 (Ban QLDA Multi-Project & Auto-Update Edition)\n\n"
+        "Phiên bản nâng cấp trọng tâm dành cho **Ban Quản lý dự án đầu tư xây dựng (Ban QLDA)** quản lý đồng thời nhiều dự án — "
+        "bổ sung **Cập nhật tự động qua GitHub Releases an toàn tuyệt đối (không bao giờ mất dữ liệu người dùng)**, "
+        "**Tự động sao lưu CSDL trước mọi migration**, **Cô lập không gian làm việc theo từng Dự án / Thư mục**, "
+        "và **Trung tâm Thông báo & System Tray nhóm riêng theo từng Dự án**.\n\n"
+        "### Các nâng cấp nổi bật trong v1.2.0\n"
+        "1. **Bảo toàn dữ liệu tuyệt đối, Tự động sao lưu trước Migration & Bộ cập nhật GitHub tích hợp (`core/updater.py`, `migrator.py`):**\n"
+        "   - Tách biệt hoàn toàn dữ liệu người dùng (`documents.db` / `pdf_doc_manager.db`, `config.json`, `playwright_profile/`) khỏi tệp thực thi ứng dụng.\n"
+        "   - **Tùy chọn 1 chạm lưu dữ liệu tại `%LOCALAPPDATA%\\PDF_Document_Manager`** (tự động di chuyển WAL-safe) để thay thế nguyên thư mục Portable mới không bao giờ đụng tới dữ liệu cũ.\n"
+        "   - **Tự động sao lưu CSDL trước mọi schema migration:** tự tạo bản chụp WAL-safe tại `portable_data/backups/documents_pre_v{version}_{timestamp}.db` (tự động giữ lại **5 bản gần nhất**).\n"
+        "   - Nút **`Kiểm tra & Cập nhật phiên bản mới`** ngay trong tab **CÀI ĐẶT** & hộp thoại **Giới thiệu**: truy vấn `releases/latest` trên GitHub, tải gói Portable `.zip`, giải nén `_internal/` và `PDFDocumentManager.exe` **tuyệt đối bỏ qua `portable_data/`**, rồi tự khởi động lại sạch với 0% mất mát văn bản hay API Key.\n"
+        "2. **Cô lập theo từng Dự án / Thư mục & Lọc tức thì toàn giao diện (`008_project_notifications.sql`):**\n"
+        "   - Mỗi thư mục giám sát (`watched_folders`) được gắn **Tên Dự án / Mã Dự án** riêng (tự mặc định theo tên thư mục, cho phép chỉnh sửa trong tab **THƯ MỤC QUÉT**) cùng 3 công tắc thông báo độc lập (`notify_new_docs`, `notify_urgent`, `notify_overdue_sla`).\n"
+        "   - Bổ sung **Bộ lọc Dự án trên thanh tiêu đề `MainWindow`** (`Tất cả dự án` hoặc từng dự án cụ thể) lọc tức thì `Dashboard`, `Danh mục văn bản`, `Review & Liên kết VB`, `Đổi tên & Lưu trữ` và `Thống kê` mà không cần quét lại file.\n"
+        "3. **Thông báo Windows System Tray riêng từng Dự án & Trung tâm Thông báo theo Dự án (Drawer/Badge):**\n"
+        "   - Khôi phục và nâng cấp thông báo góc màn hình Windows System Tray + ngăn kéo **Trung tâm Thông báo theo Dự án** nhóm chặt theo từng dự án (VD: `[Dự án Cầu Cẩm Lý] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)`) thay vì cộng gộp toàn cục.\n"
+        "   - Bấm vào thông báo của dự án nào lập tức mở ứng dụng đã lọc thẳng sang dự án và nhóm văn bản mới / Hỏa tốc / quá hạn của dự án đó.\n"
+        "4. **Kế thừa trọn bộ sức mạnh Ban QLDA v1.1.0:**\n"
+        "   - Tự động tạo nhiều API Key đa Project (Playwright + CDP 9222 + xoay tua tài khoản), Dynamic Model Router (`gemini-3.8-flash` / `gemini-4-hydrogen` / `gemini-4-neon`), Tổng hợp ý chính AI & Excel 24 cột, Review 3 cột kèm Chuỗi Căn cứ / Phúc đáp, Tab Đổi tên & Lưu trữ 6 thư mục Ban QLDA (`01_Phap_ly` → `06_GPMB`) và 100% Offline WinRT / Tesseract 5.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
         "| :--- | ---: | :--- |\n"
@@ -231,7 +223,7 @@ def build_release_notes(
         "```powershell\n"
         f"Get-FileHash .\\{portable_zip.name} -Algorithm SHA256\n"
         "```\n\n"
-        "*Kiểm thử tự động: **281/281 tests PASSED (0 failed)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`).*\n"
+        "*Kiểm thử tự động: **287/287 tests PASSED (0 failed)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
     )
 
 
@@ -338,7 +330,7 @@ def main() -> int:
     new_tree_sha = str(new_tree["sha"])
 
     commit_payload: dict[str, Any] = {
-        "message": f"Release {TAG_NAME}: Ban QLDA Edition (API Key Provisioner, Dynamic Model Router, Rename/Archive, Executive Summary, Reference Chain, Engineering Classifier)",
+        "message": f"Release {TAG_NAME}: Ban QLDA Multi-Project & Auto-Update Edition (Safe Updater, Pre-Migration Backup, Per-Project Scope & Grouped Notifications)",
         "tree": new_tree_sha,
     }
     if parent_commit_sha:

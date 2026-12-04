@@ -167,6 +167,7 @@ class DocumentsView(QWidget):
         self._sort_desc = True
         self._filter_options_dirty = True
         self._pending_preset: dict[str, object] | None = None
+        self._scope_folder_id: int | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -409,6 +410,21 @@ class DocumentsView(QWidget):
     def mark_filter_options_dirty(self) -> None:
         self._filter_options_dirty = True
 
+    def set_scope_folder_id(self, folder_id: int | None) -> None:
+        """Apply global top-bar Project/Folder scope dynamically without rescanning."""
+        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+        if self._scope_folder_id is not None:
+            idx = self.cmb_folder.findData(self._scope_folder_id)
+            if idx >= 0:
+                self.cmb_folder.blockSignals(True)
+                self.cmb_folder.setCurrentIndex(idx)
+                self.cmb_folder.blockSignals(False)
+        else:
+            self.cmb_folder.blockSignals(True)
+            self.cmb_folder.setCurrentIndex(0)
+            self.cmb_folder.blockSignals(False)
+        self._page = 1
+
     def set_rename_recommendations(self, items: list[RenamePreviewItem]) -> None:
         """Show or hide the 1-click rename recommendation banner for newly detected files."""
         actionable = [it for it in items if it.will_rename]
@@ -507,8 +523,14 @@ class DocumentsView(QWidget):
             _refill(
                 self.cmb_folder,
                 "Tất cả thư mục",
-                [(f.display_name or f.path, f.id) for f in opts["folders"]],
+                [(f.effective_project_label, f.id) for f in opts["folders"]],
             )
+            if self._scope_folder_id is not None:
+                idx_sc = self.cmb_folder.findData(self._scope_folder_id)
+                if idx_sc >= 0:
+                    self.cmb_folder.blockSignals(True)
+                    self.cmb_folder.setCurrentIndex(idx_sc)
+                    self.cmb_folder.blockSignals(False)
         self._filter_options_dirty = False
 
     def refresh_filter_options(self) -> None:
@@ -521,6 +543,8 @@ class DocumentsView(QWidget):
     def current_filter(self) -> DocumentFilter:
         preset = self._pending_preset
         if preset is not None:
+            preset_fid = preset.get("folder_id")
+            eff_fid = preset_fid if preset_fid is not None else self._scope_folder_id
             return DocumentFilter(
                 project_id=preset.get("project_id"),  # type: ignore[arg-type]
                 doc_type=preset.get("doc_type"),  # type: ignore[arg-type]
@@ -530,12 +554,19 @@ class DocumentsView(QWidget):
                 review_status=preset.get("review_status"),  # type: ignore[arg-type]
                 pdf_type=preset.get("pdf_type"),  # type: ignore[arg-type]
                 ocr_state=preset.get("ocr_state"),  # type: ignore[arg-type]
-                folder_id=preset.get("folder_id"),  # type: ignore[arg-type]
+                folder_id=eff_fid,  # type: ignore[arg-type]
                 file_sync_state=preset.get("file_sync_state"),  # type: ignore[arg-type]
+                urgency_level=preset.get("urgency_level"),  # type: ignore[arg-type]
+                reply_status=preset.get("reply_status"),  # type: ignore[arg-type]
                 date_from=self.txt_date_from.text().strip() or None,
                 date_to=self.txt_date_to.text().strip() or None,
                 quick_search=str(preset.get("quick_search") or "").strip() or None,
             )
+        eff_folder_id = (
+            self._scope_folder_id
+            if self._scope_folder_id is not None
+            else self.cmb_folder.currentData()
+        )
         return DocumentFilter(
             project_id=self.cmb_project.currentData(),
             doc_type=self.cmb_doc_type.currentData(),
@@ -545,7 +576,7 @@ class DocumentsView(QWidget):
             review_status=self.cmb_review.currentData(),
             pdf_type=self.cmb_pdf_type.currentData(),
             ocr_state=self.cmb_ocr_state.currentData(),
-            folder_id=self.cmb_folder.currentData(),
+            folder_id=eff_folder_id,
             file_sync_state=self.cmb_sync.currentData(),
             date_from=self.txt_date_from.text().strip() or None,
             date_to=self.txt_date_to.text().strip() or None,

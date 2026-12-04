@@ -108,6 +108,7 @@ class ReviewView(QWidget):
         self.reference_linker = reference_linker or ReferenceLinker(doc_service.db)
         self._queue_slot = UiTaskSlot(self)
         self._detail_slot = UiTaskSlot(self)
+        self._scope_folder_id: int | None = None
         self._queue: list[DocumentRecord] = []
         self._cached_projects: list[Project] = []
         self._current_doc: DocumentRecord | None = None
@@ -538,6 +539,37 @@ class ReviewView(QWidget):
         projects: list[Project] = self.projects_provider()  # type: ignore[operator]
         self._apply_project_combo(projects)
 
+    def set_scope_folder_id(self, folder_id: int | None) -> None:
+        """Scope Review & Reference Chain queue strictly to `folder_id` (or all when None)."""
+        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+
+    def apply_notification_filter(
+        self,
+        *,
+        folder_id: int | None = None,
+        reply_status: str | None = None,
+        show_all_docs: bool = True,
+    ) -> None:
+        """Filter Review queue directly when clicking a Project Notification."""
+        self._scope_folder_id = int(folder_id) if folder_id is not None else None
+        self.cmb_status_filter.blockSignals(True)
+        if show_all_docs:
+            idx_all = self.cmb_status_filter.findData("__ALL__")
+            if idx_all >= 0:
+                self.cmb_status_filter.setCurrentIndex(idx_all)
+        else:
+            self.cmb_status_filter.setCurrentIndex(0)
+        self.cmb_status_filter.blockSignals(False)
+
+        self.cmb_reply_filter.blockSignals(True)
+        if reply_status:
+            idx_r = self.cmb_reply_filter.findData(reply_status)
+            self.cmb_reply_filter.setCurrentIndex(idx_r if idx_r >= 0 else 0)
+        else:
+            self.cmb_reply_filter.setCurrentIndex(0)
+        self.cmb_reply_filter.blockSignals(False)
+        self.reload()
+
     def reload(self) -> None:
         """Load review/correspondence queue (<= 100 rows) + selected document & reference chain asynchronously."""
         prev_doc_id = self._current_doc.id if self._current_doc else None
@@ -545,6 +577,7 @@ class ReviewView(QWidget):
         reply_st = self.cmb_reply_filter.currentData()
         wc = self.cmb_warning_filter.currentData()
         qtxt = self.txt_queue_search.text().strip() or None
+        scope_fid = self._scope_folder_id
         self._detail_slot.cancel_pending()
 
         def _work() -> tuple[
@@ -561,6 +594,7 @@ class ReviewView(QWidget):
                     review_status=(None if st in (None, "__ALL__") else str(st)),
                     reply_status=str(reply_st) if reply_st else None,
                     warning_code=str(wc) if wc else None,
+                    folder_id=scope_fid,
                     quick_search=qtxt,
                 )
                 docs, total, _ = self.doc_service.list_documents(
@@ -574,6 +608,7 @@ class ReviewView(QWidget):
                 docs, total, _ = self.review_service.list_review_queue(
                     status_filter=st,
                     warning_code=wc,
+                    folder_id=scope_fid,
                     page=1,
                     page_size=self.MAX_QUEUE_BATCH,
                 )

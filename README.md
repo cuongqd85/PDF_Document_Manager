@@ -1,18 +1,18 @@
-# PDF Document Manager v1.1.0
+# PDF Document Manager v1.2.0
 
-[![Version](https://img.shields.io/badge/version-v1.1.0-1B3A5C.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-v1.2.0-1B3A5C.svg)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#huong-dan-su-dung-nhanh-4-buoc)
 [![UI](https://img.shields.io/badge/UI-PySide6%20(Qt6)%20Ti%E1%BA%BFng%20Vi%E1%BB%87t-41CD52.svg)](#giao-dien-thuc-te)
-[![Mode](https://img.shields.io/badge/mode-AI%20Dynamic%20Router%20%2B%20100%25%20Offline-0F766E.svg)](#tinh-nang-noi-bat-v110)
-[![Tests](https://img.shields.io/badge/pytest-277%20passed-16A34A.svg)](#kiem-thu-va-dong-goi-tu-ma-nguon)
+[![Mode](https://img.shields.io/badge/mode-Multi--Project%20%2B%20Auto--Update%20%2B%20100%25%20Offline-0F766E.svg)](#tinh-nang-noi-bat-v120)
+[![Tests](https://img.shields.io/badge/pytest-287%20passed-16A34A.svg)](#kiem-thu-va-dong-goi-tu-ma-nguon)
 
-Phần mềm Windows Desktop (giao diện **100% Tiếng Việt** xây dựng bằng **PySide6**) chuyên dụng cho **Ban Quản lý dự án đầu tư xây dựng (Ban QLDA)** giúp **quét, phân loại văn bản hành chính (NĐ 30/2020/NĐ-CP) & hồ sơ kỹ thuật xây dựng, tổng hợp ý chính AI, theo dõi chuỗi Hỏi – Trả lời / Căn cứ, đổi tên & lưu trữ chuẩn Ban QLDA và xuất Excel điều hành**.
+Phần mềm Windows Desktop (giao diện **100% Tiếng Việt** xây dựng bằng **PySide6**) chuyên dụng cho **Ban Quản lý dự án đầu tư xây dựng (Ban QLDA)** giúp **quản lý đa dự án độc lập, thông báo riêng theo từng dự án, cập nhật tự động an toàn không mất dữ liệu, quét & phân loại văn bản hành chính (NĐ 30/2020/NĐ-CP) & hồ sơ kỹ thuật xây dựng, tổng hợp ý chính AI, theo dõi chuỗi Hỏi – Trả lời / Căn cứ, đổi tên & lưu trữ chuẩn Ban QLDA và xuất Excel điều hành**.
 
-> 📘 **Đọc bản hướng dẫn offline đầy đủ (1 file HTML duy nhất, kèm sẵn ảnh minh họa v1.1.0):** mở trực tiếp [`docs/Huong_dan_su_dung.html`](docs/Huong_dan_su_dung.html) bằng trình duyệt bất kỳ.
+> 📘 **Đọc bản hướng dẫn offline đầy đủ (1 file HTML duy nhất, kèm sẵn ảnh minh họa v1.2.0):** mở trực tiếp [`docs/Huong_dan_su_dung.html`](docs/Huong_dan_su_dung.html) bằng trình duyệt bất kỳ.
 
 ---
 
-## Giao diện thực tế (v1.1.0)
+## Giao diện thực tế (v1.2.0)
 
 | Danh mục văn bản, Checkbox `[✓]` & Tổng hợp ý chính (AI) | Quét thư mục, Google Drive & Giám sát tự động |
 | :---: | :---: |
@@ -48,7 +48,19 @@ flowchart LR
 
 ---
 
-## Tính năng nổi bật v1.1.0
+## Tính năng nổi bật v1.2.0
+
+### Nâng cấp mới trong v1.2.0 (Ban QLDA Multi-Project & Auto-Update Edition)
+- **Cập nhật tự động qua GitHub Releases & Bảo toàn dữ liệu 100% (`core/updater.py`):**
+  - Nút **`Kiểm tra & Cập nhật phiên bản mới`** ngay trong tab **CÀI ĐẶT** và cửa sổ **Giới thiệu**, tự động truy vấn `cuongqd85/PDF_Document_Manager/releases/latest`, tải bản Portable `.zip`, giải nén `_internal/` & `PDFDocumentManager.exe` **tuyệt đối bỏ qua `portable_data/`** (không bao giờ ghi đè `config.json`, CSDL SQLite hay `playwright_profile/`) và khởi động lại sạch.
+  - Tùy chọn 1 chạm lưu dữ liệu người dùng tại `%LOCALAPPDATA%\PDF_Document_Manager` (tự động di chuyển an toàn WAL-safe) để thay thế toàn bộ thư mục app cũng không bao giờ ảnh hưởng dữ liệu.
+  - **Tự động sao lưu trước Migration (`migrator.py`):** Trước mọi bước nâng cấp schema SQLite khi khởi động, tự động sao lưu CSDL sang `portable_data/backups/documents_pre_v{version}_{timestamp}.db` (giữ lại 5 bản gần nhất).
+- **Cô lập theo Dự án / Thư mục & Trung tâm Thông báo riêng từng Dự án (`008_project_notifications.sql`):**
+  - Mỗi thư mục giám sát (`watched_folders`) gắn với **Tên Dự án / Mã Dự án** riêng (mặc định tên thư mục, chỉnh sửa trực tiếp trong tab **THƯ MỤC QUÉT**) và 3 công tắc thông báo riêng: `notify_new_docs`, `notify_urgent`, `notify_overdue_sla`.
+  - **Bộ lọc Dự án trên thanh tiêu đề (`MainWindow`):** Chọn **`Tất cả dự án`** hoặc 1 dự án cụ thể để lọc tức thì toàn bộ `Dashboard`, `Danh mục văn bản`, `Review & Liên kết VB`, `Đổi tên & Lưu trữ` và `Thống kê` mà không cần quét lại file.
+  - **Thông báo Windows System Tray riêng từng Dự án & Trung tâm Thông báo theo Dự án (Drawer/Badge):** Nhóm chặt theo từng dự án (VD: `[Dự án Cầu Cẩm Lý] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)`) thay vì cộng dồn toàn cục; bấm vào thông báo dự án nào mở thẳng ứng dụng đã lọc đúng sang dự án & văn bản mới/hỏa tốc/quá hạn đó.
+
+### Nền tảng chuyên dụng Ban QLDA (v1.1.0 → v1.2.0)
 
 1. **Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng — `key_provisioner.py`):**
    - Trình hướng dẫn ngay trong tab **CÀI ĐẶT** cho phép chọn **1–5 API Key (mặc định 3)**, dùng **Playwright** mở hồ sơ trình duyệt Chrome/Edge bền vững tới `aistudio.google.com/apikey`, tự tạm dừng chờ đăng nhập Google / 2FA, lặp *N* lần bấm *Create API key → Create API key in new project*, lọc trùng, kiểm tra **live API ping** và tự lưu vào `config.ai.api_keys` (kèm hướng dẫn dự phòng chi tiết nếu máy chưa cài trình duyệt Playwright).
