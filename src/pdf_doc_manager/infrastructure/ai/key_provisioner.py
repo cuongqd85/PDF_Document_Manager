@@ -11,32 +11,47 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from pdf_doc_manager.config import AiConfig, AppConfig, parse_api_keys
+from pdf_doc_manager.config import (
+    AiConfig,
+    AppConfig,
+    parse_api_keys,
+    resolve_default_base_dir,
+)
 from pdf_doc_manager.constants import DEFAULT_GEMINI_MODEL
 from pdf_doc_manager.logging_setup import get_logger
 
 logger = get_logger("infrastructure.ai.key_provisioner")
 
 AI_STUDIO_APIKEY_URL = "https://aistudio.google.com/apikey"
+GOOGLE_LOGOUT_URL = "https://accounts.google.com/Logout"
 API_KEY_PATTERN = re.compile(r"\bAIzaSy[A-Za-z0-9_\-]{20,60}\b")
+PLAYWRIGHT_PROFILE_DIRNAME = "playwright_profile"
+MIN_TARGET_KEYS = 1
+MAX_TARGET_KEYS = 20
+DEFAULT_TARGET_KEYS = 5
 
 
 @dataclass(slots=True)
 class KeyProvisionConfig:
     """Configuration for automated multi-project Gemini API key creation."""
 
-    target_count: int = 3
+    target_count: int = DEFAULT_TARGET_KEYS
     browser_channel: str = "auto"  # "auto" | "msedge" | "chrome" | "chromium"
     user_data_dir: Path | None = None
     headless: bool = False
     login_timeout_seconds: int = 180
     step_timeout_ms: int = 15_000
     validate_live: bool = True
+    logout_before_start: bool = False
 
     def __post_init__(self) -> None:
-        self.target_count = max(1, min(5, int(self.target_count or 3)))
+        self.target_count = max(
+            MIN_TARGET_KEYS,
+            min(MAX_TARGET_KEYS, int(self.target_count or DEFAULT_TARGET_KEYS)),
+        )
         self.login_timeout_seconds = max(10, int(self.login_timeout_seconds or 180))
         self.step_timeout_ms = max(2_000, int(self.step_timeout_ms or 15_000))
+        self.logout_before_start = bool(self.logout_before_start)
 
 
 @dataclass(slots=True)
@@ -63,9 +78,16 @@ def is_playwright_available() -> bool:
         return False
 
 
-def detect_local_browser_executable() -> tuple[str | None, Path | None]:
-    """Locate Microsoft Edge or Google Chrome on Windows to avoid extra Chromium downloads."""
-    candidates: list[tuple[str, Path]] = []
+def resolve_default_playwright_profile_dir(app_config: AppConfig | None = None) -> Path:
+    """Return an isolated persistent Playwright profile directory (portable_data/playwright_profile in Portable mode)."""
+    if app_config is not None:
+        return (app_config.paths.base_dir / PLAYWRIGHT_PROFILE_DIRNAME).resolve()
+    base_dir, _ = resolve_default_base_dir()
+    return (base_dir / PLAYWRIGHT_PROFILE_DIRNAME).resolve()
+
+
+def detect_local_browser_channels() -> list[tuple[str, Path]]:
+    """Locate system Microsoft Edge (msedge) and Google Chrome (chrome) on Windows in priority order."""
     prog_files = [
         os.environ.get("PROGRAMFILES", r"C:\Program Files"),
         os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
@@ -75,15 +97,25 @@ def detect_local_browser_executable() -> tuple[str | None, Path | None]:
         ("msedge", Path("Microsoft") / "Edge" / "Application" / "msedge.exe"),
         ("chrome", Path("Google") / "Chrome" / "Application" / "chrome.exe"),
     ]
-    for base in prog_files:
-        if not base:
-            continue
-        for channel, rel in rel_paths:
-            candidates.append((channel, Path(base) / rel))
+    found: list[tuple[str, Path]] = []
+    seen_channels: set[str] = set()
+    for channel, rel in rel_paths:
+        for base in prog_files:
+            if not base:
+                continue
+            exe = Path(base) / rel
+            if exe.is_file() and channel not in seen_channels:
+                found.append((channel, exe))
+                seen_channels.add(channel)
+                break
+    return found
 
-    for channel, exe in candidates:
-        if exe.is_file():
-            return channel, exe
+
+def detect_local_browser_executable() -> tuple[str | None, Path | None]:
+    """Locate Microsoft Edge or Google Chrome on Windows to avoid extra Chromium downloads."""
+    detected = detect_local_browser_channels()
+    if detected:
+        return detected[0]
     return None, None
 
 
@@ -102,9 +134,9 @@ def build_manual_fallback_instructions(target_count: int, reason: str) -> str:
     """Build clear Vietnamese fallback instructions when Playwright or browsers are unavailable."""
     return (
         f"Không thể chạy tự động hóa trình duyệt ({reason}).\n\n"
-        f"Cách 1 — Cài Playwright để dùng trình tạo tự động:\n"
-        f"  pip install playwright\n"
-        f"  playwright install chromium\n\n"
+        f"Cách 1 — Kiểm tra trình duyệt hệ thống & Playwright:\n"
+        f"  • Đảm bảo máy có Microsoft Edge hoặc Google Chrome (không cần tải thêm Chromium).\n"
+        f"  • Nếu chạy từ mã nguồn: pip install playwright\n\n"
         f"Cách 2 — Tạo nhanh {target_count} API Key thủ công (mỗi Key 1 Project riêng, mất ~1 phút):\n"
         f"  1. Mở {AI_STUDIO_APIKEY_URL} và đăng nhập Google / 2FA.\n"
         f"  2. Lặp lại {target_count} lần: bấm 'Create API key' -> chọn 'Create API key in new project'.\n"
@@ -186,7 +218,42 @@ class ApiKeyProvisioner:
 
             return sync_playwright, None
         except Exception as exc:
-            return None, f"Không nạp được Playwright: {exc}"
+            return None, f"Không nạp được Playwright ({type(exc).__name__}): {exc}"
+
+    @staticmethod
+    def _build_launch_candidates(browser_channel: str) -> list[tuple[str, dict[str, Any]]]:
+        """Build ordered persistent-context launch candidates prioritizing system Edge/Chrome without bundled Chromium."""
+        pref = (browser_channel or "auto").strip().lower()
+        detected_channels = [chan for chan, _ in detect_local_browser_channels()]
+        candidates: list[tuple[str, dict[str, Any]]] = []
+        seen: set[str] = set()
+
+        def _add_channel(chan: str | None) -> None:
+            label = f"channel='{chan}'" if chan else "chromium (bundled)"
+            if label in seen:
+                return
+            seen.add(label)
+            extra: dict[str, Any] = {"channel": chan} if chan else {}
+            candidates.append((label, extra))
+
+        if pref == "msedge":
+            _add_channel("msedge")
+            _add_channel("chrome")
+        elif pref == "chrome":
+            _add_channel("chrome")
+            _add_channel("msedge")
+        elif pref == "chromium":
+            _add_channel(None)
+            _add_channel("msedge")
+            _add_channel("chrome")
+        else:
+            # "auto": prioritize system Microsoft Edge, then Google Chrome (no playwright install chromium required)
+            for chan in detected_channels:
+                _add_channel(chan)
+            _add_channel("msedge")
+            _add_channel("chrome")
+
+        return candidates
 
     @staticmethod
     def _click_first_visible(page: Any, selectors: list[str], timeout_ms: int) -> bool:
@@ -252,22 +319,17 @@ class ApiKeyProvisioner:
         duplicate_keys: list[str] = []
 
         profile_dir = (
-            prov_config.user_data_dir
+            Path(prov_config.user_data_dir).expanduser().resolve()
             if prov_config.user_data_dir is not None
-            else (Path.home() / ".pdfdocumentmanager" / "playwright_aistudio_profile")
+            else resolve_default_playwright_profile_dir()
         )
         profile_dir.mkdir(parents=True, exist_ok=True)
 
-        launch_kwargs: dict[str, Any] = {
+        base_launch_kwargs: dict[str, Any] = {
             "user_data_dir": str(profile_dir),
             "headless": prov_config.headless,
         }
-        if prov_config.browser_channel == "auto":
-            detected_chan, _ = detect_local_browser_executable()
-            if detected_chan:
-                launch_kwargs["channel"] = detected_chan
-        elif prov_config.browser_channel in ("msedge", "chrome"):
-            launch_kwargs["channel"] = prov_config.browser_channel
+        launch_candidates = self._build_launch_candidates(prov_config.browser_channel)
 
         self._emit_status("Đang mở trình duyệt Google AI Studio...", status_cb)
         self._emit_log(
@@ -275,21 +337,91 @@ class ApiKeyProvisioner:
             f"Khởi chạy phiên trình duyệt bền vững (mục tiêu: {target_n} API Key / Project riêng)...",
             log_cb,
         )
+        self._emit_log(
+            logs,
+            f"Thư mục hồ sơ cô lập: {profile_dir}",
+            log_cb,
+        )
 
         try:
             with factory() as pw:
-                try:
-                    context = pw.chromium.launch_persistent_context(**launch_kwargs)
-                except Exception as first_exc:
-                    if "channel" in launch_kwargs:
-                        launch_kwargs.pop("channel", None)
-                        context = pw.chromium.launch_persistent_context(**launch_kwargs)
-                    else:
-                        raise first_exc
+                context = None
+                launch_errors: list[str] = []
+                for label, extra_kwargs in launch_candidates:
+                    attempt_kwargs = {**base_launch_kwargs, **extra_kwargs}
+                    self._emit_log(
+                        logs,
+                        f"Đang thử mở trình duyệt hệ thống ({label})...",
+                        log_cb,
+                    )
+                    try:
+                        context = pw.chromium.launch_persistent_context(**attempt_kwargs)
+                        self._emit_log(
+                            logs,
+                            f"✓ Đã mở trình duyệt thành công ({label}).",
+                            log_cb,
+                        )
+                        break
+                    except Exception as attempt_exc:
+                        exc_detail = f"{type(attempt_exc).__name__}: {attempt_exc}"
+                        launch_errors.append(f"{label} -> {exc_detail}")
+                        self._emit_log(
+                            logs,
+                            f"⚠ Khởi chạy thất bại ({label}): {exc_detail}",
+                            log_cb,
+                        )
+                        logger.warning("Playwright launch failed for %s: %s", label, exc_detail)
+
+                if context is None:
+                    raise RuntimeError(
+                        "Không thể khởi chạy trình duyệt hệ thống (Edge/Chrome): "
+                        + " | ".join(launch_errors)
+                    )
 
                 try:
                     pages = getattr(context, "pages", None) or []
                     page = pages[0] if pages else context.new_page()
+
+                    if prov_config.logout_before_start:
+                        self._emit_status(
+                            "Đang đăng xuất tài khoản Google hiện tại để chuyển tài khoản...",
+                            status_cb,
+                        )
+                        self._emit_log(
+                            logs,
+                            "Đang đăng xuất tài khoản Google hiện tại trên trình duyệt (xoay tua tài khoản)...",
+                            log_cb,
+                        )
+                        try:
+                            page.goto(GOOGLE_LOGOUT_URL, timeout=prov_config.step_timeout_ms)
+                            self._sleep_fn(1.0)
+                        except Exception as logout_exc:
+                            self._emit_log(
+                                logs,
+                                f"⚠ Cảnh báo khi mở trang đăng xuất Google ({type(logout_exc).__name__}): {logout_exc}",
+                                log_cb,
+                            )
+                        clear_cookies_fn = getattr(context, "clear_cookies", None)
+                        if callable(clear_cookies_fn):
+                            try:
+                                clear_cookies_fn()
+                                self._emit_log(
+                                    logs,
+                                    "✓ Đã xóa cookie phiên đăng nhập cũ của trình duyệt.",
+                                    log_cb,
+                                )
+                            except Exception as cookie_exc:
+                                self._emit_log(
+                                    logs,
+                                    f"⚠ Không thể xóa cookie phiên cũ ({type(cookie_exc).__name__}): {cookie_exc}",
+                                    log_cb,
+                                )
+                        self._emit_log(
+                            logs,
+                            "✓ Đã đăng xuất phiên cũ. Đang mở AI Studio để đăng nhập tài khoản Google khác...",
+                            log_cb,
+                        )
+
                     page.goto(AI_STUDIO_APIKEY_URL, timeout=prov_config.step_timeout_ms)
 
                     # Pause cleanly if Google Login / 2FA is required
@@ -431,13 +563,21 @@ class ApiKeyProvisioner:
                     except Exception:
                         pass
         except Exception as exc:
-            err_msg = str(exc)
+            err_msg = f"{type(exc).__name__}: {exc}"
             is_binary_missing = any(
                 tok in err_msg.lower()
-                for tok in ("executable doesn't exist", "browser", "playwright install", "not found")
+                for tok in (
+                    "executable doesn't exist",
+                    "browser",
+                    "playwright install",
+                    "not found",
+                    "trình duyệt hệ thống",
+                    "channel",
+                )
             )
             errors.append(err_msg)
             self._emit_log(logs, f"✗ Lỗi phiên trình duyệt: {err_msg}", log_cb)
+            logger.exception("AutoKeyProvisioner browser session failed: %s", err_msg)
             if is_binary_missing and not captured_keys:
                 return ProvisionedKeyResult(
                     ok=False,
@@ -509,9 +649,7 @@ class ApiKeyProvisioner:
     ) -> ProvisionedKeyResult:
         """Provision keys, merge deduplicated valid keys into `app_config.ai.api_keys`, and save."""
         if prov_config.user_data_dir is None:
-            prov_config.user_data_dir = (
-                app_config.paths.cache_dir / "playwright_aistudio_profile"
-            )
+            prov_config.user_data_dir = resolve_default_playwright_profile_dir(app_config)
         result = self.provision_keys(
             prov_config,
             existing_keys=app_config.ai.api_keys,
@@ -526,3 +664,6 @@ class ApiKeyProvisioner:
             app_config.ai.enabled = True
             app_config.save()
         return result
+
+
+AutoKeyProvisioner = ApiKeyProvisioner

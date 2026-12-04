@@ -92,14 +92,23 @@ class _KeyProvisionWorker(QThread):
         self.cancel_event.set()
 
     def run(self) -> None:
-        res = self._provisioner.provision_and_save(
-            self._app_config,  # type: ignore[arg-type]
-            self._prov_config,
-            status_cb=self.status_changed.emit,
-            log_cb=self.log_appended.emit,
-            progress_cb=self.progress_changed.emit,
-            cancel_event=self.cancel_event,
-        )
+        try:
+            res = self._provisioner.provision_and_save(
+                self._app_config,  # type: ignore[arg-type]
+                self._prov_config,
+                status_cb=self.status_changed.emit,
+                log_cb=self.log_appended.emit,
+                progress_cb=self.progress_changed.emit,
+                cancel_event=self.cancel_event,
+            )
+        except Exception as exc:
+            err_detail = f"{type(exc).__name__}: {exc}"
+            self.log_appended.emit(f"✗ Lỗi không mong đợi trong luồng tạo API Key: {err_detail}")
+            res = ProvisionedKeyResult(
+                ok=False,
+                errors=[err_detail],
+                logs=[err_detail],
+            )
         self.finished_result.emit(res)
 
 
@@ -122,7 +131,7 @@ class AutoKeyProvisionWizardDialog(QDialog):
         self.last_result: ProvisionedKeyResult | None = None
 
         self.setWindowTitle("Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng)")
-        self.resize(640, 500)
+        self.resize(660, 560)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 14)
@@ -145,9 +154,19 @@ class AutoKeyProvisionWizardDialog(QDialog):
 
         form = QFormLayout()
         self.spin_key_count = QSpinBox()
-        self.spin_key_count.setRange(1, 5)
-        self.spin_key_count.setValue(3)
+        self.spin_key_count.setRange(1, 20)
+        self.spin_key_count.setValue(5)
         self.spin_key_count.setSuffix(" API Key (Project riêng)")
+
+        self.lbl_key_recommendation = QLabel(
+            "Khuyến nghị tối ưu: Tạo 3–5 API Key / 1 tài khoản Google (mỗi key 1 Project riêng để tránh "
+            "giới hạn tạo Project miễn phí). Để đạt 10–15 Key, hãy chạy từng đợt 3–5 Key trên 2–3 tài khoản "
+            "Google khác nhau — hệ thống sẽ tự động cộng dồn và lọc trùng."
+        )
+        self.lbl_key_recommendation.setWordWrap(True)
+        self.lbl_key_recommendation.setStyleSheet(
+            "color: #475569; font-size: 9pt; padding-bottom: 4px;"
+        )
 
         self.cmb_browser_channel = QComboBox()
         self.cmb_browser_channel.addItem("Tự động (Ưu tiên Microsoft Edge / Google Chrome trên máy)", "auto")
@@ -158,12 +177,20 @@ class AutoKeyProvisionWizardDialog(QDialog):
         self.chk_validate_live = QCheckBox("Kiểm tra live API ping trước khi lưu vào cấu hình")
         self.chk_validate_live.setChecked(True)
 
+        self.chk_logout_before_start = QCheckBox(
+            "Đăng xuất tài khoản Google hiện tại trên trình duyệt trước khi bắt đầu "
+            "(Dùng khi muốn xoay tua sang tài khoản Google khác)"
+        )
+        self.chk_logout_before_start.setChecked(False)
+
         form.addRow("Số lượng API Key mục tiêu:", self.spin_key_count)
+        form.addRow("", self.lbl_key_recommendation)
         form.addRow("Trình duyệt tự động:", self.cmb_browser_channel)
         form.addRow("", self.chk_validate_live)
+        form.addRow("", self.chk_logout_before_start)
         root.addLayout(form)
 
-        self.lbl_status = QLabel("Sẵn sàng. Chọn số lượng key (1–5) và bấm Bắt đầu.")
+        self.lbl_status = QLabel("Sẵn sàng. Chọn số lượng key (1–20) và bấm Bắt đầu.")
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setStyleSheet("font-weight: 600; color: #1B5E9E;")
         root.addWidget(self.lbl_status)
@@ -207,6 +234,7 @@ class AutoKeyProvisionWizardDialog(QDialog):
             target_count=self.spin_key_count.value(),
             browser_channel=str(self.cmb_browser_channel.currentData() or "auto"),
             validate_live=self.chk_validate_live.isChecked(),
+            logout_before_start=self.chk_logout_before_start.isChecked(),
         )
         worker = _KeyProvisionWorker(
             self.provisioner,
@@ -512,7 +540,8 @@ class SettingsView(QWidget):
         )
         self.btn_auto_provision_keys.setProperty("primary", True)
         self.btn_auto_provision_keys.setToolTip(
-            "Mở trình hướng dẫn Playwright tự động tạo 1–5 API Key trong từng Google Cloud Project riêng và kiểm tra live ping."
+            "Mở trình hướng dẫn Playwright tự động tạo 1–20 API Key trong từng Google Cloud Project riêng, "
+            "hỗ trợ xoay tua nhiều tài khoản Google và kiểm tra live ping."
         )
         self.btn_api_key_guide = QPushButton("Hướng dẫn lấy API Key (Miễn phí)")
         self.btn_api_key_guide.setToolTip(
@@ -791,8 +820,11 @@ class SettingsView(QWidget):
 
     def _on_wizard_keys_provisioned(self, new_keys: list[str]) -> None:
         cfg = self.settings_service.get_config()
-        merged = parse_api_keys([*parse_api_keys(self.txt_ai_keys.toPlainText()), *cfg.ai.api_keys, *new_keys])
+        merged = parse_api_keys(
+            [*cfg.ai.api_keys, *parse_api_keys(self.txt_ai_keys.toPlainText()), *new_keys]
+        )
         cfg.ai.api_keys = merged
+        self.settings_service.save_config()
         self.txt_ai_keys.setPlainText("\n".join(merged))
         self.lbl_ai_status.setStyleSheet("color: #137333; font-weight: 600;")
         self.lbl_ai_status.setText(

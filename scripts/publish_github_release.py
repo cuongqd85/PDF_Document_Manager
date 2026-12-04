@@ -202,8 +202,9 @@ def build_release_notes(
         "tổng hợp ý chính điều hành, theo dõi chuỗi văn bản Hỏi – Trả lời / Căn cứ đến lưu trữ 6 thư mục chuẩn Ban QLDA.\n\n"
         "### 6 Nâng cấp cốt lõi trong v1.1.0\n"
         "1. **Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng):** Trình hướng dẫn Playwright ngay trong tab **CÀI ĐẶT** "
-        "cho phép tạo 1–5 API Key (mặc định 3) trên `aistudio.google.com/apikey`, tự tạm dừng chờ đăng nhập Google/2FA, "
-        "lọc trùng, kiểm tra live API ping và lưu thẳng vào cấu hình (có hướng dẫn dự phòng nếu chưa cài trình duyệt Playwright).\n"
+        "cho phép tạo 1–20 API Key (mặc định 5) trên `aistudio.google.com/apikey` bằng hồ sơ cô lập `portable_data/playwright_profile` "
+        "(ưu tiên Microsoft Edge / Google Chrome hệ thống), tự tạm dừng chờ đăng nhập Google/2FA, hỗ trợ tùy chọn đăng xuất tài khoản Google "
+        "để xoay tua nhiều tài khoản, tự động cộng dồn & lọc trùng, kiểm tra live API ping và lưu thẳng vào cấu hình.\n"
         "2. **Điều phối Model thông minh theo tính chất công việc (`DynamicModelRouter`):** Tự dò model live qua `client.models.list()` "
         "(loại bỏ hoàn toàn `gemini-2.5-*`), tự chọn `gemini-3.8-flash` / `gemini-3.5-flash-lite` cho quét nhanh & phân loại, "
         "và `gemini-4-hydrogen` / `gemini-4-neon` (tự dự phòng `gemini-3.8-flash`) cho Tổng hợp ý chính & Chuỗi liên kết.\n"
@@ -229,7 +230,7 @@ def build_release_notes(
         "```powershell\n"
         f"Get-FileHash .\\{portable_zip.name} -Algorithm SHA256\n"
         "```\n\n"
-        "*Kiểm thử tự động: **277/277 tests PASSED (0 failed)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`).*\n"
+        "*Kiểm thử tự động: **279/279 tests PASSED (0 failed)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`).*\n"
     )
 
 

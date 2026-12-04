@@ -71,6 +71,7 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     build_model_fallback_chain,
 )
 from pdf_doc_manager.infrastructure.ai.key_provisioner import (
+    GOOGLE_LOGOUT_URL,
     ApiKeyProvisioner,
     KeyProvisionConfig,
     extract_api_keys_from_text,
@@ -260,6 +261,183 @@ def test_v110_key_provisioner_graceful_fallback_when_playwright_missing(
     ]
 
 
+def test_v110_key_provisioner_portable_profile_edge_chrome_priority_and_exact_error_logs(
+    tmp_path: Path,
+) -> None:
+    launch_calls: list[dict[str, Any]] = []
+
+    class _FailEdgeOkChromeChromium:
+        def launch_persistent_context(self, **kwargs: Any) -> Any:
+            launch_calls.append(dict(kwargs))
+            if kwargs.get("channel") == "msedge":
+                raise RuntimeError("Edge profile locked by policy")
+            raise OSError("Chrome binary missing at expected path")
+
+    class _FakePlaywrightCM:
+        chromium = _FailEdgeOkChromeChromium()
+
+        def __enter__(self) -> "_FakePlaywrightCM":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+    portable_base = tmp_path / "portable_data"
+    cfg = AppConfig.create(base_dir=portable_base, portable=True)
+    log_lines: list[str] = []
+    res = ApiKeyProvisioner(
+        playwright_factory=lambda: _FakePlaywrightCM(),
+        sleep_fn=lambda _s: None,
+    ).provision_and_save(
+        cfg,
+        KeyProvisionConfig(target_count=2, browser_channel="auto", validate_live=False),
+        log_cb=log_lines.append,
+    )
+
+    assert res.ok is False
+    assert res.used_fallback is True
+    # Must use isolated profile under portable_data/playwright_profile
+    expected_profile = (portable_base / "playwright_profile").resolve()
+    assert len(launch_calls) == 2
+    assert [c.get("channel") for c in launch_calls] == ["msedge", "chrome"]
+    assert all(Path(c["user_data_dir"]).resolve() == expected_profile for c in launch_calls)
+    # Must NOT require/attempt bundled playwright chromium when browser_channel="auto"
+    assert all("channel" in c for c in launch_calls)
+    # Must log exact exception types & messages to wizard log box
+    joined_logs = "\n".join(log_lines)
+    assert "RuntimeError: Edge profile locked by policy" in joined_logs
+    assert "OSError: Chrome binary missing at expected path" in joined_logs
+
+
+def test_v110_key_provisioner_flexible_range_multi_account_append_and_logout(
+    tmp_path: Path,
+) -> None:
+    # 1. Verify KeyProvisionConfig range 1..20 (default 5)
+    assert KeyProvisionConfig().target_count == 5
+    assert KeyProvisionConfig(target_count=12).target_count == 12
+    assert KeyProvisionConfig(target_count=20).target_count == 20
+    assert KeyProvisionConfig(target_count=99).target_count == 20
+    assert KeyProvisionConfig(target_count=-3).target_count == 1
+
+    # 2. Simulate two multi-account batches with logout_before_start=True on Batch 2
+    batch_pools = [
+        [
+            "AIzaSyAccAKeyOne_1111111111111111111111",
+            "AIzaSyAccAKeyTwo_2222222222222222222222",
+        ],
+        [
+            # Duplicate from Account A + 2 fresh keys from Account B
+            "AIzaSyAccAKeyTwo_2222222222222222222222",
+            "AIzaSyAccBKeyOne_3333333333333333333333",
+            "AIzaSyAccBKeyTwo_4444444444444444444444",
+        ],
+    ]
+    batch_idx = 0
+    visited_urls: list[str] = []
+    cookies_cleared_count = 0
+
+    class _FakeLocator:
+        def __init__(self, page: "_FakePage", selector: str) -> None:
+            self._page = page
+            self._selector = selector
+            self.first = self
+
+        def click(self, timeout: int = 5000) -> None:
+            if "new project" in self._selector.lower():
+                pool = batch_pools[batch_idx]
+                if self._page.gen_idx < len(pool):
+                    self._page.current_key = pool[self._page.gen_idx]
+                    self._page.gen_idx += 1
+
+        def inner_text(self, timeout: int = 3000) -> str:
+            return self._page.content()
+
+    class _FakePage:
+        def __init__(self) -> None:
+            self.gen_idx = 0
+            self.current_key = ""
+            self.url = "https://aistudio.google.com/apikey"
+
+        def goto(self, url: str, timeout: int = 10000) -> None:
+            visited_urls.append(url)
+            self.url = url
+
+        def locator(self, selector: str) -> _FakeLocator:
+            return _FakeLocator(self, selector)
+
+        def content(self) -> str:
+            return f"<div>Key: {self.current_key}</div>"
+
+    class _FakeContext:
+        def __init__(self) -> None:
+            self.pages = [_FakePage()]
+
+        def clear_cookies(self) -> None:
+            nonlocal cookies_cleared_count
+            cookies_cleared_count += 1
+
+        def close(self) -> None:
+            pass
+
+    class _FakeChromium:
+        def launch_persistent_context(self, **kwargs: Any) -> _FakeContext:
+            return _FakeContext()
+
+    class _FakePlaywrightCM:
+        chromium = _FakeChromium()
+
+        def __enter__(self) -> "_FakePlaywrightCM":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+    cfg = AppConfig.create(base_dir=tmp_path / "multi_acc_cfg", portable=True)
+    cfg.ai.api_keys = ["AIzaSyInitialSeedKey_000000000000000000"]
+    cfg.save()
+
+    provisioner = ApiKeyProvisioner(
+        playwright_factory=lambda: _FakePlaywrightCM(),
+        validator_fn=lambda _k: (True, "OK"),
+        sleep_fn=lambda _s: None,
+    )
+
+    # Batch 1 (Account A, logout_before_start=False)
+    res1 = provisioner.provision_and_save(
+        cfg,
+        KeyProvisionConfig(target_count=2, validate_live=True, logout_before_start=False),
+    )
+    assert res1.ok is True
+    assert cookies_cleared_count == 0
+    assert GOOGLE_LOGOUT_URL not in visited_urls
+    assert cfg.ai.api_keys == [
+        "AIzaSyInitialSeedKey_000000000000000000",
+        "AIzaSyAccAKeyOne_1111111111111111111111",
+        "AIzaSyAccAKeyTwo_2222222222222222222222",
+    ]
+
+    # Batch 2 (Account B, logout_before_start=True -> must logout, clear cookies, append & dedupe)
+    batch_idx = 1
+    res2 = provisioner.provision_and_save(
+        cfg,
+        KeyProvisionConfig(target_count=3, validate_live=True, logout_before_start=True),
+    )
+    assert res2.ok is True
+    assert cookies_cleared_count == 1
+    assert GOOGLE_LOGOUT_URL in visited_urls
+    assert "AIzaSyAccAKeyTwo_2222222222222222222222" in res2.duplicate_keys
+    assert cfg.ai.api_keys == [
+        "AIzaSyInitialSeedKey_000000000000000000",
+        "AIzaSyAccAKeyOne_1111111111111111111111",
+        "AIzaSyAccAKeyTwo_2222222222222222222222",
+        "AIzaSyAccBKeyOne_3333333333333333333333",
+        "AIzaSyAccBKeyTwo_4444444444444444444444",
+    ]
+
+    reloaded = AppConfig.load(base_dir=tmp_path / "multi_acc_cfg", portable=True)
+    assert reloaded.ai.api_keys == cfg.ai.api_keys
+
+
 # ---------------------------------------------------------------------------
 # 2. Task-Aware Dynamic Model Router & Live Discovery
 # ---------------------------------------------------------------------------
@@ -425,8 +603,13 @@ def test_v110_file_renamer_tokens_save_modes_and_ban_qlda_archive(
     wiz = AutoKeyProvisionWizardDialog(settings_svc)
     qtbot.addWidget(wiz)
     assert wiz.spin_key_count.minimum() == 1
-    assert wiz.spin_key_count.maximum() == 5
-    assert wiz.spin_key_count.value() == 3
+    assert wiz.spin_key_count.maximum() == 20
+    assert wiz.spin_key_count.value() == 5
+    assert "Khuyến nghị tối ưu: Tạo 3–5 API Key / 1 tài khoản Google" in wiz.lbl_key_recommendation.text()
+    assert "tự động cộng dồn và lọc trùng" in wiz.lbl_key_recommendation.text()
+    assert hasattr(wiz, "chk_logout_before_start")
+    assert wiz.chk_logout_before_start.isChecked() is False
+    assert "Đăng xuất tài khoản Google hiện tại" in wiz.chk_logout_before_start.text()
     wiz.close()
     sview.shutdown_async()
 

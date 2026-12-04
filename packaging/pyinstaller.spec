@@ -58,9 +58,14 @@ hiddenimports = [
     "winrt.windows.graphics.imaging",
     "winrt.windows.media.ocr",
     "winrt.windows.storage.streams",
+    "playwright",
+    "playwright.sync_api",
+    "playwright.async_api",
+    "greenlet",
+    "pyee",
 ]
 
-for pkg in ("pypdfium2", "pypdfium2_raw", "cv2", "openpyxl", "rapidfuzz", "PIL", "watchdog", "docx"):
+for pkg in ("pypdfium2", "pypdfium2_raw", "cv2", "openpyxl", "rapidfuzz", "PIL", "watchdog", "docx", "playwright"):
     pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
     datas.extend(pkg_datas)
     binaries.extend(pkg_bins)

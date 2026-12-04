@@ -77,12 +77,22 @@ cfg.auto_rename.target_dir = None
 cfg.save()
 loaded = json.loads((base / "config.json").read_text(encoding="utf-8"))
 assert loaded["ai"]["api_keys"] == [], "api_keys must be empty!"
-print("Clean portable_data/config.json OK (api_keys = [])")
+files_in_portable_data = [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()]
+assert files_in_portable_data == ["config.json"], f"Unexpected files in portable_data: {files_in_portable_data}"
+print("Clean portable_data/config.json OK (api_keys = [], 0 personal/work files)")
 '@
 $CleanCfgScript | & $VenvPython -
 if ($LASTEXITCODE -ne 0) {
     throw "Tao clean portable_data/config.json that bai."
 }
+
+# Verify Playwright Python package + Node.js driver are bundled in _internal/playwright/driver
+$PwDriverNode = Join-Path $PortableDir "_internal\playwright\driver\node.exe"
+$PwDriverCli = Join-Path $PortableDir "_internal\playwright\driver\package\cli.js"
+if (-not (Test-Path $PwDriverNode) -or -not (Test-Path $PwDriverCli)) {
+    throw "Thieu Playwright driver trong ban Portable ($PwDriverNode / $PwDriverCli)."
+}
+Write-Host "Playwright driver bundled OK: _internal\playwright\driver\node.exe & package\cli.js" -ForegroundColor Green
 
 # Ensure external resources/dictionaries and assets/donate_qr.png sit next to the EXE
 $DictDest = Join-Path $PortableDir "resources\dictionaries"
@@ -166,6 +176,7 @@ deps = [
     "python-docx",
     "winrt-runtime",
     "winrt-Windows.Media.Ocr",
+    "playwright",
     "pyinstaller",
 ]
 dep_versions = {}
