@@ -47,6 +47,11 @@ from pdf_doc_manager.application.folder_watcher_service import (
     FolderWatcherService,
     WatchedFileEventResult,
 )
+from pdf_doc_manager.application.network_watcher import (
+    NetworkQueueStatusSnapshot,
+    NetworkRecoveryWatcher,
+    QueueDrainResult,
+)
 from pdf_doc_manager.application.notification_service import (
     CompletionAlertPayload,
     NotificationService,
@@ -131,6 +136,8 @@ class MainWindow(QMainWindow):
     _quota_key_switch_signal = Signal(object)
     _quota_exhausted_signal = Signal(object)
     _project_notifications_signal = Signal(list)
+    _ai_queue_status_signal = Signal(object)
+    _ai_queue_drained_signal = Signal(object)
 
     IDX_DASHBOARD = 0
     IDX_DOCUMENTS = 1
@@ -204,10 +211,20 @@ class MainWindow(QMainWindow):
             config,
             notification_service=self.notification_service,
         )
+        self.network_watcher = NetworkRecoveryWatcher(
+            db,
+            config,
+            notification_service=self.notification_service,
+            suppress_cb=self.folder_watcher._suppress_path,
+        )
+        self.folder_watcher.network_watcher = self.network_watcher
+        self._ai_drain_slot = UiTaskSlot(self)
         self.folder_watcher.add_listener(self._watched_file_signal.emit)
         self.folder_watcher.watcher_batch_completed.connect(
             self.watcher_batch_completed.emit
         )
+        self.network_watcher.status_changed.connect(self._ai_queue_status_signal.emit)
+        self.network_watcher.queue_drained.connect(self._ai_queue_drained_signal.emit)
         self.notification_service.completion_notified.connect(
             self._completion_alert_signal.emit
         )
@@ -246,8 +263,8 @@ class MainWindow(QMainWindow):
         lbl_scope.setStyleSheet("color: #CBD5E1; font-weight: 600;")
         self.cmb_project_scope = QComboBox()
         self.cmb_project_scope.setObjectName("ProjectScopeSelector")
-        self.cmb_project_scope.setMinimumWidth(220)
-        self.cmb_project_scope.setMaximumWidth(300)
+        self.cmb_project_scope.setMinimumWidth(165)
+        self.cmb_project_scope.setMaximumWidth(210)
         self.cmb_project_scope.setToolTip(
             "Lọc nhanh toàn bộ Dashboard, Danh mục, Review & Đổi tên theo Dự án / Thư mục (không cần quét lại file)"
         )
@@ -255,7 +272,7 @@ class MainWindow(QMainWindow):
 
         self.txt_global_search = QLineEdit()
         self.txt_global_search.setPlaceholderText("Tìm nhanh FTS5 (Ctrl+K)...")
-        self.txt_global_search.setFixedWidth(250)
+        self.txt_global_search.setFixedWidth(185)
 
         self.btn_notification_center = QPushButton("🔔 Thông báo (0)")
         self.btn_notification_center.setObjectName("NotificationCenterButton")
@@ -273,11 +290,38 @@ class MainWindow(QMainWindow):
         self.lbl_header_status = QLabel("Offline | Sẵn sàng")
         self.lbl_header_status.setObjectName("HeaderStatus")
 
+        # v1.3.0 Live Offline AI Deferred Queue Status Pill + Manual Drain Button
+        self.lbl_ai_queue_pill = QLabel("")
+        self.lbl_ai_queue_pill.setObjectName("AiQueueStatusPill")
+        self.lbl_ai_queue_pill.setStyleSheet(
+            "QLabel#AiQueueStatusPill {"
+            "  background-color: #FEF3C7; color: #92400E; border: 1px solid #F59E0B;"
+            "  border-radius: 10px; padding: 3px 10px; font-weight: 700; font-size: 9pt;"
+            "}"
+        )
+        self.lbl_ai_queue_pill.setVisible(False)
+
+        self.btn_drain_ai_queue = QPushButton("⚡ Xử lý hàng đợi AI ngay")
+        self.btn_drain_ai_queue.setObjectName("DrainAiQueueButton")
+        self.btn_drain_ai_queue.setToolTip(
+            "Kiểm tra mạng và xử lý ngay toàn bộ văn bản đang chờ AI trong hàng đợi"
+        )
+        self.btn_drain_ai_queue.setStyleSheet(
+            "QPushButton#DrainAiQueueButton {"
+            "  background-color: #D97706; color: #FFFFFF; border: none;"
+            "  border-radius: 5px; padding: 4px 10px; font-weight: 600;"
+            "}"
+            "QPushButton#DrainAiQueueButton:hover { background-color: #B45309; }"
+        )
+        self.btn_drain_ai_queue.setVisible(False)
+
         hl.addWidget(lbl_app)
         hl.addSpacing(8)
         hl.addWidget(lbl_scope)
         hl.addWidget(self.cmb_project_scope)
         hl.addStretch(1)
+        hl.addWidget(self.lbl_ai_queue_pill)
+        hl.addWidget(self.btn_drain_ai_queue)
         hl.addWidget(self.txt_global_search)
         hl.addWidget(self.btn_notification_center)
         hl.addWidget(self.lbl_header_status)
@@ -433,16 +477,19 @@ class MainWindow(QMainWindow):
         self._wire_signals()
         self.refresh_project_scope_options()
         self._load_persisted_notifications()
+        self.apply_ai_queue_status(self.network_watcher.get_status_snapshot())
         self.stack.setCurrentIndex(self.IDX_DASHBOARD)
         self.nav_buttons[self.IDX_DASHBOARD].setChecked(True)
         self.refresh_all_data()
         if self.config.automation.watch_enabled:
             self.folder_watcher.start()
+        self.network_watcher.start()
 
     def is_ui_loading(self) -> bool:
         """Return True while any QThreadPool tab query, API check, or PDF page render is in flight."""
         return (
             self._kpi_slot.is_loading()
+            or self._ai_drain_slot.is_loading()
             or self.dashboard_view.is_loading()
             or self.documents_view.is_loading()
             or self.search_view.is_loading()
@@ -492,6 +539,10 @@ class MainWindow(QMainWindow):
         self.documents_view.delete_requested.connect(self._delete_documents)
         self.documents_view.rename_requested.connect(self._on_rename_documents_requested)
         self.documents_view.summarize_requested.connect(self._enqueue_summarize_batch)
+        self.documents_view.requeue_ai_requested.connect(self._on_requeue_documents_for_ai)
+        self.btn_drain_ai_queue.clicked.connect(self.trigger_drain_ai_queue_async)
+        self._ai_queue_status_signal.connect(self.apply_ai_queue_status)
+        self._ai_queue_drained_signal.connect(self._on_ai_queue_drained)
         self.documents_view.open_rename_recommendation_requested.connect(
             self.open_rename_recommendation_dialog
         )
@@ -904,6 +955,73 @@ class MainWindow(QMainWindow):
         else:
             self.job_manager.resume_current()
 
+    def apply_ai_queue_status(self, snapshot: object) -> None:
+        """Update the live header status pill ('Mất mạng — Đang chờ AI: N văn bản') and drain button."""
+        if not isinstance(snapshot, NetworkQueueStatusSnapshot):
+            return
+        pill_txt = snapshot.format_pill_text()
+        has_pending = snapshot.pending_count > 0
+        self.lbl_ai_queue_pill.setText(pill_txt)
+        self.lbl_ai_queue_pill.setVisible(has_pending)
+        self.btn_drain_ai_queue.setVisible(has_pending)
+        self.btn_drain_ai_queue.setEnabled(has_pending and not snapshot.is_draining)
+        if snapshot.is_draining:
+            self.btn_drain_ai_queue.setText("⏳ Đang xử lý hàng đợi AI...")
+        else:
+            self.btn_drain_ai_queue.setText("⚡ Xử lý hàng đợi AI ngay")
+
+    def _on_requeue_documents_for_ai(self, doc_ids: list[int]) -> None:
+        """Push selected OCR-only / failed documents into `ai_pending_queue` (`Đẩy vào hàng đợi chạy lại AI`)."""
+        unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
+        if not unique_ids:
+            return
+        enqueued = self.network_watcher.queue_manager.enqueue_documents_for_ai_retry(
+            unique_ids,
+            defer_auto_rename=self.config.auto_rename.allows_auto(),
+            defer_auto_filing=self.config.smart_filing.auto_filing_enabled,
+        )
+        snap = self.network_watcher.notify_queue_updated(
+            detail=f"Đã đẩy {enqueued} văn bản vào hàng đợi chạy lại AI."
+        )
+        self.apply_ai_queue_status(snap)
+        self.refresh_all_data()
+        self.lbl_status_summary.setText(
+            f"Đã đẩy {enqueued} văn bản vào hàng đợi Chờ AI (tổng đang chờ: {snap.pending_count})."
+        )
+
+    def trigger_drain_ai_queue_async(self) -> None:
+        """Manually drain `ai_pending_queue` off the UI thread when user clicks 'Xử lý hàng đợi AI ngay'."""
+        if self._ai_drain_slot.is_loading():
+            return
+        if not self.config.ai.api_keys:
+            self.show_multi_key_onboarding_dialog(force=True)
+            return
+        self.btn_drain_ai_queue.setEnabled(False)
+        self.btn_drain_ai_queue.setText("⏳ Đang xử lý hàng đợi AI...")
+
+        def _work() -> QueueDrainResult:
+            return self.network_watcher.drain_queue_now(force=True)
+
+        def _on_done(res: QueueDrainResult) -> None:
+            self.apply_ai_queue_status(self.network_watcher.get_status_snapshot())
+            self.refresh_all_data()
+            if res.message:
+                self.lbl_status_summary.setText(res.message)
+
+        def _on_err(err_msg: str) -> None:
+            self.apply_ai_queue_status(self.network_watcher.get_status_snapshot())
+            self.lbl_status_summary.setText(f"Lỗi xử lý hàng đợi AI: {err_msg}")
+
+        self._ai_drain_slot.submit(_work, _on_done, _on_err)
+
+    def _on_ai_queue_drained(self, res: object) -> None:
+        if not isinstance(res, QueueDrainResult):
+            return
+        self.apply_ai_queue_status(self.network_watcher.get_status_snapshot())
+        self.refresh_all_data()
+        if res.message:
+            self.lbl_status_summary.setText(res.message)
+
     def _on_rename_documents_requested(self, doc_ids: list[int]) -> None:
         unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
         if not unique_ids:
@@ -1066,6 +1184,7 @@ class MainWindow(QMainWindow):
         self._progress_timer.stop()
         self._pending_progress_snap = snap
         self._flush_job_progress()
+        self.apply_ai_queue_status(self.network_watcher.get_status_snapshot())
         self.refresh_all_data()
         started = self._job_started_perf
         self._job_started_perf = None
@@ -1440,6 +1559,7 @@ class MainWindow(QMainWindow):
     def quit_application(self) -> None:
         """Cleanly stop background watcher/jobs, hide tray icon, and exit window."""
         self._force_quit = True
+        self.network_watcher.stop()
         self.folder_watcher.stop()
         self.tray_icon.hide()
         self.close()
@@ -1474,6 +1594,9 @@ class MainWindow(QMainWindow):
         self.notification_service.project_notifications_emitted.disconnect(
             self._project_notifications_signal.emit
         )
+        self.network_watcher.status_changed.disconnect(self._ai_queue_status_signal.emit)
+        self.network_watcher.queue_drained.disconnect(self._ai_queue_drained_signal.emit)
+        self._ai_drain_slot.shutdown()
         self._kpi_slot.shutdown()
         self.dashboard_view.shutdown_async()
         self.documents_view.shutdown_async()
@@ -1483,6 +1606,7 @@ class MainWindow(QMainWindow):
         self.folders_view.shutdown_async()
         self.statistics_view.shutdown_async()
         self.settings_view.shutdown_async()
+        self.network_watcher.stop()
         self.folder_watcher.stop()
         self.tray_icon.hide()
         self.job_manager.shutdown(timeout_ms=5000)

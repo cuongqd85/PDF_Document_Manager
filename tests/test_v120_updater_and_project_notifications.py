@@ -76,14 +76,16 @@ from tests.fixtures.pdf_factory import create_text_pdf
 # 0. Version v1.2.0 metadata & migration 008 consistency
 # ---------------------------------------------------------------------------
 def test_v120_version_metadata_consistency() -> None:
-    assert APP_VERSION == "1.2.0"
+    assert APP_VERSION == "1.3.0"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.2.0"
+    assert parsed["project"]["version"] == "1.3.0"
     assert GITHUB_LATEST_RELEASE_URL == (
         "https://api.github.com/repos/cuongqd85/PDF_Document_Manager/releases/latest"
     )
     assert (DEFAULT_MIGRATIONS_DIR / "008_project_notifications.sql").is_file()
+    assert (DEFAULT_MIGRATIONS_DIR / "009_smart_project_filing.sql").is_file()
+    assert (DEFAULT_MIGRATIONS_DIR / "010_ai_deferred_queue.sql").is_file()
 
 
 # ---------------------------------------------------------------------------

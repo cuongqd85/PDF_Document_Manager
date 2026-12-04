@@ -235,7 +235,11 @@ class DocumentTableModel(QAbstractTableModel):
             if col == self.COL_EXEC_SUMMARY:
                 return (doc.executive_summary or "").replace("\n", " ")
             if col == self.COL_REVIEW_STATUS:
+                if getattr(doc, "ai_status", "COMPLETED") == "PENDING_AI":
+                    return "⏳ Chờ AI (Offline)"
                 pct = int(round(doc.overall_confidence * 100))
+                if getattr(doc, "ai_status", "COMPLETED") == "OCR_FALLBACK":
+                    return f"{label_review_status(doc.review_status.value)} ({pct}% • OCR)"
                 return f"{label_review_status(doc.review_status.value)} ({pct}%)"
             if col == self.COL_FILE_NAME:
                 return doc.file_name
@@ -266,9 +270,12 @@ class DocumentTableModel(QAbstractTableModel):
                 return QBrush(QColor(fg_hex))
 
         if col == self.COL_REVIEW_STATUS:
-            bg_hex, fg_hex = REVIEW_STATUS_COLORS.get(
-                doc.review_status.value, ("#F1F3F4", "#1F2937")
-            )
+            if getattr(doc, "ai_status", "COMPLETED") == "PENDING_AI":
+                bg_hex, fg_hex = ("#FEF3C7", "#92400E")
+            else:
+                bg_hex, fg_hex = REVIEW_STATUS_COLORS.get(
+                    doc.review_status.value, ("#F1F3F4", "#1F2937")
+                )
             if role == Qt.ItemDataRole.BackgroundRole:
                 return QBrush(QColor(bg_hex))
             if role == Qt.ItemDataRole.ForegroundRole:

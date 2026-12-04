@@ -17,11 +17,16 @@ from pdf_doc_manager.application.main_doc_ocr_orchestrator import (
 )
 from pdf_doc_manager.config import AiConfig, OcrConfig
 from pdf_doc_manager.constants import (
+    AI_STATUS_COMPLETED,
+    AI_STATUS_OCR_FALLBACK,
+    AI_STATUS_PENDING,
     EXTRACTION_PIPELINE_VERSION,
     META_EXTRACTED_SHA256_KEY,
     META_EXTRACTED_WITH_HEADER_OCR_KEY,
     META_NEEDS_REEXTRACT_KEY,
     META_PIPELINE_VERSION_KEY,
+    OFFLINE_POLICY_DEFER_AI,
+    OFFLINE_POLICY_IMMEDIATE_OCR,
 )
 from pdf_doc_manager.domain.confidence import ConfidenceConfig
 from pdf_doc_manager.domain.enums import (
@@ -937,6 +942,7 @@ class ExtractionService:
 
         self._apply_result_to_document(doc, result, locked_set)
         doc.needs_ocr = False
+        doc.ai_status = AI_STATUS_COMPLETED
         doc.ocr_engine = f"gemini:{ai_config.model}"
         doc.processing_ms = int((time.perf_counter() - started) * 1000)
         doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
@@ -1039,6 +1045,7 @@ class ExtractionService:
         force_reextract: bool = False,
         smart_early_stop: bool | None = None,
         allow_non_admin_fast_skip: bool | None = None,
+        offline_policy: str | None = None,
         _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
     ) -> tuple[ExtractionResult, OcrRunRecord | None]:
         """Smart 3-Tier router: Tier 1 Clean Fast Path -> Tier 2 Gemini Vision (if enabled) -> Offline Tesseract."""
@@ -1073,11 +1080,17 @@ class ExtractionService:
             inherited = self._try_inherit_from_sha256_donor(doc, ai_requested=ai_enabled)
             if inherited is not None:
                 return inherited, None
+        ai_failed_for_ocr_fallback = False
         if ai_enabled and ocr_mode != OcrMode.FORCE_ALL and Path(doc.file_path).is_file():
             existing_pages = self.doc_repo.get_pages(document_id)
             if not self._is_clean_tier1_text_document(doc, existing_pages, shared_pdf):
                 eff_ai_cfg = active_ai_cfg or AiConfig(enabled=True, api_keys=["injected"])
                 eff_client = active_client or GeminiVisionClient(eff_ai_cfg)
+                eff_offline_policy = (
+                    (offline_policy or getattr(eff_ai_cfg, "offline_policy", OFFLINE_POLICY_DEFER_AI))
+                    .strip()
+                    .upper()
+                )
                 try:
                     ai_result = self._run_gemini_vision_tier(
                         doc,
@@ -1092,6 +1105,41 @@ class ExtractionService:
                     )
                     return ai_result, None
                 except GeminiApiError as exc:
+                    if eff_offline_policy == OFFLINE_POLICY_DEFER_AI:
+                        from pdf_doc_manager.application.network_watcher import (
+                            AiPendingQueueManager,
+                        )
+
+                        logger.warning(
+                            "Gemini Vision AI mất mạng/lỗi API cho doc #%d (%s): %s -> đưa vào Hàng đợi Chờ AI (PENDING_AI, hoãn đổi tên & xếp thư mục).",
+                            document_id,
+                            doc.file_name,
+                            exc,
+                        )
+                        doc.ai_status = AI_STATUS_PENDING
+                        doc.review_status = ReviewStatus.NEEDS_REVIEW
+                        reasons = list(doc.review_reasons)
+                        if "PENDING_AI_OFFLINE" not in reasons:
+                            reasons.append("PENDING_AI_OFFLINE")
+                        doc.review_reasons = reasons
+                        doc.last_error_message = str(exc)[:400]
+                        self.doc_repo.upsert_document(doc, pages=None, sync_fts=True)
+                        AiPendingQueueManager(self.db).enqueue_document(
+                            document_id,
+                            reason="OFFLINE",
+                            last_error=str(exc)[:400],
+                            defer_auto_rename=True,
+                            defer_auto_filing=True,
+                        )
+                        return (
+                            ExtractionResult(
+                                overall_confidence=0.0,
+                                review_status=ReviewStatus.NEEDS_REVIEW,
+                                warning_codes=["PENDING_AI_OFFLINE"],
+                            ),
+                            None,
+                        )
+                    ai_failed_for_ocr_fallback = True
                     logger.warning(
                         "Gemini Vision AI lỗi/mất mạng cho doc #%d (%s): %s -> fallback tự động sang Tesseract Offline.",
                         document_id,
@@ -1099,6 +1147,7 @@ class ExtractionService:
                         exc,
                     )
                 except Exception as exc:
+                    ai_failed_for_ocr_fallback = True
                     logger.warning(
                         "Gemini Vision AI fallback cho doc #%d (%s): %s",
                         document_id,
@@ -1155,6 +1204,8 @@ class ExtractionService:
                 # Ensure OCR'd pages remain FTS-indexed even if metadata extraction fails
                 self.doc_repo.sync_fts_document(document_id)
                 raise
+            if ai_failed_for_ocr_fallback or (run is not None and run.ocr_pages_count > 0):
+                self.doc_repo.update_ai_status(document_id, AI_STATUS_OCR_FALLBACK)
             return result, run
         finally:
             page1_bgr_sink.clear()

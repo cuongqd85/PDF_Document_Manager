@@ -472,6 +472,7 @@ class DocumentRecord:
     reply_status: str = "Chờ xử lý"
     response_deadline: str | None = None
     summary_generated_at: str | None = None
+    ai_status: str = "COMPLETED"
 
     # Quality, traceability & review state
     overall_confidence: float = 0.0
@@ -498,6 +499,8 @@ class WatchedFolder:
     default_project_id: int | None = None
     project_name: str | None = None
     project_code: str | None = None
+    root_archive_folder: str | None = None
+    project_keywords: list[str] = field(default_factory=list)
     notify_new_docs: bool = True
     notify_urgent: bool = True
     notify_overdue_sla: bool = True
@@ -531,7 +534,7 @@ class WatchedFolder:
 
 @dataclass(slots=True)
 class Project:
-    """Managed project entity."""
+    """Managed project entity with v1.3.0 smart archive filing settings."""
 
     code: str
     name: str
@@ -539,6 +542,11 @@ class Project:
     description: str | None = None
     status: str = "ACTIVE"
     color_hex: str | None = None
+    keywords: list[str] = field(default_factory=list)
+    contract_prefixes: list[str] = field(default_factory=list)
+    root_archive_folder: str | None = None
+    auto_filing_enabled: bool = False
+    confidence_threshold: float = 0.80
     created_at: str = field(default_factory=_utc_now_iso)
     updated_at: str = field(default_factory=_utc_now_iso)
 

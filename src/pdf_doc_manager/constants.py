@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v1.2.0."""
+"""Application-wide constants for PDF Document Manager v1.3.0."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -66,6 +66,59 @@ BAN_QLDA_ARCHIVE_FOLDER_LABELS: dict[str, str] = {
     "05_Thanh_quyet_toan": "05_Thanh_quyet_toan — Tài chính, Thanh toán, Quyết toán",
     "06_GPMB": "06_GPMB — Giải phóng mặt bằng, Bồi thường, Tái định cư",
 }
+
+# v1.3.0 Standard 9-Folder Infrastructure Project Architecture
+SMART_PROJECT_SUBFOLDERS: tuple[str, ...] = (
+    "00_Inbox_Cho_phan_loai",
+    "01_Phap_ly_Chu_truong_Dau_tu",
+    "02_Thiet_ke_Du_toan_Tham_dinh",
+    "03_Dau_thau_Hop_dong",
+    "04_Giai_phong_Mat_bang_Tai_dinh_cu",
+    "05_Quan_ly_Chat_luong_Thi_cong",
+    "06_Tien_do_Bao_cao_Giao_ban",
+    "07_Thanh_quyet_toan_Giai_ngan",
+    "08_Van_ban_Den_Di_Chung",
+)
+
+SMART_PROJECT_SUBFOLDER_LABELS: dict[str, str] = {
+    "00_Inbox_Cho_phan_loai": "00_Inbox_Cho_phan_loai — Hộp thư đến / Chờ phân loại",
+    "01_Phap_ly_Chu_truong_Dau_tu": "01_Phap_ly_Chu_truong_Dau_tu — Pháp lý & Chủ trương đầu tư",
+    "02_Thiet_ke_Du_toan_Tham_dinh": "02_Thiet_ke_Du_toan_Tham_dinh — Khảo sát, Thiết kế, Dự toán & Thẩm định",
+    "03_Dau_thau_Hop_dong": "03_Dau_thau_Hop_dong — Đấu thầu, HSMT/HSDT & Hợp đồng",
+    "04_Giai_phong_Mat_bang_Tai_dinh_cu": "04_Giai_phong_Mat_bang_Tai_dinh_cu — GPMB, Bồi thường & Tái định cư",
+    "05_Quan_ly_Chat_luong_Thi_cong": "05_Quan_ly_Chat_luong_Thi_cong — Quản lý chất lượng, Thi công & Nghiệm thu",
+    "06_Tien_do_Bao_cao_Giao_ban": "06_Tien_do_Bao_cao_Giao_ban — Tiến độ, Báo cáo & Họp giao ban",
+    "07_Thanh_quyet_toan_Giai_ngan": "07_Thanh_quyet_toan_Giai_ngan — Thanh quyết toán & Giải ngân",
+    "08_Van_ban_Den_Di_Chung": "08_Van_ban_Den_Di_Chung — Văn bản Đến / Đi chung",
+}
+
+DEFAULT_SMART_FILING_CONFIDENCE_THRESHOLD = 0.80
+
+# v1.3.0 Offline AI Deferred Queue Policy & AI Status constants
+OFFLINE_POLICY_DEFER_AI = "DEFER_AI"
+OFFLINE_POLICY_IMMEDIATE_OCR = "IMMEDIATE_OCR"
+SUPPORTED_OFFLINE_POLICIES: tuple[str, ...] = (
+    OFFLINE_POLICY_DEFER_AI,
+    OFFLINE_POLICY_IMMEDIATE_OCR,
+)
+OFFLINE_POLICY_LABELS_VI: dict[str, str] = {
+    OFFLINE_POLICY_DEFER_AI: "Đưa vào Hàng đợi Chờ AI (Chờ AI khi có mạng — Khuyên dùng)",
+    OFFLINE_POLICY_IMMEDIATE_OCR: "Chạy ngay bằng Offline OCR dự phòng",
+}
+
+AI_STATUS_PENDING = "PENDING_AI"
+AI_STATUS_PROCESSING = "PROCESSING_AI"
+AI_STATUS_COMPLETED = "COMPLETED"
+AI_STATUS_OCR_FALLBACK = "OCR_FALLBACK"
+AI_STATUS_FAILED = "FAILED_AI"
+SUPPORTED_AI_STATUSES: tuple[str, ...] = (
+    AI_STATUS_PENDING,
+    AI_STATUS_PROCESSING,
+    AI_STATUS_COMPLETED,
+    AI_STATUS_OCR_FALLBACK,
+    AI_STATUS_FAILED,
+)
+DEFAULT_NETWORK_POLL_INTERVAL_SECONDS = 30.0
 
 # v1.1.0 Non-Standard Engineering Document Types (Ban QLDA Construction Domain)
 ENGINEERING_DOC_TYPES: tuple[tuple[str, str, str], ...] = (

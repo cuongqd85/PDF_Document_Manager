@@ -1,4 +1,4 @@
-"""Generate standalone self-contained docs/Huong_dan_su_dung.html with base64-embedded screenshots."""
+"""Generate standalone self-contained docs/Huong_dan_su_dung.html (v1.3.0) with privacy-sanitized screenshots."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def main() -> int:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Hướng dẫn sử dụng — PDF Document Manager v1.2.0</title>
+<title>Hướng dẫn sử dụng — PDF Document Manager v1.3.0</title>
 <style>
   :root {{
     --navy: #1B3A5C;
@@ -240,7 +240,6 @@ def main() -> int:
     border: 1px solid var(--border);
     padding: 10px 12px;
     text-align: left;
-    word-break: break-all;
   }}
   th {{ background: #F1F5F9; color: var(--navy); }}
   .lightbox {{
@@ -275,155 +274,124 @@ def main() -> int:
 <body>
   <aside class="sidebar">
     <div class="brand">PDF Document Manager</div>
-    <div class="brand-sub">Phiên bản v1.2.0 • Multi-Project &amp; Auto-Update</div>
+    <div class="brand-sub">Phiên bản v1.3.0 • Smart Filing &amp; Deferred AI</div>
     <ul class="nav-list">
-      <li><a href="#tong-quan" class="active">1. Tổng quan v1.2.0 &amp; Đa dự án / Auto-Update</a></li>
-      <li><a href="#cai-dat-multikey">2. Tự động tạo API Key &amp; Dynamic Router</a></li>
-      <li><a href="#quet-giam-sat">3. Quét &amp; Giám sát tự động</a></li>
-      <li><a href="#danh-muc-doi-ten">4. Danh mục, Tổng hợp AI &amp; Đổi tên Lưu trữ</a></li>
+      <li><a href="#tong-quan" class="active">1. Tổng quan nâng cấp v1.3.0</a></li>
+      <li><a href="#cay-thu-muc">2. Cây Thư mục Chuẩn 9 nhánh &amp; Undo Move</a></li>
+      <li><a href="#hang-doi-ai">3. Hàng đợi Chờ AI khi mất mạng</a></li>
+      <li><a href="#quet-giam-sat">4. Quét &amp; Giám sát tự động</a></li>
       <li><a href="#ra-soat-pdf">5. Review 3 cột &amp; Chuỗi liên kết VB</a></li>
-      <li><a href="#excel-thong-bao">6. Excel 24 cột &amp; Thông báo</a></li>
-      <li><a href="#sao-luu-sha256">7. Sao lưu WAL &amp; Khôi phục</a></li>
+      <li><a href="#cai-dat-multikey">6. Cài đặt AI, Multi-Key &amp; Auto-Update</a></li>
+      <li><a href="#sao-luu-sha256">7. Sao lưu WAL &amp; Bảo mật dữ liệu</a></li>
     </ul>
     <div class="sidebar-footer">
       Tài liệu đóng gói độc lập (Self-Contained HTML).<br>
-      Bấm vào bất kỳ hình ảnh nào để phóng to.<br><br>
-      © 2026 Nguyễn Hoàng Cường
+      Toàn bộ minh họa sử dụng dữ liệu mẫu giả lập.<br>
+      Bấm vào bất kỳ hình ảnh nào để phóng to.
     </div>
   </aside>
 
   <main class="content">
     <div class="hero">
-      <h1>Hướng dẫn sử dụng PDF Document Manager v1.2.0</h1>
-      <p>Phần mềm Windows Desktop Tiếng Việt chuyên dụng cho <strong>Ban Quản lý dự án (Ban QLDA)</strong> — kết hợp <strong>Cô lập đa Dự án &amp; Thông báo riêng theo từng Dự án</strong>, <strong>Cập nhật tự động qua GitHub Releases (giữ nguyên 100% dữ liệu)</strong>, <strong>Dynamic Model Router</strong>, <strong>Tự động tạo nhiều API Key (Multi-Project)</strong>, <strong>Tổng hợp ý chính AI</strong>, <strong>Chuỗi Hỏi – Trả lời / Căn cứ</strong> và <strong>100% Offline WinRT / Tesseract 5</strong>.</p>
+      <h1>Hướng dẫn sử dụng PDF Document Manager v1.3.0</h1>
+      <p>Phần mềm Windows Desktop Tiếng Việt chuyên dụng cho <strong>Ban Quản lý dự án hạ tầng xây dựng</strong> — nổi bật với <strong>Kiến trúc Cây 9 Thư mục Dự án Chuẩn &amp; Tự động Phân loại có Hoàn tác (Undo Move)</strong>, <strong>Hàng đợi Chờ AI khi mất mạng &amp; Tự động xử lý bù khi có mạng</strong>, <strong>Cô lập đa Dự án &amp; Thông báo riêng từng Dự án</strong> và <strong>Cập nhật tự động an toàn 100% dữ liệu</strong>.</p>
       <div class="badges">
-        <span class="badge">v1.2.0 Multi-Project &amp; Auto-Update</span>
-        <span class="badge">Safe GitHub Updater &amp; Pre-Migration Backup</span>
-        <span class="badge">Per-Project Filter &amp; Notification Center</span>
+        <span class="badge">v1.3.0 Smart Filing &amp; Deferred AI</span>
+        <span class="badge">9 Thư mục Dự án Chuẩn + Undo Move</span>
+        <span class="badge">Offline AI Deferred Queue (30s Recovery)</span>
         <span class="badge">Dynamic Model Router (Gemini 3.8 / 4)</span>
-        <span class="badge">Lưu trữ 01_Phap_ly .. 06_GPMB</span>
+        <span class="badge">Safe GitHub Updater &amp; Pre-Migration Backup</span>
       </div>
     </div>
 
     <section id="tong-quan">
-      <h2>1. Tổng quan nâng cấp v1.2.0 — Đa Dự án &amp; Cập nhật An toàn</h2>
-      <p><strong>PDF Document Manager v1.2.0</strong> bổ sung kiến trúc <strong>bảo toàn dữ liệu tuyệt đối khi nâng cấp</strong> và <strong>phân tách không gian làm việc / thông báo riêng cho từng Dự án</strong> bên cạnh bộ phân loại 9+ loại hồ sơ kỹ thuật xây dựng:</p>
+      <h2>1. Tổng quan nâng cấp v1.3.0</h2>
+      <p><strong>PDF Document Manager v1.3.0</strong> giải quyết trọn vẹn 2 bài toán thực chiến lớn nhất khi vận hành kho hồ sơ dự án xây dựng (ví dụ mẫu: <em>Ban QLDA Hạ tầng Giao thông Mẫu</em>, <em>Dự án Cầu Sông Hồng</em>, <em>Gói thầu XL-01</em>, <em>Công ty CP Xây dựng An Bình</em>):</p>
       <div class="grid-2">
         <div class="feat-card">
-          <strong>🔄 Cập nhật GitHub 1 chạm &amp; Bảo toàn 100% dữ liệu</strong>
-          Nút <strong>Kiểm tra &amp; Cập nhật phiên bản mới</strong> trong tab Cài đặt / Giới thiệu tự tải bản Portable mới và giải nén <strong>tuyệt đối bỏ qua <code>portable_data/</code></strong>; hỗ trợ di chuyển dữ liệu sang <code>%LOCALAPPDATA%\\PDF_Document_Manager</code> và tự động sao lưu CSDL trước mọi migration vào <code>backups/documents_pre_v*.db</code> (giữ 5 bản gần nhất).
+          <strong>🗂️ Khởi tạo 9 Thư mục Dự án Chuẩn &amp; Tự động Phân loại</strong>
+          1 chạm tạo bộ 9 thư mục chuẩn hạ tầng (<code>00_Inbox_Cho_phan_loai</code> → <code>08_Van_ban_Den_Di_Chung</code>), hỗ trợ quy tắc định tuyến chỉnh sửa được, thanh trượt <strong>Ngưỡng tin cậy</strong> (mặc định <code>0.80</code>) và lịch sử <strong>Hoàn tác (Undo Move)</strong> 1 chạm.
         </div>
         <div class="feat-card">
-          <strong>📂 Lọc tức thì theo Dự án &amp; Trung tâm Thông báo riêng</strong>
-          Gán <strong>Tên / Mã Dự án</strong> và công tắc thông báo riêng (<code>Mới / Hỏa tốc / Quá hạn SLA</code>) cho từng thư mục. Thanh chọn <strong>Dự án</strong> trên đỉnh cửa sổ lọc tức thì toàn bộ Dashboard, Danh mục, Review &amp; Đổi tên; thông báo khay hệ thống &amp; ngăn kéo <strong>Trung tâm Thông báo theo Dự án</strong> nhóm chặt theo từng dự án (VD: <code>[Dự án Cầu Cẩm Lý] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)</code>).
+          <strong>⏳ Hàng đợi Chờ AI khi mất mạng (Ưu tiên độ chính xác AI)</strong>
+          Khi mất mạng hoặc lỗi API, văn bản mới được lập chỉ mục nhẹ vào SQLite (<code>PENDING_AI</code>) và <strong>tạm hoãn đổi tên / xếp thư mục</strong> để tránh đặt tên sai từ OCR dự phòng. Khi có mạng trở lại, bộ giám sát nền (30s) tự chạy bù AI, cập nhật liên kết, đổi tên, xếp thư mục và báo khay hệ thống theo từng dự án.
         </div>
         <div class="feat-card">
-          <strong>📐 Phân loại Hồ sơ Kỹ thuật &amp; Bản vẽ (BV)</strong>
-          Nhận diện tự động <code>Hợp đồng (HĐ)</code>, <code>Phụ lục hợp đồng (PLHĐ)</code>, <code>Bản vẽ (BV)</code> (tự đọc khung tên góc dưới-phải bản vẽ khổ ngang lấy mã bản vẽ &amp; tên bản vẽ), <code>Chỉ dẫn kỹ thuật (CDKT)</code>, <code>Dự toán (DT)</code>, <code>HSMT/HSDT</code>, <code>BCKS/BCTT</code>, <code>BBNT</code>, <code>CO-CQ (CC)</code> và quy tắc tùy chỉnh (Custom Rules).
+          <strong>📂 Cô lập đa Dự án &amp; Trung tâm Thông báo riêng</strong>
+          Gán Tên / Mã dự án và 3 công tắc thông báo độc lập cho từng thư mục; thông báo System Tray &amp; ngăn kéo nhóm riêng theo dự án (VD: <code>[Dự án Cầu Sông Hồng] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)</code>).
         </div>
         <div class="feat-card">
-          <strong>🧠 Dynamic Model Router (Tự động theo công việc)</strong>
-          Tự dò model live qua <code>client.models.list()</code> (loại bỏ hoàn toàn <code>gemini-2.5-*</code>): dùng <code>gemini-3.8-flash</code> / <code>gemini-3.5-flash-lite</code> cho quét nhanh, và <code>gemini-4-hydrogen</code> / <code>gemini-4-neon</code> (dự phòng <code>gemini-3.8-flash</code>) cho Tổng hợp ý chính &amp; Chuỗi liên kết.
-        </div>
-        <div class="feat-card">
-          <strong>✨ Tổng hợp ý chính &amp; Độ khẩn / Thời hạn</strong>
-          Tích chọn <code>[✓]</code> các văn bản cần báo cáo → bấm <strong>Tổng hợp ý chính (AI)</strong> để trích xuất tóm tắt điều hành, yêu cầu/quyết định chính, thời hạn, độ khẩn (<code>Hỏa tốc/Thượng khẩn/Khẩn/Thường</code>) và chiều văn bản (<code>Đến/Đi</code>).
-        </div>
-        <div class="feat-card">
-          <strong>🗂️ Tab Đổi tên &amp; Lưu trữ chuẩn Ban QLDA</strong>
-          Tùy biến thành phần tên file (<code>[Ngày]</code>, <code>[Loại VB]</code>, <code>[Số hiệu]</code>, <code>[Cơ quan]</code>, <code>[Trích yếu]</code>), chỉnh sửa trực tiếp từng tên đích và lưu theo 3 chế độ (In-place / Copy / Lưu trữ vào <code>01_Phap_ly</code> → <code>06_GPMB</code>).
+          <strong>🔄 Cập nhật GitHub 1 chạm &amp; Sao lưu trước Migration</strong>
+          Tự sao lưu WAL-safe vào <code>portable_data/backups/</code> trước mọi migration (<code>009</code>, <code>010</code>...) và giữ 5 bản gần nhất; tự cập nhật bản Portable mà tuyệt đối không chạm tới <code>portable_data/</code>.
         </div>
       </div>
       <div class="callout ok">
-        <strong>Khởi chạy bản Portable:</strong> Giải nén gói phát hành và nhấp đúp <code>PDFDocumentManager.exe</code>. Mọi cơ sở dữ liệu, chuỗi liên kết, cấu hình và cache lưu độc lập trong thư mục <code>portable_data\\</code>.
+        <strong>Khởi chạy bản Portable:</strong> Giải nén gói phát hành và nhấp đúp <code>PDFDocumentManager.exe</code>. Mọi cơ sở dữ liệu, cấu hình và cache lưu độc lập trong thư mục <code>portable_data\\</code> (hoặc <code>%LOCALAPPDATA%\\PDF_Document_Manager</code>).
       </div>
     </section>
 
-    <section id="cai-dat-multikey">
-      <h2>2. Tự động tạo nhiều API Key (Multi-Project) &amp; Dynamic Model Router</h2>
-      <p>Trong tab <strong>CÀI ĐẶT</strong> phiên bản v1.1.0, bạn có thể dùng trình tự động tạo 1–5 API Key (mặc định 3) mỗi Key thuộc 1 Google Cloud Project riêng biệt để nhân 3–5× hạn mức Free Tier:</p>
+    <section id="cay-thu-muc">
+      <h2>2. Cây Thư mục Dự án Chuẩn (9 nhánh) &amp; Tự động Phân loại có Hoàn tác</h2>
+      <p>Mở tab <strong>ĐỔI TÊN &amp; LƯU TRỮ</strong> (hoặc mục <strong>Cây Thư mục &amp; Phân loại</strong> trong <strong>CÀI ĐẶT</strong>) và bấm <strong>Khởi tạo Hệ thống Thư mục Dự án Chuẩn...</strong>:</p>
       <ol class="steps">
-        <li>Mở tab <strong>CÀI ĐẶT</strong> → chọn chế độ <strong><code>Tự động theo tính chất công việc (Khuyên dùng)</code></strong> (hoặc chuyển sang chọn thủ công 1 model cố định và bấm <strong>Cập nhật Model (Live)</strong>).</li>
-        <li>Bấm nút <strong><code>⚡ Tự động tạo nhiều API Key (Mỗi Key 1 Project riêng)</code></strong> → chọn số lượng key mục tiêu (1–5, mặc định 3) và bấm <strong>Bắt đầu tạo tự động</strong>.</li>
-        <li>Trình duyệt Chrome/Edge sẽ mở <code>https://aistudio.google.com/apikey</code>; nếu cần đăng nhập Google / 2FA, wizard tự tạm dừng chờ bạn xác thực xong, sau đó tự lặp <em>N</em> lần <strong>Create API key → Create API key in new project</strong>, lọc trùng, kiểm tra <strong>live API ping</strong> và lưu trực tiếp vào <code>config.ai.api_keys</code>.</li>
-        <li>Nếu máy chưa cài trình duyệt Playwright, wizard tự hiển thị hướng dẫn dự phòng chi tiết kèm nút mở nhanh Google AI Studio để dán key thủ công.</li>
+        <li>Chọn nhanh một trong 3 bộ mẫu giả lập (<code>DA-CAU-SH</code> — Dự án Cầu Sông Hồng, <code>CT-BAC-NAM</code> — Dự án Cao tốc Bắc Nam Đoạn Mẫu, <code>KDT-MOI</code> — Dự án Hạ tầng Khu Đô thị Mới) hoặc nhập thông tin dự án của bạn gồm: <em>Mã dự án, Tên dự án, Từ khóa nhận diện, Tiền tố Hợp đồng / Gói thầu (VD: XL-01, TV-01)</em> và <em>Thư mục gốc Kho lưu trữ</em>.</li>
+        <li>Bấm <strong>🚀 Lưu Dự án &amp; Khởi tạo 9 Thư mục Chuẩn</strong> để tạo ngay 9 nhánh thư mục chuẩn hạ tầng:
+          <code>00_Inbox_Cho_phan_loai</code>, <code>01_Phap_ly_Chu_truong_Dau_tu</code>, <code>02_Thiet_ke_Du_toan_Tham_dinh</code>, <code>03_Dau_thau_Hop_dong</code>, <code>04_Giai_phong_Mat_bang_Tai_dinh_cu</code>, <code>05_Quan_ly_Chat_luong_Thi_cong</code>, <code>06_Tien_do_Bao_cao_Giao_ban</code>, <code>07_Thanh_quyet_toan_Giai_ngan</code>, <code>08_Van_ban_Den_Di_Chung</code>.</li>
+        <li>Chỉnh sửa trực tiếp quy tắc định tuyến theo Loại văn bản, Nhóm hồ sơ và Từ khóa ngay trong bảng quy tắc nếu cần.</li>
+        <li>Bật tùy chọn <strong>Tự động đổi tên &amp; xếp thư mục khi có file mới</strong> và điều chỉnh thanh trượt <strong>Ngưỡng tin cậy</strong> (mặc định <code>0.80</code>). Các tệp chưa đủ ngưỡng sẽ được xếp an toàn vào <code>00_Inbox_Cho_phan_loai</code>.</li>
+        <li>Bất kỳ lúc nào cần hoàn nguyên vị trí tệp, chọn dòng trong bảng <strong>Lịch sử Tự động Phân loại</strong> và bấm <strong>↩ Hoàn tác (Undo Move)</strong> — tệp và dữ liệu SQLite / FTS5 được khôi phục nguyên trạng.</li>
       </ol>
-      <div class="callout warn">
-        <strong>Lưu ý bảo mật:</strong> Không chia sẻ công khai API Key. Mọi key chỉ được lưu cục bộ trên máy tại <code>config.json</code>.
-      </div>
       <figure>
-        <img src="{img5}" alt="Cài đặt Dynamic Router và Auto Key Wizard">
-        <figcaption>Hình 1: Tab Cài đặt v1.1.0 — Điều phối model tự động (Dynamic Model Router), nút Tự động tạo nhiều API Key đa Project &amp; quản lý Quy tắc phân loại tùy chỉnh.</figcaption>
+        <img src="{img4}" alt="Tab Đổi tên và Cây Thư mục Dự án 9 nhánh kèm Hoàn tác Undo Move">
+        <figcaption>Hình 1: Tab Đổi tên &amp; Lưu trữ v1.3.0 — Bảng điều khiển Cây Thư mục &amp; Tự động Phân loại (9 thư mục chuẩn, số lượng trực tiếp, ngưỡng tin cậy 0.80 và lịch sử Hoàn tác Undo Move).</figcaption>
+      </figure>
+    </section>
+
+    <section id="hang-doi-ai">
+      <h2>3. Hàng đợi Chờ AI khi mất mạng &amp; Tự động phục hồi nền</h2>
+      <p>Để đảm bảo tên file chuẩn hóa và phân loại thư mục luôn đạt độ chính xác cao nhất từ Gemini AI, v1.3.0 bổ sung chính sách xử lý mất mạng trong tab <strong>CÀI ĐẶT</strong>:</p>
+      <ul>
+        <li><strong>Tùy chọn 1 (Mặc định — Khuyên dùng): Đưa vào Hàng đợi Chờ AI (<code>Chờ AI khi có mạng</code>)</strong> — File PDF mới được lập chỉ mục nhẹ vào SQLite với trạng thái <code>PENDING_AI</code>, <strong>tạm hoãn đổi tên và xếp thư mục</strong>, đồng thời xếp vào bảng <code>ai_pending_queue</code>.</li>
+        <li><strong>Tùy chọn 2: Chạy ngay bằng Offline OCR dự phòng</strong> — Dùng Windows OCR / Tesseract 5 ngay lập tức (nhãn <code>OCR_FALLBACK</code>). Sau này bạn vẫn có thể tích chọn <code>[✓]</code> các văn bản này trong <strong>DANH MỤC VĂN BẢN</strong> và bấm <strong>🔄 Đẩy vào hàng đợi chạy lại AI</strong>.</li>
+        <li><strong>Trạng thái trực tiếp &amp; Xử lý bù tự động mỗi 30 giây:</strong> Khi hàng đợi khác rỗng, thanh tiêu đề hiển thị huy hiệu <code>Mất mạng — Đang chờ AI: N văn bản</code> kèm nút <strong>⚡ Xử lý hàng đợi AI ngay</strong>. Ngay khi mạng &amp; Gemini API hoạt động trở lại, hệ thống tự động chạy bù AI, cập nhật tóm tắt &amp; chuỗi liên kết, thực thi đổi tên / xếp thư mục đã hoãn và gửi thông báo System Tray riêng theo từng dự án.</li>
+      </ul>
+      <figure>
+        <img src="{img1}" alt="Danh mục văn bản với huy hiệu Chờ AI Offline và nút Đẩy vào hàng đợi chạy lại AI">
+        <figcaption>Hình 2: Tab Danh mục văn bản v1.3.0 — Huy hiệu trực tiếp 'Mất mạng — Đang chờ AI: 2 văn bản', nút 'Xử lý hàng đợi AI ngay' và nút 'Đẩy vào hàng đợi chạy lại AI'.</figcaption>
       </figure>
     </section>
 
     <section id="quet-giam-sat">
-      <h2>3. Quét thư mục, Google Drive &amp; Giám sát tự động</h2>
-      <p>Ứng dụng hỗ trợ cả thư mục cục bộ (<code>D:\\...</code>), <strong>Google Drive Desktop Stream (<code>G:\\My Drive\\...</code>)</strong> và ổ ảo <code>subst</code>:</p>
-      <ul>
-        <li><strong>Quét tăng dần (Incremental SHA-256):</strong> Tự bỏ qua các file chưa thay đổi, phát hiện file di chuyển/trùng nội dung, tuyệt đối không tự tải hàng loạt file Google Drive ở trạng thái <code>ONLINE_ONLY</code>.</li>
-        <li><strong>Watchdog + PollingFallbackTimer 30 giây:</strong> Bật trong tab <strong>CÀI ĐẶT</strong> để tự động theo dõi thư mục <em>Hộp thư đến (Downloads)</em> và các <em>Thư mục dự án</em>. Khi có file PDF/DOCX mới, phần mềm tự trích xuất, cập nhật vào danh mục và ghi nối dòng vào file Excel dự án.</li>
-        <li><strong>Lịch sử quét chi tiết:</strong> Bảng <em>Lịch sử quét gần đây</em> hiển thị rõ thời gian bắt đầu, hoàn tất, tổng thời lượng và tốc độ trung bình (<code>s/tệp</code>).</li>
-      </ul>
+      <h2>4. Quét thư mục, Google Drive &amp; Giám sát tự động</h2>
+      <p>Ứng dụng hỗ trợ thư mục cục bộ (<code>D:\\Kho_DuAn_Mau\\...</code>), <strong>Google Drive Desktop Stream</strong> và ổ ảo <code>subst</code> với cơ chế quét tăng dần SHA-256 và bộ giám sát Watchdog + Polling 30 giây.</p>
       <figure>
         <img src="{img2}" alt="Quét thư mục và Giám sát tự động">
-        <figcaption>Hình 2: Tab Thư mục quét — Theo dõi trạng thái Local &amp; Google Drive, lịch sử quét và thanh tiến độ xử lý đa luồng.</figcaption>
-      </figure>
-    </section>
-
-    <section id="danh-muc-doi-ten">
-      <h2>4. Danh mục, Tổng hợp ý chính (AI) &amp; Tab Đổi tên – Lưu trữ Ban QLDA</h2>
-      <p>Tại tab <strong>DANH MỤC VĂN BẢN</strong>, bạn có thể lọc đa tiêu chí, tìm kiếm toàn văn <strong>SQLite FTS5</strong> (<code>Ctrl+K</code>), tích chọn từng văn bản ở cột <strong><code>[✓]</code></strong> và bấm <strong><code>✨ Tổng hợp ý chính (AI)</code></strong> để sinh tóm tắt điều hành, trích xuất yêu cầu/quyết định, thời hạn, độ khẩn (<code>Hỏa tốc / Thượng khẩn / Khẩn / Thường</code>) và chiều văn bản (<code>Văn bản Đến / Đi</code>).</p>
-      <figure>
-        <img src="{img1}" alt="Danh mục văn bản và Tổng hợp ý chính AI">
-        <figcaption>Hình 3: Tab Danh mục văn bản v1.1.0 với cột chọn [✓], nút Tổng hợp ý chính (AI), Độ khẩn &amp; Chiều văn bản.</figcaption>
-      </figure>
-      <h3>Tab riêng Đổi tên &amp; Lưu trữ (3 chế độ lưu &amp; 6 thư mục chuẩn Ban QLDA)</h3>
-      <p>Toàn bộ cấu hình đổi tên đã được tách khỏi Cài đặt sang tab chuyên biệt <strong>ĐỔI TÊN &amp; LƯU TRỮ</strong>: chọn các thành phần <code>[Ngày]</code>, <code>[Loại VB]</code>, <code>[Số hiệu]</code>, <code>[Cơ quan]</code>, <code>[Trích yếu]</code>, nhấp đúp chỉnh sửa trực tiếp từng tên file đích, tích chọn từng file và chọn 1 trong 3 chế độ: (1) Đổi tên trực tiếp tại chỗ (In-place), (2) Sao chép &amp; đổi tên sang thư mục đích, hoặc (3) Sao chép / Di chuyển phân loại tự động vào 6 thư mục chuẩn Ban QLDA (<code>01_Phap_ly</code>, <code>02_Thiet_ke_Du_toan</code>, <code>03_Dau_thau_Hop_dong</code>, <code>04_Thi_cong_QLCL</code>, <code>05_Thanh_quyet_toan</code>, <code>06_GPMB</code>).</p>
-      <figure>
-        <img src="{img4}" alt="Tab Đổi tên và Lưu trữ Ban QLDA">
-        <figcaption>Hình 4: Tab Đổi tên &amp; Lưu trữ — Tùy chỉnh thành phần tên file, sửa trực tiếp tên đích và phân loại tự động vào cây thư mục Ban QLDA.</figcaption>
+        <figcaption>Hình 3: Tab Thư mục quét — Theo dõi trạng thái đa dự án, lịch sử quét và nhật ký phân luồng AI / Chờ AI Offline.</figcaption>
       </figure>
     </section>
 
     <section id="ra-soat-pdf">
       <h2>5. Review 3 cột &amp; Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)</h2>
-      <p>Tab <strong>REVIEW &amp; LIÊN KẾT VB</strong> được thiết kế dạng 3 cột chuyên sâu cho cán bộ tổng hợp và Lãnh đạo Ban QLDA:</p>
-      <ul>
-        <li><strong>Cột trái:</strong> Danh sách văn bản lọc theo trạng thái rà soát hoặc trạng thái phản hồi kèm huy hiệu màu (<strong><code>Đã trả lời</code></strong>, <strong><code>Chờ xử lý</code></strong>, <strong><code>Quá hạn</code></strong>) và độ khẩn.</li>
-        <li><strong>Cột giữa:</strong> Trình xem PDF độ phân giải cao kết hợp 2 thẻ <em>Metadata &amp; Khóa trường (🔒)</em> và <em>✨ Tóm tắt điều hành (AI)</em> ngay bên dưới.</li>
-        <li><strong>Cột phải:</strong> <strong>Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)</strong> tự động trích xuất toàn bộ số hiệu viện dẫn (<code>Căn cứ...</code>, <code>Phúc đáp / Trả lời công văn số...</code>, <code>Kèm theo...</code>), bấm 1 chạm để nhảy nhanh giữa văn bản gốc và văn bản trả lời, đồng thời tự động chuyển văn bản đến sang <strong><code>Đã trả lời</code></strong> khi phát hiện văn bản đi phúc đáp khớp số hiệu.</li>
-      </ul>
+      <p>Tab <strong>REVIEW &amp; LIÊN KẾT VB</strong> tích hợp trình xem PDF độ phân giải cao, khóa trường dữ liệu (🔒), thẻ Tóm tắt điều hành (AI) và cột Chuỗi văn bản liên quan (Căn cứ / Phúc đáp / Kèm theo) cho phép bấm nhảy 1 chạm giữa các văn bản liên quan.</p>
       <figure>
         <img src="{img3}" alt="Review 3 cột và Chuỗi liên kết văn bản">
-        <figcaption>Hình 5: Tab Review &amp; Liên kết VB 3 cột — Huy hiệu Đã trả lời / Chờ xử lý / Quá hạn, xem trước PDF + Metadata và Chuỗi Căn cứ / Phúc đáp.</figcaption>
+        <figcaption>Hình 4: Tab Review &amp; Liên kết VB 3 cột với dữ liệu mẫu Dự án Cầu Sông Hồng / Gói thầu XL-01.</figcaption>
       </figure>
     </section>
 
-    <section id="excel-thong-bao">
-      <h2>6. Xuất Excel 24 cột (Tô màu Độ khẩn &amp; Quá hạn) &amp; Thông báo Khay hệ thống</h2>
-      <ul>
-        <li><strong>Excel 24 cột điều hành &amp; Hyperlink Unicode:</strong> Bên cạnh 18 cột danh mục hành chính gốc, bản v1.1.0 bổ sung 6 cột quản trị: <em>Chiều văn bản</em>, <em>Độ khẩn</em> (tô đỏ <code>Hỏa tốc</code>, tô vàng <code>Thượng khẩn/Khẩn</code>), <em>Trạng thái phản hồi</em> (tô đỏ <code>Quá hạn</code>, tô xanh <code>Đã trả lời</code>), <em>Tổng hợp ý chính (AI)</em>, <em>Yêu cầu / Quyết định chính</em> và <em>Thời hạn / Đơn vị thực hiện</em> — đi kèm link mở thẳng file PDF gốc.</li>
-        <li><strong>Hàng đợi chống khóa Excel:</strong> Nếu file <code>Danh_muc_van_ban.xlsx</code> đang được mở bởi Microsoft Excel khi Watcher chạy, dòng mới sẽ tự động xếp vào bảng SQLite <code>pending_excel_exports</code> và ghi bù ngay khi bạn đóng Excel.</li>
-        <li><strong>Thông báo chủ động (System Tray &amp; NotificationService):</strong> Thu nhỏ xuống khay hệ thống Windows khi đóng cửa sổ, phát âm báo nhẹ khi hoàn tất và hiển thị cảnh báo xoay vòng key / hết quota HTTP 429.</li>
-      </ul>
+    <section id="cai-dat-multikey">
+      <h2>6. Cài đặt AI, Chính sách Mất mạng, Multi-Key &amp; Tự động Cập nhật</h2>
+      <p>Trong tab <strong>CÀI ĐẶT</strong>, bạn có thể chọn chế độ xử lý khi mất mạng (<code>Chờ AI khi có mạng</code> hoặc <code>Offline OCR dự phòng</code>), bật <strong>Dynamic Model Router</strong>, dùng trình tự động tạo nhiều Gemini API Key đa Project, cấu hình <strong>Cây Thư mục &amp; Tự động Phân loại</strong> và bấm <strong>Kiểm tra &amp; Cập nhật phiên bản mới</strong>.</p>
+      <figure>
+        <img src="{img5}" alt="Cài đặt AI và Chính sách mất mạng v1.3.0">
+        <figcaption>Hình 5: Tab Cài đặt v1.3.0 — Chế độ xử lý khi mất mạng / lỗi API, Dynamic Model Router và trình tự động tạo nhiều API Key (vùng khóa đã được làm mờ bảo mật).</figcaption>
+      </figure>
     </section>
 
     <section id="sao-luu-sha256">
-      <h2>7. Sao lưu / Khôi phục an toàn WAL &amp; Mã kiểm tra SHA-256</h2>
-      <p>Trong tab <strong>CÀI ĐẶT → Sao lưu &amp; Khôi phục dữ liệu</strong>, bạn có thể tạo gói sao lưu <code>.zip</code> bất kỳ lúc nào (dùng SQLite Online Backup API an toàn với chế độ WAL, gồm CSDL metadata + OCR cache + <code>config.json</code>, không sao chép file PDF gốc). Trước khi khôi phục, phần mềm tự động kiểm tra toàn vẹn ZIP và tạo bản dự phòng <code>pre_restore_*.zip</code>.</p>
-      <table>
-        <thead>
-          <tr><th>Tệp phát hành</th><th>Mã kiểm tra SHA-256</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><code>PDF_Document_Manager_v1.0.0_Portable.zip</code></td>
-            <td><code>1fad6630bd7fd7fda00f8de0d3bbb6d14e9a109a410bcb0a9c9279fc1868cf38</code></td>
-          </tr>
-        </tbody>
-      </table>
-      <pre><code>Get-FileHash .\\PDF_Document_Manager_v1.0.0_Portable.zip -Algorithm SHA256</code></pre>
+      <h2>7. Sao lưu WAL, Pre-Migration Backup &amp; Bảo mật dữ liệu</h2>
+      <p>Mọi API Key và dữ liệu SQLite chỉ lưu cục bộ trên máy của bạn; bản phát hành Portable luôn xuất xưởng với <code>portable_data/config.json</code> trống (<code>api_keys = []</code>) và 0 tệp dữ liệu cá nhân. Trước mọi bước nâng cấp schema (<code>009</code>, <code>010</code>...), phần mềm tự động sao lưu CSDL WAL-safe vào <code>portable_data/backups/documents_pre_v*.db</code> (giữ 5 bản gần nhất).</p>
+      <pre><code>Get-FileHash .\\PDF_Document_Manager_v1.3.0_Portable.zip -Algorithm SHA256</code></pre>
     </section>
   </main>
 

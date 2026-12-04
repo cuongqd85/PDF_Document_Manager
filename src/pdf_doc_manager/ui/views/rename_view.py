@@ -45,8 +45,10 @@ from pdf_doc_manager.constants import (
     SAVE_MODE_COPY_TO_FOLDER,
     SAVE_MODE_IN_PLACE,
 )
+from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
 from pdf_doc_manager.domain.enums import AuditActionType, FileSyncState
 from pdf_doc_manager.domain.models import AuditLogEntry, DocumentRecord
+from pdf_doc_manager.ui.widgets.project_tree_manager import SmartProjectFilingPanel
 from pdf_doc_manager.ui.workers.async_runner import (
     MAX_UI_BATCH_ROWS,
     UiTaskSlot,
@@ -77,6 +79,7 @@ class RenameView(QWidget):
         super().__init__(parent)
         self.doc_service = doc_service
         self.settings_service = settings_service
+        self.project_organizer = ProjectOrganizerService(doc_service.db)
         self._suppress_cb = suppress_cb
         self._task_slot = UiTaskSlot(self)
         self._scope_folder_id: int | None = None
@@ -175,12 +178,17 @@ class RenameView(QWidget):
         self.btn_select_none = QPushButton("Bỏ chọn tất cả")
         self.lbl_summary = QLabel("0 tệp sẵn sàng")
         self.lbl_summary.setStyleSheet("font-weight: 600; color: #1B3A5C;")
+        self.btn_smart_file_selected = QPushButton("🗂️ Xếp thư mục Dự án thông minh")
+        self.btn_smart_file_selected.setToolTip(
+            "Tự động đổi tên & xếp các tệp đã tích chọn vào 9 thư mục chuẩn của Dự án (có thể Hoàn tác)"
+        )
         self.btn_execute = QPushButton("Thực thi Đổi tên & Lưu trữ")
         self.btn_execute.setProperty("primary", True)
         bar_sel.addWidget(self.btn_select_all)
         bar_sel.addWidget(self.btn_select_none)
         bar_sel.addSpacing(12)
         bar_sel.addWidget(self.lbl_summary, 1)
+        bar_sel.addWidget(self.btn_smart_file_selected)
         bar_sel.addWidget(self.btn_execute)
         root.addLayout(bar_sel)
 
@@ -205,6 +213,16 @@ class RenameView(QWidget):
         hdr_tbl.setSectionResizeMode(self.COL_STATUS, QHeaderView.ResizeMode.ResizeToContents)
         root.addWidget(self.tbl_files, 1)
 
+        # 4. v1.3.0 Smart Project Folder Tree & Auto-Filing + Undo Move Panel
+        self.smart_filing_panel = SmartProjectFilingPanel(
+            self.project_organizer,
+            self.settings_service,
+            suppress_cb=self._suppress_cb,
+            parent=self,
+        )
+        self.smart_filing_panel.files_changed.connect(self._on_smart_filing_files_changed)
+        root.addWidget(self.smart_filing_panel)
+
         # Signals
         for _, cb in self._token_checkboxes:
             cb.toggled.connect(self._on_token_changed)
@@ -217,6 +235,7 @@ class RenameView(QWidget):
         self.btn_select_none.clicked.connect(lambda: self._set_all_checked(False))
         self.btn_refresh.clicked.connect(self.reload)
         self.chk_only_unstandardized.toggled.connect(self.reload)
+        self.btn_smart_file_selected.clicked.connect(self.smart_file_selected)
         self.btn_execute.clicked.connect(self.execute_selected)
         self.tbl_files.itemChanged.connect(self._on_table_item_changed)
 
@@ -330,6 +349,7 @@ class RenameView(QWidget):
         def _on_done(rows: list[DocumentRecord]) -> None:
             self._documents = list(rows)
             self._populate_table()
+            self.smart_filing_panel.reload()
             self.data_loaded.emit()
 
         self._task_slot.submit(_work, _on_done)
@@ -465,6 +485,52 @@ class RenameView(QWidget):
         )
         self.btn_execute.setText(f"Thực thi Đổi tên & Lưu trữ ({checked_cnt} tệp)")
         self.btn_execute.setEnabled(checked_cnt > 0)
+        self.btn_smart_file_selected.setEnabled(checked_cnt > 0)
+
+    def _on_smart_filing_files_changed(self) -> None:
+        self.files_updated.emit()
+        self.reload()
+
+    def smart_file_selected(self, *, silent: bool = False) -> tuple[int, int, list[str]]:
+        """Auto-rename & file checked documents into configured 9-folder standard project trees."""
+        plan = self.build_plan_items()
+        if not plan:
+            if not silent:
+                QMessageBox.information(
+                    self, "Chưa chọn tệp", "Vui lòng tích chọn ít nhất 1 tệp để phân loại tự động."
+                )
+            return 0, 0, []
+        cfg = self.settings_service.get_config()
+        filed = 0
+        skipped = 0
+        errors: list[str] = []
+        for item in plan:
+            res = self.project_organizer.auto_file_document(
+                item.doc_id,
+                auto_rename=True,
+                rename_config=cfg.auto_rename,
+                confidence_threshold=cfg.smart_filing.confidence_threshold,
+                route_low_confidence_to_inbox=cfg.smart_filing.route_low_confidence_to_inbox,
+                suppress_cb=self._suppress_cb,
+            )
+            if res.status == "FILED":
+                filed += 1
+            elif res.status in ("SKIPPED_LOW_CONFIDENCE", "DEFERRED_PENDING_AI", "NO_PROJECT_ROOT"):
+                skipped += 1
+                errors.append(f"{item.source_path.name}: {res.message}")
+            else:
+                errors.append(f"{item.source_path.name}: {res.message}")
+
+        self.smart_filing_panel.reload()
+        self.files_updated.emit()
+        self.reload()
+        if not silent:
+            msg = f"Đã tự động phân loại & xếp thư mục {filed} tệp (bỏ qua: {skipped})."
+            if errors:
+                QMessageBox.warning(self, "Hoàn tất phân loại thông minh", msg + "\n\n" + "\n".join(errors[:6]))
+            else:
+                QMessageBox.information(self, "Hoàn tất phân loại thông minh", msg)
+        return filed, skipped, errors
 
     def build_plan_items(self) -> list[FileOperationPlanItem]:
         """Collect all checked rows with user-edited filenames and chosen Ban QLDA archive folders."""

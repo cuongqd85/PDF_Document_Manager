@@ -23,18 +23,22 @@ from pdf_doc_manager.constants import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_LOG_BACKUP_COUNT,
     DEFAULT_LOG_MAX_BYTES,
+    DEFAULT_NETWORK_POLL_INTERVAL_SECONDS,
     DEFAULT_PDF_ENGINE,
     DEFAULT_READINESS_DELAY_SECONDS,
     DEFAULT_READINESS_RETRIES,
     DEFAULT_RENAME_TOKENS,
     DEFAULT_REVIEW_CONFIDENCE_THRESHOLD,
+    DEFAULT_SMART_FILING_CONFIDENCE_THRESHOLD,
     LOCAL_APPDATA_APP_DIR_NAME,
     MANUAL_MODEL_ROUTING_MODE,
+    OFFLINE_POLICY_DEFER_AI,
     PORTABLE_ENV_VAR,
     PORTABLE_FLAG_FILENAME,
     SAVE_MODE_IN_PLACE,
     STORAGE_PREFERENCE_FILENAME,
     SUPPORTED_GEMINI_MODELS,
+    SUPPORTED_OFFLINE_POLICIES,
     SUPPORTED_PDF_ENGINES,
     SUPPORTED_SAVE_MODES,
 )
@@ -289,12 +293,21 @@ class AiConfig:
     jpeg_quality: int = 78
     ai_first_bypass: bool = True
     max_parallel_workers: int = 8
+    offline_policy: str = OFFLINE_POLICY_DEFER_AI
+    network_poll_interval_seconds: float = DEFAULT_NETWORK_POLL_INTERVAL_SECONDS
 
     def __post_init__(self) -> None:
         rm = (self.model_routing_mode or AUTO_MODEL_ROUTING_MODE).strip().lower()
         if rm not in (AUTO_MODEL_ROUTING_MODE, MANUAL_MODEL_ROUTING_MODE):
             rm = AUTO_MODEL_ROUTING_MODE
         self.model_routing_mode = rm
+        pol = (self.offline_policy or OFFLINE_POLICY_DEFER_AI).strip().upper()
+        if pol not in SUPPORTED_OFFLINE_POLICIES:
+            pol = OFFLINE_POLICY_DEFER_AI
+        self.offline_policy = pol
+        self.network_poll_interval_seconds = max(
+            1.0, float(self.network_poll_interval_seconds or DEFAULT_NETWORK_POLL_INTERVAL_SECONDS)
+        )
 
     def recommended_workers(self) -> int:
         """Scale parallel AI workers as `min(8, max(4, len(api_keys) * 3))` (1 when no key)."""
@@ -371,6 +384,21 @@ class AutomationConfig:
 
 
 @dataclass(slots=True)
+class SmartFilingConfig:
+    """v1.3.0 Smart Project Folder Architecture & Auto-Filing settings."""
+
+    auto_filing_enabled: bool = False
+    confidence_threshold: float = DEFAULT_SMART_FILING_CONFIDENCE_THRESHOLD
+    route_low_confidence_to_inbox: bool = True
+
+    def __post_init__(self) -> None:
+        self.auto_filing_enabled = bool(self.auto_filing_enabled)
+        thr = float(self.confidence_threshold if self.confidence_threshold is not None else DEFAULT_SMART_FILING_CONFIDENCE_THRESHOLD)
+        self.confidence_threshold = max(0.0, min(1.0, thr))
+        self.route_low_confidence_to_inbox = bool(self.route_low_confidence_to_inbox)
+
+
+@dataclass(slots=True)
 class TrayConfig:
     """Windows System Tray behavior (QSystemTrayIcon) and completion chime."""
 
@@ -400,6 +428,7 @@ class AppConfig:
     ocr: OcrConfig = field(default_factory=OcrConfig)
     ai: AiConfig = field(default_factory=AiConfig)
     auto_rename: AutoRenameConfig = field(default_factory=AutoRenameConfig)
+    smart_filing: SmartFilingConfig = field(default_factory=SmartFilingConfig)
     automation: AutomationConfig = field(default_factory=AutomationConfig)
     tray: TrayConfig = field(default_factory=TrayConfig)
     custom_classification_rules: list[dict[str, Any]] = field(default_factory=list)
@@ -513,6 +542,7 @@ class AppConfig:
             "ocr": asdict(self.ocr),
             "ai": asdict(self.ai),
             "auto_rename": asdict(self.auto_rename),
+            "smart_filing": asdict(self.smart_filing),
             "automation": asdict(self.automation),
             "tray": asdict(self.tray),
             "custom_classification_rules": list(self.custom_classification_rules),
@@ -676,6 +706,15 @@ class AppConfig:
                 max_parallel_workers=int(
                     a_raw.get("max_parallel_workers", self.ai.max_parallel_workers)
                 ),
+                offline_policy=str(
+                    a_raw.get("offline_policy", self.ai.offline_policy) or OFFLINE_POLICY_DEFER_AI
+                ),
+                network_poll_interval_seconds=float(
+                    a_raw.get(
+                        "network_poll_interval_seconds",
+                        self.ai.network_poll_interval_seconds,
+                    )
+                ),
             )
         if isinstance(raw.get("auto_rename"), dict):
             r_raw = raw["auto_rename"]
@@ -699,6 +738,22 @@ class AppConfig:
                 save_mode=str(r_raw.get("save_mode", self.auto_rename.save_mode) or SAVE_MODE_IN_PLACE),
                 archive_action=str(r_raw.get("archive_action", self.auto_rename.archive_action) or "COPY"),
                 target_dir=(str(r_raw["target_dir"]) if r_raw.get("target_dir") else None),
+            )
+        if isinstance(raw.get("smart_filing"), dict):
+            sf_raw = raw["smart_filing"]
+            self.smart_filing = SmartFilingConfig(
+                auto_filing_enabled=bool(
+                    sf_raw.get("auto_filing_enabled", self.smart_filing.auto_filing_enabled)
+                ),
+                confidence_threshold=float(
+                    sf_raw.get("confidence_threshold", self.smart_filing.confidence_threshold)
+                ),
+                route_low_confidence_to_inbox=bool(
+                    sf_raw.get(
+                        "route_low_confidence_to_inbox",
+                        self.smart_filing.route_low_confidence_to_inbox,
+                    )
+                ),
             )
         if isinstance(raw.get("automation"), dict):
             m_raw = raw["automation"]

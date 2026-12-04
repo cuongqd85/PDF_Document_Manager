@@ -121,6 +121,7 @@ class DocumentRepository:
             reply_status=(str(row["reply_status"]) if ("reply_status" in keys and row["reply_status"]) else "Chờ xử lý"),
             response_deadline=row["response_deadline"] if "response_deadline" in keys else None,
             summary_generated_at=row["summary_generated_at"] if "summary_generated_at" in keys else None,
+            ai_status=(str(row["ai_status"]) if ("ai_status" in keys and row["ai_status"]) else "COMPLETED"),
             overall_confidence=float(row["overall_confidence"]),
             field_confidences=json.loads(row["field_confidences_json"] or "{}"),
             locked_fields=json.loads(row["locked_fields_json"] or "[]"),
@@ -683,6 +684,16 @@ class DocumentRepository:
                 doc_id = int(cursor.lastrowid)
                 record.id = doc_id
                 locked_set = set(record.locked_fields)
+                if record.ai_status and record.ai_status != "COMPLETED":
+                    cols = {
+                        str(r["name"])
+                        for r in conn.execute("PRAGMA table_info(documents)").fetchall()
+                    }
+                    if "ai_status" in cols:
+                        conn.execute(
+                            "UPDATE documents SET ai_status = ? WHERE id = ?",
+                            (str(record.ai_status), doc_id),
+                        )
             else:
                 doc_id = int(existing["id"])
                 record.id = doc_id
@@ -787,6 +798,11 @@ class DocumentRepository:
                         doc_id,
                     ),
                 )
+                if "ai_status" in set(existing.keys()) and record.ai_status:
+                    conn.execute(
+                        "UPDATE documents SET ai_status = ? WHERE id = ?",
+                        (str(record.ai_status), doc_id),
+                    )
 
             if pages is not None:
                 self._upsert_pages_in_tx(conn, doc_id, pages)
@@ -1433,6 +1449,13 @@ class DocumentRepository:
             clauses.append("d.needs_ocr = 1")
         elif ocr_state == "NO_OCR":
             clauses.append("d.needs_ocr = 0 AND d.ocr_pages_count = 0")
+        elif ocr_state in ("PENDING_AI", "OCR_FALLBACK", "FAILED_AI"):
+            clauses.append("d.ai_status = ?")
+            params.append(str(ocr_state))
+
+        if f.get("ai_status"):
+            clauses.append("d.ai_status = ?")
+            params.append(str(f["ai_status"]))
 
         if f.get("has_warnings_only"):
             clauses.append("d.review_reasons_json != '[]'")
@@ -1689,6 +1712,21 @@ class DocumentRepository:
                 }
                 for r in unique_rows
             ]
+
+    def update_ai_status(self, document_id: int, ai_status: str) -> None:
+        """Persist document `ai_status` (`PENDING_AI`, `PROCESSING_AI`, `COMPLETED`, `OCR_FALLBACK`, `FAILED_AI`)."""
+        now = _utc_now_iso()
+        with self.db.transaction() as conn:
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(documents)").fetchall()
+            }
+            if "ai_status" not in cols:
+                return
+            conn.execute(
+                "UPDATE documents SET ai_status = ?, updated_at = ? WHERE id = ?",
+                (str(ai_status), now, int(document_id)),
+            )
 
     def update_review_status(
         self,

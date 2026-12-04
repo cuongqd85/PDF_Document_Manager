@@ -115,6 +115,19 @@ PREFERRED_PING_MODELS: tuple[str, ...] = (
 )
 
 
+def probe_gemini_tcp_connectivity(
+    host: str = "generativelanguage.googleapis.com",
+    port: int = 443,
+    timeout: float = 5.0,
+) -> bool:
+    """Lightweight TCP reachability check isolated inside infrastructure/ai."""
+    try:
+        with socket.create_connection((host, int(port)), timeout=float(timeout)):
+            return True
+    except OSError:
+        return False
+
+
 def is_ai_studio_api_key(api_key: str | None) -> bool:
     """Return True if key has standard Google AI Studio prefix (`AIzaSy...`)."""
     return (api_key or "").strip().startswith("AIzaSy")

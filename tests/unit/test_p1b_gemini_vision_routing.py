@@ -286,6 +286,7 @@ def test_p1b_smart_3tier_routing_and_lock_preservation(
         ai_config=ai_cfg,
         ai_client=client_fail,
         ocr_engine=_FallbackOcrEngine(),
+        offline_policy="IMMEDIATE_OCR",
     )
     assert fallback_spy["ocr"] >= 1
     assert run3 is not None

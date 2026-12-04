@@ -1,4 +1,4 @@
-"""Generate 5 crisp 1280x800 real PySide6 UI screenshots using isolated mock Vietnamese data."""
+"""Generate 5 crisp 1280x800 PySide6 UI screenshots for v1.3.0 using strictly sanitized fictional data + selective Gaussian blur."""
 
 from __future__ import annotations
 
@@ -15,14 +15,18 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from PIL import Image, ImageDraw, ImageFont
-from PySide6.QtCore import QCoreApplication, Qt
-from PySide6.QtGui import QColor, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QScrollArea
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PySide6.QtCore import QCoreApplication, QPoint, Qt
+from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
 
-from pdf_doc_manager.application.document_service import RenamePreviewItem
+from pdf_doc_manager.application.network_watcher import (
+    AiPendingQueueManager,
+    NetworkQueueStatusSnapshot,
+)
 from pdf_doc_manager.application.notification_service import NotificationService
 from pdf_doc_manager.config import AppConfig
+from pdf_doc_manager.constants import AI_STATUS_OCR_FALLBACK, OFFLINE_POLICY_DEFER_AI
+from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
 from pdf_doc_manager.domain.enums import (
     FileSyncState,
     PdfType,
@@ -34,7 +38,6 @@ from pdf_doc_manager.domain.enums import (
 from pdf_doc_manager.domain.models import (
     DocumentRecord,
     PageContent,
-    Project,
     ScanJobRecord,
     WatchedFolder,
 )
@@ -43,11 +46,10 @@ from pdf_doc_manager.infrastructure.db.repositories import (
     DocumentRepository,
     FolderRepository,
     JobRepository,
-    ProjectRepository,
 )
+from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
 from pdf_doc_manager.ui.main_window import MainWindow
 from pdf_doc_manager.ui.theme import apply_app_theme
-from pdf_doc_manager.ui.views.documents_view import RenamePreviewDialog
 from pdf_doc_manager.ui.workers.job_manager import JobProgressSnapshot
 
 OUT_DIR = REPO_ROOT / "docs" / "screenshots"
@@ -86,7 +88,7 @@ def _create_mock_vn_admin_pdf(
     signer_title: str,
     signer_name: str,
 ) -> Path:
-    """Render an authentic-looking synthetic Vietnamese administrative PDF page (zero real data)."""
+    """Render an authentic-looking synthetic Vietnamese administrative PDF page (100% fictional data)."""
     w, h = 1240, 1754  # A4 @ 150 DPI
     img = Image.new("RGB", (w, h), (255, 255, 255))
     draw = ImageDraw.Draw(img)
@@ -100,7 +102,7 @@ def _create_mock_vn_admin_pdf(
     # Top-left: Issuer
     draw.text((100, 95), issuer_top, fill=(20, 20, 20), font=f_small)
     draw.text((85, 130), issuer_main, fill=(15, 15, 15), font=f_small_b)
-    draw.line([(170, 168), (430, 168)], fill=(30, 30, 30), width=2)
+    draw.line([(170, 168), (470, 168)], fill=(30, 30, 30), width=2)
     draw.text((135, 185), f"Số: {doc_number}", fill=(20, 20, 20), font=f_med)
 
     # Top-right: National motto & place-date
@@ -129,11 +131,10 @@ def _create_mock_vn_admin_pdf(
         draw.text((110, footer_y + 34 + idx * 30), rec, fill=(40, 40, 40), font=f_small)
 
     draw.text((740, footer_y), signer_title, fill=(15, 15, 15), font=f_med_b)
-    # Synthetic red circular seal
     cx, cy, r = 790, footer_y + 115, 78
     draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(210, 38, 48), width=5)
     draw.ellipse((cx - r + 10, cy - r + 10, cx + r - 10, cy + r - 10), outline=(210, 38, 48), width=2)
-    draw.text((cx - 52, cy - 12), "BQLDA MẪU", fill=(210, 38, 48), font=f_small_b)
+    draw.text((cx - 56, cy - 12), "BQLDA MẪU", fill=(210, 38, 48), font=f_small_b)
     draw.text((730, footer_y + 205), signer_name, fill=(15, 15, 15), font=f_med_b)
 
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -141,12 +142,35 @@ def _create_mock_vn_admin_pdf(
     return dest
 
 
+def apply_selective_gaussian_blur(
+    image_path: Path,
+    blur_boxes: list[tuple[int, int, int, int]],
+    *,
+    radius: float = 5.5,
+) -> Path:
+    """Apply selective Pillow `ImageFilter.GaussianBlur` over sensitive path/header/key regions."""
+    if not blur_boxes:
+        return image_path
+    with Image.open(image_path) as img:
+        rgb = img.convert("RGB")
+        w, h = rgb.size
+        for x0, y0, x1, y1 in blur_boxes:
+            cx0 = max(0, min(w - 1, int(x0)))
+            cy0 = max(0, min(h - 1, int(y0)))
+            cx1 = max(cx0 + 1, min(w, int(x1)))
+            cy1 = max(cy0 + 1, min(h, int(y1)))
+            region = rgb.crop((cx0, cy0, cx1, cy1))
+            blurred = region.filter(ImageFilter.GaussianBlur(radius=radius))
+            rgb.paste(blurred, (cx0, cy0))
+        rgb.save(image_path, "PNG")
+    return image_path
+
+
 def _pump_events(app: QApplication, win: MainWindow, *, max_wait_s: float = 5.0) -> None:
     deadline = time.monotonic() + max_wait_s
     while time.monotonic() < deadline:
         app.processEvents()
         if not win.is_ui_loading():
-            # Let queued UI paints settle
             for _ in range(12):
                 app.processEvents()
                 time.sleep(0.015)
@@ -155,7 +179,23 @@ def _pump_events(app: QApplication, win: MainWindow, *, max_wait_s: float = 5.0)
     app.processEvents()
 
 
-def _save_widget_png(widget: MainWindow, out_path: Path) -> None:
+def _widget_rect_in_window(win: MainWindow, widget: QWidget, *, pad: int = 2) -> tuple[int, int, int, int]:
+    """Compute exact pixel bounding box of a child widget relative to `win` for accurate selective blur."""
+    tl = widget.mapTo(win, QPoint(0, 0))
+    return (
+        max(0, tl.x() - pad),
+        max(0, tl.y() - pad),
+        min(win.width(), tl.x() + widget.width() + pad),
+        min(win.height(), tl.y() + widget.height() + pad),
+    )
+
+
+def _save_widget_png(
+    widget: MainWindow,
+    out_path: Path,
+    *,
+    blur_boxes: list[tuple[int, int, int, int]] | None = None,
+) -> None:
     pix = widget.grab()
     if pix.width() != TARGET_W or pix.height() != TARGET_H:
         pix = pix.scaled(
@@ -166,31 +206,8 @@ def _save_widget_png(widget: MainWindow, out_path: Path) -> None:
         )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     assert pix.save(str(out_path), "PNG"), f"Failed to save {out_path}"
-
-
-def _composite_modal_over_window(
-    win: MainWindow,
-    dialog: RenamePreviewDialog,
-    out_path: Path,
-) -> None:
-    base_pix = win.grab()
-    if base_pix.width() != TARGET_W or base_pix.height() != TARGET_H:
-        base_pix = base_pix.scaled(
-            TARGET_W,
-            TARGET_H,
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-    dlg_pix = dialog.grab()
-    composed = QPixmap(base_pix)
-    painter = QPainter(composed)
-    painter.fillRect(composed.rect(), QColor(15, 23, 42, 110))
-    dx = max(0, (composed.width() - dlg_pix.width()) // 2)
-    dy = max(0, (composed.height() - dlg_pix.height()) // 2)
-    painter.drawPixmap(dx, dy, dlg_pix)
-    painter.end()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    assert composed.save(str(out_path), "PNG"), f"Failed to save {out_path}"
+    if blur_boxes:
+        apply_selective_gaussian_blur(out_path, blur_boxes)
 
 
 def main() -> int:
@@ -201,24 +218,27 @@ def main() -> int:
     apply_app_theme(app, font_size_pt=10)  # type: ignore[arg-type]
 
     with tempfile.TemporaryDirectory(
-        prefix="pdm_screenshots_", ignore_cleanup_errors=True
+        prefix="pdm_screenshots_v130_", ignore_cleanup_errors=True
     ) as tmp_str:
         tmp_root = Path(tmp_str)
         cfg = AppConfig.create(base_dir=tmp_root / "app_data", portable=True)
         cfg.ai.enabled = True
+        cfg.ai.offline_policy = OFFLINE_POLICY_DEFER_AI
         cfg.ai.api_keys = [
-            "AIzaSy_MOCK_PROJECT_KEY_01_DEMO_ONLY",
-            "AIzaSy_MOCK_PROJECT_KEY_02_DEMO_ONLY",
-            "AIzaSy_MOCK_PROJECT_KEY_03_DEMO_ONLY",
+            "AIzaSy_DEMO_KEY_01_SANITIZED_ONLY",
+            "AIzaSy_DEMO_KEY_02_SANITIZED_ONLY",
+            "AIzaSy_DEMO_KEY_03_SANITIZED_ONLY",
         ]
         cfg.ai.model = "gemini-3.8-flash"
+        cfg.smart_filing.auto_filing_enabled = True
+        cfg.smart_filing.confidence_threshold = 0.80
         cfg.automation.watch_enabled = False
-        cfg.automation.inbox_dir = str(tmp_root / "Downloads_Inbox")
-        proj_dir_1 = tmp_root / "HoSo_DuAn_Hạ_Tầng_Mẫu"
-        proj_dir_2 = tmp_root / "Drive_HoSo_PhapLy_Mẫu"
+        cfg.automation.inbox_dir = str(tmp_root / "Inbox_Mau")
+        proj_dir_1 = tmp_root / "Kho_DuAn_Mau" / "DA-CAU-SH"
+        proj_dir_2 = tmp_root / "Kho_DuAn_Mau" / "KDT-MOI"
         proj_dir_1.mkdir(parents=True, exist_ok=True)
         proj_dir_2.mkdir(parents=True, exist_ok=True)
-        (tmp_root / "Downloads_Inbox").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "Inbox_Mau").mkdir(parents=True, exist_ok=True)
         cfg.automation.project_dirs = [str(proj_dir_1), str(proj_dir_2)]
         cfg.tray.sound_enabled = True
         cfg.tray.show_notifications = True
@@ -227,198 +247,226 @@ def main() -> int:
 
         db = DatabaseManager(cfg.paths.db_path, config=cfg.database)
         db.initialize()
-        proj_repo = ProjectRepository(db)
+        organizer = ProjectOrganizerService(db)
         folder_repo = FolderRepository(db)
         doc_repo = DocumentRepository(db)
         job_repo = JobRepository(db)
 
-        p1_name = "Dự án Nâng cấp Hạ tầng Giao thông Mẫu"
-        p2_name = "Dự án Xây dựng Cầu Vượt Khu Công nghiệp"
-        p3_name = "Hồ sơ Pháp lý & Quản lý Dự án 2026"
-        p1_id = proj_repo.upsert_project(Project(code="DA-HT01", name=p1_name))
-        p2_id = proj_repo.upsert_project(Project(code="DA-CT02", name=p2_name))
-        p3_id = proj_repo.upsert_project(Project(code="DA-PL03", name=p3_name))
-        assert p1_id and p2_id and p3_id
+        # Strictly neutral fictional infrastructure projects
+        p1 = organizer.setup_project_profile(
+            code="DA-CAU-SH",
+            name="Dự án Cầu Sông Hồng",
+            root_archive_folder=proj_dir_1,
+            keywords=["Cầu Sông Hồng", "Ban QLDA Hạ tầng Giao thông Mẫu", "DA-CAU-SH"],
+            contract_prefixes=["XL-01", "TV-01", "SH-"],
+            auto_filing_enabled=True,
+            confidence_threshold=0.80,
+            create_folders=True,
+        )
+        p2 = organizer.setup_project_profile(
+            code="CT-BAC-NAM",
+            name="Dự án Cao tốc Bắc Nam Đoạn Mẫu",
+            root_archive_folder=tmp_root / "Kho_DuAn_Mau" / "CT-BAC-NAM",
+            keywords=["Cao tốc Bắc Nam", "CT-BAC-NAM"],
+            contract_prefixes=["CTBN-", "XL-02"],
+            auto_filing_enabled=True,
+            confidence_threshold=0.80,
+            create_folders=True,
+        )
+        p3 = organizer.setup_project_profile(
+            code="KDT-MOI",
+            name="Dự án Hạ tầng Khu Đô thị Mới",
+            root_archive_folder=proj_dir_2,
+            keywords=["Khu Đô thị Mới", "KDT-MOI", "Công ty CP Xây dựng An Bình"],
+            contract_prefixes=["KDT-", "XL-03"],
+            auto_filing_enabled=True,
+            confidence_threshold=0.80,
+            create_folders=True,
+        )
+        assert p1.id and p2.id and p3.id
 
         now_iso = datetime.now(timezone.utc).isoformat()
         f1 = folder_repo.ensure_folder(
             WatchedFolder(
-                path=r"D:\HoSo_DuAn_Mau\DuAn_HaTang_01",
-                display_name="HoSo_DuAn_Ha_Tang_Mau",
+                path=str(proj_dir_1),
+                display_name="Dự án Cầu Sông Hồng",
+                project_name="Dự án Cầu Sông Hồng",
+                project_code="DA-CAU-SH",
                 is_google_drive=False,
                 last_scanned_at=now_iso,
             )
         )
         f2 = folder_repo.ensure_folder(
             WatchedFolder(
-                path=r"G:\My Drive\HoSo_PhapLy_Mau",
-                display_name="GoogleDrive_HoSo_PhapLy_Mau",
+                path=str(proj_dir_2),
+                display_name="Dự án Hạ tầng Khu Đô thị Mới",
+                project_name="Dự án Hạ tầng Khu Đô thị Mới",
+                project_code="KDT-MOI",
                 is_google_drive=True,
                 last_scanned_at=now_iso,
             )
         )
         assert f1.id and f2.id
 
-        # Create realistic synthetic Vietnamese PDFs for preview & records
         sample_pdfs = [
             (
                 f1.id,
-                proj_dir_1 / "260518-BQLDA-128_Tham_dinh_ho_so_thiet_ke.pdf",
+                proj_dir_1 / "02_Thiet_ke_Du_toan_Tham_dinh" / "260518-BQLDA-128_Tham_dinh_thiet_ke_XL-01.pdf",
                 {
                     "doc_number": "128/BQLDA-KT",
                     "issue_date": "2026-05-18",
                     "doc_type": "Công văn",
-                    "issuer_name": "BAN QUẢN LÝ DỰ ÁN MẪU",
-                    "signer_name": "Nguyễn Văn An",
+                    "issuer_name": "BAN QLDA HẠ TẦNG GIAO THÔNG MẪU",
+                    "signer_name": "Nguyễn Văn Minh",
                     "signer_title": "GIÁM ĐỐC",
-                    "summary": "V/v thẩm định hồ sơ thiết kế bản vẽ thi công hạng mục nền đường giai đoạn 1",
-                    "recipients_to": "Sở Xây dựng; Tư vấn thiết kế công trình",
-                    "project_id": p1_id,
-                    "project_name": p1_name,
+                    "summary": "V/v thẩm định hồ sơ thiết kế bản vẽ thi công Gói thầu XL-01 Dự án Cầu Sông Hồng",
+                    "recipients_to": "Sở Xây dựng Mẫu; Công ty CP Xây dựng An Bình",
+                    "project_id": p1.id,
                     "document_group": "Thiết kế",
-                    "overall_confidence": 0.72,
-                    "review_status": ReviewStatus.NEEDS_REVIEW,
-                    "review_reasons": ["LOW_CONFIDENCE_SIGNER"],
+                    "overall_confidence": 0.92,
+                    "review_status": ReviewStatus.AUTO_VERIFIED,
+                    "review_reasons": [],
+                    "ai_status": "COMPLETED",
                 },
             ),
             (
                 f1.id,
-                proj_dir_1 / "2026-04-22_QD_452-QD-UBND_Phe_duyet_du_toan_goi_thau_so_03.pdf",
+                proj_dir_1 / "03_Dau_thau_Hop_dong" / "2026-04-22_QD_452-QD-UBND_Phe_duyet_goi_thau_XL-01.pdf",
                 {
                     "doc_number": "452/QĐ-UBND",
                     "issue_date": "2026-04-22",
                     "doc_type": "Quyết định",
                     "issuer_name": "ỦY BAN NHÂN DÂN TỈNH MẪU",
-                    "signer_name": "Trần Minh Bình",
+                    "signer_name": "Trần Quốc Bảo",
                     "signer_title": "PHÓ CHỦ TỊCH",
-                    "summary": "Phê duyệt dự toán và kế hoạch lựa chọn nhà thầu gói thầu số 03",
-                    "recipients_to": "Ban Quản lý dự án Mẫu; Sở Tài chính",
-                    "project_id": p1_id,
-                    "project_name": p1_name,
+                    "summary": "Phê duyệt kết quả lựa chọn nhà thầu Gói thầu XL-01 Dự án Cầu Sông Hồng",
+                    "recipients_to": "Ban QLDA Hạ tầng Giao thông Mẫu; Công ty CP Xây dựng An Bình",
+                    "project_id": p1.id,
                     "document_group": "Đấu thầu",
                     "overall_confidence": 0.96,
                     "review_status": ReviewStatus.AUTO_VERIFIED,
                     "review_reasons": [],
+                    "ai_status": "COMPLETED",
                 },
             ),
             (
                 f1.id,
-                proj_dir_1 / "260602-CV-215_De_nghi_thanh_toan_khoi_luong_dot_2.pdf",
+                proj_dir_1 / "07_Thanh_quyet_toan_Giai_ngan" / "260602-CV-215_De_nghi_thanh_toan_XL-01.pdf",
                 {
                     "doc_number": "215/BQLDA-TC",
                     "issue_date": "2026-06-02",
                     "doc_type": "Công văn",
-                    "issuer_name": "BAN QUẢN LÝ DỰ ÁN MẪU",
-                    "signer_name": "Lê Thị Chi",
+                    "issuer_name": "BAN QLDA HẠ TẦNG GIAO THÔNG MẪU",
+                    "signer_name": "Lê Thị Hương",
                     "signer_title": "PHÓ GIÁM ĐỐC",
-                    "summary": "V/v đề nghị thanh toán khối lượng hoàn thành đợt 2 hợp đồng xây lắp",
-                    "recipients_to": "Kho bạc Nhà nước khu vực; Nhà thầu thi công",
-                    "project_id": p2_id,
-                    "project_name": p2_name,
+                    "summary": "V/v đề nghị thanh toán khối lượng hoàn thành đợt 2 Gói thầu XL-01",
+                    "recipients_to": "Kho bạc Nhà nước khu vực Mẫu; Công ty CP Xây dựng An Bình",
+                    "project_id": p1.id,
                     "document_group": "Tài chính/Thanh toán",
                     "overall_confidence": 0.94,
                     "review_status": ReviewStatus.AUTO_VERIFIED,
                     "review_reasons": [],
+                    "ai_status": "COMPLETED",
                 },
             ),
             (
                 f1.id,
-                proj_dir_1 / "2026-05-10_TB_89-TB-BQLDA_Ket_luan_hop_giao_ban_tien_do.pdf",
+                proj_dir_1 / "06_Tien_do_Bao_cao_Giao_ban" / "2026-05-10_TB_89-TB-BQLDA_Giao_ban_tien_do.pdf",
                 {
                     "doc_number": "89/TB-BQLDA",
                     "issue_date": "2026-05-10",
                     "doc_type": "Thông báo",
-                    "issuer_name": "BAN QUẢN LÝ DỰ ÁN MẪU",
-                    "signer_name": "Nguyễn Văn An",
+                    "issuer_name": "BAN QLDA HẠ TẦNG GIAO THÔNG MẪU",
+                    "signer_name": "Nguyễn Văn Minh",
                     "signer_title": "GIÁM ĐỐC",
-                    "summary": "Thông báo kết luận cuộc họp giao ban kiểm điểm tiến độ thi công tháng 5/2026",
-                    "recipients_to": "Các phòng chuyên môn; Tư vấn giám sát",
-                    "project_id": p2_id,
-                    "project_name": p2_name,
-                    "document_group": "Thi công",
+                    "summary": "Thông báo kết luận họp giao ban tiến độ thi công Dự án Cầu Sông Hồng tháng 5/2026",
+                    "recipients_to": "Các phòng chuyên môn; Công ty CP Xây dựng An Bình",
+                    "project_id": p1.id,
+                    "document_group": "Báo cáo",
                     "overall_confidence": 0.95,
                     "review_status": ReviewStatus.AUTO_VERIFIED,
                     "review_reasons": [],
+                    "ai_status": "COMPLETED",
                 },
             ),
             (
-                f2.id,
-                proj_dir_2 / "2026-03-15_TTr_64-TTr-BQLDA_Trinh_phe_duyet_dieu_chinh_GPMB.pdf",
+                f1.id,
+                proj_dir_1 / "04_Giai_phong_Mat_bang_Tai_dinh_cu" / "2026-03-15_TTr_64-TTr-BQLDA_Phuong_an_GPMB.pdf",
                 {
                     "doc_number": "64/TTr-BQLDA",
                     "issue_date": "2026-03-15",
                     "doc_type": "Tờ trình",
-                    "issuer_name": "BAN QUẢN LÝ DỰ ÁN MẪU",
-                    "signer_name": "Phạm Quốc Dũng",
+                    "issuer_name": "BAN QLDA HẠ TẦNG GIAO THÔNG MẪU",
+                    "signer_name": "Phạm Hoàng Nam",
                     "signer_title": "PHÓ GIÁM ĐỐC",
-                    "summary": "Về việc trình phê duyệt điều chỉnh phương án bồi thường giải phóng mặt bằng",
+                    "summary": "Về việc trình phê duyệt điều chỉnh phương án bồi thường GPMB Dự án Cầu Sông Hồng",
                     "recipients_to": "Ủy ban nhân dân tỉnh Mẫu",
-                    "project_id": p1_id,
-                    "project_name": p1_name,
+                    "project_id": p1.id,
                     "document_group": "GPMB",
-                    "overall_confidence": 0.68,
-                    "review_status": ReviewStatus.REVIEW_REQUIRED,
-                    "review_reasons": ["MISSING_SIGNER_STAMP"],
+                    "overall_confidence": 0.72,
+                    "review_status": ReviewStatus.NEEDS_REVIEW,
+                    "review_reasons": ["LOW_CONFIDENCE_SIGNER"],
+                    "ai_status": AI_STATUS_OCR_FALLBACK,
                 },
             ),
             (
                 f2.id,
-                proj_dir_2 / "2026-05-25_BB_31-BB-NT_Nghiem_thu_hoan_thanh_hang_muc_mong.pdf",
+                proj_dir_2 / "05_Quan_ly_Chat_luong_Thi_cong" / "2026-05-25_BBNT_31-BB-NT_Nghiem_thu_coc_khoan_nhoi.pdf",
                 {
                     "doc_number": "31/BB-NT",
                     "issue_date": "2026-05-25",
-                    "doc_type": "Biên bản",
-                    "issuer_name": "HỘI ĐỒNG NGHIỆM THU CƠ SỞ",
-                    "signer_name": "Đỗ Hải Đăng",
-                    "signer_title": "CHỦ TỊCH HỘI ĐỒNG",
-                    "summary": "Biên bản nghiệm thu hoàn thành hạng mục cọc khoan nhồi trụ T1-T4",
-                    "recipients_to": "Chủ đầu tư; Tư vấn giám sát; Nhà thầu thi công",
-                    "project_id": p2_id,
-                    "project_name": p2_name,
+                    "doc_type": "Biên bản nghiệm thu",
+                    "issuer_name": "CÔNG TY CP XÂY DỰNG AN BÌNH",
+                    "signer_name": "Đỗ Văn Sơn",
+                    "signer_title": "CHỈ HUY TRƯỞNG",
+                    "summary": "Biên bản nghiệm thu hoàn thành hạng mục cọc khoan nhồi Khu Đô thị Mới",
+                    "recipients_to": "Ban QLDA Hạ tầng Giao thông Mẫu; Tư vấn giám sát Mẫu",
+                    "project_id": p3.id,
                     "document_group": "Chất lượng/Nghiệm thu",
                     "overall_confidence": 0.93,
                     "review_status": ReviewStatus.AUTO_VERIFIED,
                     "review_reasons": [],
+                    "ai_status": "COMPLETED",
                 },
             ),
             (
                 f2.id,
-                proj_dir_2 / "2026-02-19_BC_17-BC-BQLDA_Bao_cao_giam_sat_danh_gia_dau_tu.pdf",
+                proj_dir_2 / "00_Inbox_Cho_phan_loai" / "scan_moi_mat_mang_01.pdf",
                 {
-                    "doc_number": "17/BC-BQLDA",
-                    "issue_date": "2026-02-19",
-                    "doc_type": "Báo cáo",
-                    "issuer_name": "BAN QUẢN LÝ DỰ ÁN MẪU",
-                    "signer_name": "Nguyễn Văn An",
-                    "signer_title": "GIÁM ĐỐC",
-                    "summary": "Báo cáo giám sát, đánh giá thực hiện đầu tư dự án Quý I năm 2026",
-                    "recipients_to": "Sở Kế hoạch và Đầu tư",
-                    "project_id": p3_id,
-                    "project_name": p3_name,
-                    "document_group": "Báo cáo",
-                    "overall_confidence": 0.97,
-                    "review_status": ReviewStatus.AUTO_VERIFIED,
-                    "review_reasons": [],
+                    "doc_number": None,
+                    "issue_date": None,
+                    "doc_type": None,
+                    "issuer_name": None,
+                    "signer_name": None,
+                    "signer_title": None,
+                    "summary": "Tệp scan mới đang chờ AI khi có mạng (hoãn đổi tên & xếp thư mục)",
+                    "recipients_to": None,
+                    "project_id": p3.id,
+                    "document_group": None,
+                    "overall_confidence": 0.0,
+                    "review_status": ReviewStatus.NEEDS_REVIEW,
+                    "review_reasons": ["PENDING_AI_OFFLINE"],
+                    "ai_status": "PENDING_AI",
                 },
             ),
             (
                 f2.id,
-                proj_dir_2 / "260605-GM-44_Hop_thong_qua_phuong_an_an_toan_giao_thong.pdf",
+                proj_dir_2 / "00_Inbox_Cho_phan_loai" / "scan_moi_mat_mang_02.pdf",
                 {
-                    "doc_number": "44/GM-BQLDA",
-                    "issue_date": "2026-06-05",
-                    "doc_type": "Giấy mời",
-                    "issuer_name": "BAN QUẢN LÝ DỰ ÁN MẪU",
-                    "signer_name": "Lê Thị Chi",
-                    "signer_title": "PHÓ GIÁM ĐỐC",
-                    "summary": "Mời họp thống nhất phương án tổ chức đảm bảo an toàn giao thông khi thi công",
-                    "recipients_to": "Cảnh sát giao thông; Ban An toàn giao thông",
-                    "project_id": p3_id,
-                    "project_name": p3_name,
-                    "document_group": "An toàn/RAMS",
-                    "overall_confidence": 0.91,
-                    "review_status": ReviewStatus.AUTO_VERIFIED,
-                    "review_reasons": [],
+                    "doc_number": None,
+                    "issue_date": None,
+                    "doc_type": None,
+                    "issuer_name": None,
+                    "signer_name": None,
+                    "signer_title": None,
+                    "summary": "Hồ sơ nghiệm thu Gói thầu XL-03 đang chờ AI trích xuất",
+                    "recipients_to": None,
+                    "project_id": p3.id,
+                    "document_group": None,
+                    "overall_confidence": 0.0,
+                    "review_status": ReviewStatus.NEEDS_REVIEW,
+                    "review_reasons": ["PENDING_AI_OFFLINE"],
+                    "ai_status": "PENDING_AI",
                 },
             ),
         ]
@@ -427,22 +475,22 @@ def main() -> int:
         for idx, (fid, pdf_path, meta) in enumerate(sample_pdfs, start=1):
             _create_mock_vn_admin_pdf(
                 pdf_path,
-                issuer_top="BỘ XÂY DỰNG",
-                issuer_main=meta["issuer_name"],
-                doc_number=meta["doc_number"],
-                date_line=f"Hà Nội, ngày {meta['issue_date'][8:10]} tháng {meta['issue_date'][5:7]} năm {meta['issue_date'][:4]}",
-                doc_type_title=meta["doc_type"].upper(),
-                summary_line=meta["summary"],
-                recipients=meta["recipients_to"],
+                issuer_top="SỞ GIAO THÔNG XÂY DỰNG MẪU",
+                issuer_main=meta["issuer_name"] or "BAN QLDA HẠ TẦNG GIAO THÔNG MẪU",
+                doc_number=meta["doc_number"] or "00/BQLDA-MẪU",
+                date_line="Hà Nội, ngày 18 tháng 05 năm 2026",
+                doc_type_title=(meta["doc_type"] or "CÔNG VĂN").upper(),
+                summary_line=meta["summary"] or "Văn bản mẫu quản lý dự án",
+                recipients=meta["recipients_to"] or "Các đơn vị liên quan",
                 body_lines=[
                     "Căn cứ Luật Xây dựng và các quy định hiện hành về quản lý đầu tư xây dựng;",
-                    "Căn cứ hồ sơ thiết kế và kế hoạch triển khai dự án năm 2026;",
+                    "Căn cứ tiến độ triển khai Gói thầu XL-01 Dự án Cầu Sông Hồng;",
                     f"1. Nội dung chính: {meta['summary']}.",
-                    "2. Đề nghị các đơn vị liên quan phối hợp rà soát, hoàn thiện hồ sơ đúng tiến độ",
-                    "   và gửi kết quả về Ban Quản lý dự án Mẫu trước ngày 30/06/2026.",
+                    "2. Đề nghị Công ty CP Xây dựng An Bình phối hợp hoàn thiện hồ sơ đúng tiến độ",
+                    "   và gửi về Ban QLDA Hạ tầng Giao thông Mẫu trước ngày 30/06/2026.",
                 ],
-                signer_title=meta["signer_title"],
-                signer_name=meta["signer_name"],
+                signer_title=meta["signer_title"] or "GIÁM ĐỐC",
+                signer_name=meta["signer_name"] or "Nguyễn Văn Minh",
             )
             st = pdf_path.stat()
             rec = DocumentRecord(
@@ -456,12 +504,12 @@ def main() -> int:
                 sha256=f"{idx:064x}",
                 file_sync_state=FileSyncState.READY,
                 page_count=3 if idx % 2 else 2,
-                pdf_type=PdfType.SCANNED if idx in (1, 5) else PdfType.TEXT,
+                pdf_type=PdfType.SCANNED if idx in (1, 5, 7, 8) else PdfType.TEXT,
                 pdf_engine="pypdfium2",
                 text_quality_status=TextQualityStatus.GOOD,
                 needs_ocr=False,
                 doc_number=meta["doc_number"],
-                doc_number_normalized=meta["doc_number"].upper(),
+                doc_number_normalized=(meta["doc_number"] or "").upper() or None,
                 issue_date=meta["issue_date"],
                 issue_date_raw=meta["issue_date"],
                 doc_type=meta["doc_type"],
@@ -475,12 +523,13 @@ def main() -> int:
                 overall_confidence=meta["overall_confidence"],
                 review_status=meta["review_status"],
                 review_reasons=meta["review_reasons"],
+                ai_status=meta["ai_status"],
                 content_extracted_at=now_iso,
             )
             page = PageContent(
                 page_number=1,
                 raw_text=(
-                    f"{meta['issuer_name']}\nSố: {meta['doc_number']}\n{meta['summary']}\n"
+                    f"{meta['issuer_name'] or ''}\nSố: {meta['doc_number'] or ''}\n{meta['summary'] or ''}\n"
                     + (
                         "Phúc đáp Công văn số 128/BQLDA-KT; Căn cứ Quyết định số 452/QĐ-UBND."
                         if idx == 3
@@ -495,44 +544,77 @@ def main() -> int:
             saved_id = doc_repo.upsert_document(rec, pages=[page])
             doc_ids.append(saved_id)
 
-        # Populate realistic v1.1.0 Executive Summaries, Urgency, Direction & Reference Chains
+        # Enqueue the 2 offline PENDING_AI documents
+        q_mgr = AiPendingQueueManager(db)
+        q_mgr.enqueue_document(doc_ids[6], reason="OFFLINE", defer_auto_rename=True, defer_auto_filing=True)
+        q_mgr.enqueue_document(doc_ids[7], reason="OFFLINE", defer_auto_rename=True, defer_auto_filing=True)
+
+        # Seed realistic smart filing history for Undo Move table
+        organizer._record_filing_history(
+            document_id=doc_ids[0],
+            project_id=p1.id,
+            project_code=p1.code,
+            project_name=p1.name,
+            subfolder_name="02_Thiet_ke_Du_toan_Tham_dinh",
+            source_path=str(tmp_root / "Inbox_Mau" / "scan_128_thiet_ke.pdf"),
+            dest_path=str(sample_pdfs[0][1]),
+            source_file_name="scan_128_thiet_ke.pdf",
+            dest_file_name="2026-05-18_CV_128-BQLDA-KT_Tham_dinh_thiet_ke_XL-01.pdf",
+            action_type="MOVE",
+            match_confidence=0.94,
+            match_reason="Khớp tiền tố XL-01 | Khớp nhóm Thiết kế",
+        )
+        organizer._record_filing_history(
+            document_id=doc_ids[2],
+            project_id=p1.id,
+            project_code=p1.code,
+            project_name=p1.name,
+            subfolder_name="07_Thanh_quyet_toan_Giai_ngan",
+            source_path=str(tmp_root / "Inbox_Mau" / "cv_215_thanh_toan.pdf"),
+            dest_path=str(sample_pdfs[2][1]),
+            source_file_name="cv_215_thanh_toan.pdf",
+            dest_file_name="2026-06-02_CV_215-BQLDA-TC_De_nghi_thanh_toan_XL-01.pdf",
+            action_type="MOVE",
+            match_confidence=0.96,
+            match_reason="Khớp tiền tố XL-01 | Khớp nhóm Tài chính/Thanh toán",
+        )
+
+        # Executive summaries + reference chains
         doc_repo.update_executive_summary(
             doc_ids[0],
-            executive_summary="Ban QLDA đề nghị Sở Xây dựng thẩm định hồ sơ thiết kế BVTC hạng mục nền đường giai đoạn 1 để kịp tiến độ khởi công.",
-            key_requests_or_decisions='["Thẩm định hồ sơ thiết kế BVTC nền đường GĐ1", "Tư vấn thiết kế hoàn thiện giải trình"]',
-            deadlines_or_assignees='["Trước 30/06/2026 — Sở Xây dựng & Tư vấn thiết kế"]',
+            executive_summary="Ban QLDA Hạ tầng Giao thông Mẫu đề nghị thẩm định hồ sơ thiết kế BVTC Gói thầu XL-01 Dự án Cầu Sông Hồng.",
+            key_requests_or_decisions='["Thẩm định thiết kế BVTC Gói thầu XL-01", "Công ty CP Xây dựng An Bình hoàn thiện giải trình"]',
+            deadlines_or_assignees='["Trước 30/06/2026 — Sở Xây dựng Mẫu & Ban QLDA"]',
             urgency_level="Khẩn",
-            direction="Văn bản Đến",
+            direction="Văn bản Đi",
             response_deadline="2026-06-30",
         )
         doc_repo.update_executive_summary(
             doc_ids[1],
-            executive_summary="UBND tỉnh phê duyệt dự toán và kế hoạch lựa chọn nhà thầu gói thầu số 03 làm cơ sở tổ chức đấu thầu rộng rãi.",
-            key_requests_or_decisions='["Phê duyệt dự toán gói thầu số 03", "Giao Ban QLDA tổ chức lựa chọn nhà thầu"]',
-            deadlines_or_assignees='["Quý II/2026 — Ban QLDA Mẫu & Sở Tài chính"]',
+            executive_summary="UBND tỉnh Mẫu phê duyệt kết quả lựa chọn nhà thầu Gói thầu XL-01 Dự án Cầu Sông Hồng.",
+            key_requests_or_decisions='["Phê duyệt kết quả đấu thầu Gói thầu XL-01", "Ký kết hợp đồng với Công ty CP Xây dựng An Bình"]',
+            deadlines_or_assignees='["Quý II/2026 — Ban QLDA Hạ tầng Giao thông Mẫu"]',
             urgency_level="Thường",
             direction="Văn bản Đến",
         )
         doc_repo.update_executive_summary(
             doc_ids[2],
-            executive_summary="Ban QLDA đề nghị Kho bạc thanh toán khối lượng hoàn thành đợt 2 hợp đồng xây lắp theo hồ sơ nghiệm thu đã duyệt.",
-            key_requests_or_decisions='["Thanh toán khối lượng hoàn thành đợt 2", "Đối chiếu bảo lãnh tạm ứng"]',
-            deadlines_or_assignees='["Trước 15/06/2026 — Kho bạc Nhà nước khu vực"]',
+            executive_summary="Đề nghị Kho bạc thanh toán khối lượng hoàn thành đợt 2 Gói thầu XL-01 theo biên bản nghiệm thu.",
+            key_requests_or_decisions='["Thanh toán khối lượng hoàn thành đợt 2 Gói thầu XL-01"]',
+            deadlines_or_assignees='["Trước 15/06/2026 — Kho bạc Nhà nước khu vực Mẫu"]',
             urgency_level="Hỏa tốc",
             direction="Văn bản Đi",
         )
-        from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
-
         ReferenceLinker(db).relink_all_documents()
 
-        # Seed realistic recent ScanJob history records
+        # Scan job history
         j1 = ScanJobRecord(
             folder_id=f1.id,
             trigger_type="MANUAL",
             status=ScanJobStatus.COMPLETED,
-            total_files=4,
-            processed_files=4,
-            new_files=4,
+            total_files=5,
+            processed_files=5,
+            new_files=5,
             duration_ms=4280,
             started_at="2026-06-05T08:15:00+00:00",
             finished_at="2026-06-05T08:15:04+00:00",
@@ -544,67 +626,88 @@ def main() -> int:
             folder_id=f2.id,
             trigger_type="WATCHER",
             status=ScanJobStatus.COMPLETED,
-            total_files=4,
-            processed_files=4,
-            new_files=4,
-            duration_ms=5120,
+            total_files=3,
+            processed_files=3,
+            new_files=3,
+            duration_ms=3120,
             started_at="2026-06-05T09:30:10+00:00",
-            finished_at="2026-06-05T09:30:15+00:00",
+            finished_at="2026-06-05T09:30:13+00:00",
         )
         job_repo.create_job(j2)
         job_repo.finish_job(j2, status=ScanJobStatus.COMPLETED)
 
         notif = NotificationService(beep_fn=lambda: None)
         win = MainWindow(db, cfg, notification_service=notif)
+        win.network_watcher.stop()
         win.resize(TARGET_W, TARGET_H)
         win.show()
         _pump_events(app, win)
 
-        # Prepare real rename recommendations via DocumentService
-        rename_recs = win.doc_service.build_rename_recommendations(
-            doc_ids, cfg.auto_rename
+        # Show live v1.3.0 Offline AI Queue Status Pill in top header
+        win.apply_ai_queue_status(
+            NetworkQueueStatusSnapshot(
+                is_offline=True,
+                gemini_ready=False,
+                pending_count=2,
+                is_draining=False,
+                last_detail="Mất kết nối mạng tạm thời — đang chờ AI",
+            )
         )
 
         # ------------------------------------------------------------------
-        # 1. 01_main_documents.png (Danh mục văn bản + [✓] + Tổng hợp ý chính AI)
+        # 1. 01_main_documents.png (Danh mục + Offline AI Queue Pill + Requeue AI)
         # ------------------------------------------------------------------
         win.navigate_to(MainWindow.IDX_DOCUMENTS)
-        win._pending_rename_recommendations = list(rename_recs)
-        win._sync_rename_recommendation_banners()
         _pump_events(app, win)
-        win.documents_view.model.set_document_checked(doc_ids[0], True)
-        win.documents_view.model.set_document_checked(doc_ids[2], True)
+        win.documents_view.model.set_document_checked(doc_ids[4], True)
+        win.documents_view.model.set_document_checked(doc_ids[6], True)
         _pump_events(app, win)
-        _save_widget_png(win, OUT_DIR / "01_main_documents.png")
+        # Blur right-edge path area of table + header search strip lightly if needed
+        _save_widget_png(
+            win,
+            OUT_DIR / "01_main_documents.png",
+            blur_boxes=[(1185, 360, 1272, 680)],
+        )
 
         # ------------------------------------------------------------------
         # 2. 02_scan_and_watcher.png (Quét thư mục & Giám sát tự động)
         # ------------------------------------------------------------------
-        win.watcher_recommend_banner.setVisible(False)
         win.navigate_to(MainWindow.IDX_FOLDERS)
-        win.job_panel.on_job_started("Quét & trích xuất AI (3 Keys / 8 luồng): HoSo_DuAn_Ha_Tang_Mau")
+        win.job_panel.on_job_started("Quét & trích xuất AI (3 Keys / 8 luồng): Dự án Cầu Sông Hồng")
         win.job_panel.on_progress(
             JobProgressSnapshot(
                 title="Quét & trích xuất AI (3 Keys / 8 luồng)",
                 total=8,
                 completed=8,
-                succeeded=8,
+                succeeded=6,
                 failed=0,
-                current_file="260605-GM-44_Hop_thong_qua_phuong_an_an_toan_giao_thong.pdf",
-                status_text="Hoàn tất: 8/8 văn bản (4.3s • 0.54s/tệp) | Watchdog + Polling 30s đang bật",
+                current_file="260518-BQLDA-128_Tham_dinh_thiet_ke_XL-01.pdf",
+                status_text="Hoàn tất: 6 AI + 2 Chờ AI (Offline) | Watchdog + NetworkRecovery 30s đang bật",
                 finished=True,
             )
         )
         win.job_panel.append_logs_batch(
             [
-                "✓ 260518-BQLDA-128_Tham_dinh_ho_so_thiet_ke.pdf: 128/BQLDA-KT [NEEDS_REVIEW]",
-                "✓ 2026-04-22_QD_452-QD-UBND_Phe_duyet_du_toan_goi_thau_so_03.pdf: 452/QĐ-UBND [AUTO_VERIFIED]",
-                "✓ 260602-CV-215_De_nghi_thanh_toan_khoi_luong_dot_2.pdf: 215/BQLDA-TC [AUTO_VERIFIED]",
-                "✓ Kết thúc batch: 8 thành công, 0 lỗi (AI Hybrid 140 DPI Keep-Alive).",
+                "✓ 260518-BQLDA-128_Tham_dinh_thiet_ke_XL-01.pdf: 128/BQLDA-KT [AUTO_VERIFIED]",
+                "✓ 2026-04-22_QD_452-QD-UBND_Phe_duyet_goi_thau_XL-01.pdf: 452/QĐ-UBND [AUTO_VERIFIED]",
+                "⏳ scan_moi_mat_mang_01.pdf: Mất mạng -> đưa vào Hàng đợi Chờ AI (PENDING_AI, hoãn đổi tên).",
             ]
         )
         _pump_events(app, win)
-        _save_widget_png(win, OUT_DIR / "02_scan_and_watcher.png")
+        # Replace temp folder path cells with clean fictional paths & blur path column
+        for r in range(win.folders_view.tbl_folders.rowCount()):
+            it = win.folders_view.tbl_folders.item(r, 1)
+            if it is not None:
+                it.setText(
+                    r"D:\Kho_DuAn_Mau\DA-CAU-SH" if r == 0 else r"G:\My Drive\Kho_DuAn_Mau\KDT-MOI"
+                )
+        _pump_events(app, win)
+        tbl_box = _widget_rect_in_window(win, win.folders_view.tbl_folders)
+        _save_widget_png(
+            win,
+            OUT_DIR / "02_scan_and_watcher.png",
+            blur_boxes=[(tbl_box[0] + 180, tbl_box[1] + 28, tbl_box[0] + 490, tbl_box[1] + 100)],
+        )
 
         # ------------------------------------------------------------------
         # 3. 03_review_split_view.png (Review & Liên kết VB 3 cột)
@@ -613,49 +716,65 @@ def main() -> int:
         _pump_events(app, win)
         win.review_view.open_document_by_id(doc_ids[0])
         _pump_events(app, win)
-        time.sleep(0.25)
+        time.sleep(0.20)
         _pump_events(app, win)
-        _save_widget_png(win, OUT_DIR / "03_review_split_view.png")
+        _save_widget_png(
+            win,
+            OUT_DIR / "03_review_split_view.png",
+            blur_boxes=[(450, 92, 870, 114)],
+        )
 
         # ------------------------------------------------------------------
-        # 4. 04_rename_preview.png (Tab riêng Đổi tên & Lưu trữ Ban QLDA)
+        # 4. 04_rename_preview.png (Tab Đổi tên & Cây Thư mục Dự án 9 thư mục + Undo Move)
         # ------------------------------------------------------------------
-        win.watcher_recommend_banner.setVisible(False)
         win.navigate_to(MainWindow.IDX_RENAME)
         _pump_events(app, win)
         win.rename_view.rad_archive_qlda.setChecked(True)
-        win.rename_view.txt_target_dir.setText(r"D:\Kho_Luu_Tru_Ban_QLDA_2026")
-        win.rename_view.chk_tok_issuer.setChecked(True)
+        win.rename_view.txt_target_dir.setText(r"D:\Kho_DuAn_Mau\DA-CAU-SH")
+        idx_p1 = win.rename_view.smart_filing_panel.cmb_project.findData(p1.id)
+        if idx_p1 >= 0:
+            win.rename_view.smart_filing_panel.cmb_project.setCurrentIndex(idx_p1)
+        win.rename_view.smart_filing_panel.lbl_project_root.setText(
+            r"Kho lưu trữ: D:\Kho_DuAn_Mau\DA-CAU-SH"
+        )
         _pump_events(app, win)
-        _save_widget_png(win, OUT_DIR / "04_rename_preview.png")
+        box_target = _widget_rect_in_window(win, win.rename_view.txt_target_dir, pad=0)
+        box_root = _widget_rect_in_window(win, win.rename_view.smart_filing_panel.lbl_project_root, pad=0)
+        _save_widget_png(
+            win,
+            OUT_DIR / "04_rename_preview.png",
+            blur_boxes=[box_target, box_root],
+        )
 
         # ------------------------------------------------------------------
-        # 5. 05_settings_multikey.png (Cài đặt Dynamic Router & Auto Key Wizard)
+        # 5. 05_settings_multikey.png (Cài đặt Offline AI Deferred Policy & Dynamic Router)
         # ------------------------------------------------------------------
-        win.watcher_recommend_banner.setVisible(False)
         win.navigate_to(MainWindow.IDX_SETTINGS)
         _pump_events(app, win)
-        win.settings_view.txt_inbox_dir.setText(r"C:\Users\Demo\Downloads")
+        win.settings_view.txt_inbox_dir.setText(r"D:\Kho_DuAn_Mau\Inbox_Cho_Xu_Ly")
         win.settings_view.txt_project_dirs.setPlainText(
-            "D:\\HoSo_DuAn_Mau\\DuAn_HaTang_01\nG:\\My Drive\\HoSo_PhapLy_Mau"
+            "D:\\Kho_DuAn_Mau\\DA-CAU-SH\nG:\\My Drive\\Kho_DuAn_Mau\\KDT-MOI"
         )
         win.settings_view.chk_watch_enabled.setChecked(True)
         win.settings_view.lbl_ai_status.setStyleSheet("color: #137333; font-weight: 600;")
         win.settings_view.lbl_ai_status.setText(
-            "Kết nối thành công tới gemini-3.8-flash (Auto Router • Key #1/3 • tối đa 8 luồng song song)."
+            "Kết nối thành công tới gemini-3.8-flash (Auto Router • Chế độ Chờ AI khi mất mạng)."
         )
-        # Scroll SettingsView so Group 2B (AI Dynamic Router + Auto Key Wizard) is centered
         scroll = win.settings_view.findChild(QScrollArea)
         if scroll is not None:
-            scroll.verticalScrollBar().setValue(460)
+            scroll.verticalScrollBar().setValue(490)
         _pump_events(app, win)
-        _save_widget_png(win, OUT_DIR / "05_settings_multikey.png")
+        box_keys = _widget_rect_in_window(win, win.settings_view.txt_ai_keys, pad=0)
+        _save_widget_png(
+            win,
+            OUT_DIR / "05_settings_multikey.png",
+            blur_boxes=[box_keys],
+        )
 
         win.close()
         QCoreApplication.processEvents()
         db.close()
 
-    # Verify all 5 files exist and are non-empty
     expected = [
         "01_main_documents.png",
         "02_scan_and_watcher.png",

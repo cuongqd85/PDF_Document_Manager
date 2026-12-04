@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -50,9 +51,15 @@ from pdf_doc_manager.core.updater import (
 from pdf_doc_manager.constants import (
     AUTO_MODEL_ROUTING_LABEL,
     AUTO_MODEL_ROUTING_MODE,
+    DEFAULT_SMART_FILING_CONFIDENCE_THRESHOLD,
     MANUAL_MODEL_ROUTING_LABEL,
     MANUAL_MODEL_ROUTING_MODE,
+    OFFLINE_POLICY_DEFER_AI,
+    OFFLINE_POLICY_IMMEDIATE_OCR,
+    OFFLINE_POLICY_LABELS_VI,
 )
+from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
+from pdf_doc_manager.ui.widgets.project_tree_manager import ProjectTreeWizardDialog
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     API_TEST_TIMEOUT_SECONDS,
     GeminiConnectionStatus,
@@ -525,16 +532,32 @@ class SettingsView(QWidget):
         fo.addRow("Chẩn đoán:", check_row)
         root.addWidget(gb_ocr)
 
-        # Group 2B: Gemini Vision API (Task-Aware Dynamic Router + Automated Multi-Project Key Wizard)
+        # Group 2B: Gemini Vision API (Task-Aware Dynamic Router + Offline Deferred Queue + Multi-Key Wizard)
         gb_ai = QGroupBox(
-            "Cấu hình AI (Gemini Dynamic Router v1.1.0 — Tự động chạy Offline khi chưa có Key)"
+            "Cấu hình AI (Gemini Dynamic Router v1.3.0 — Hàng đợi Chờ AI khi mất mạng)"
         )
         fa = QFormLayout(gb_ai)
         self.chk_ai_enabled = QCheckBox(
-            "Bật trích xuất AI thông minh khi có mạng (bật mặc định; tự động chạy Offline khi chưa có API Key hoặc mất mạng)"
+            "Bật trích xuất AI thông minh khi có mạng (bật mặc định; ưu tiên độ chính xác AI)"
         )
         self.chk_ai_first_bypass = QCheckBox(
             "AI-First Bypass: Bỏ qua hoàn toàn Tesseract cho bản PDF scan khi bật AI (140 DPI JPEG siêu tốc ~1s/file)"
+        )
+
+        # v1.3.0 Offline handling policy selector
+        self.cmb_offline_policy = QComboBox()
+        self.cmb_offline_policy.addItem(
+            OFFLINE_POLICY_LABELS_VI[OFFLINE_POLICY_DEFER_AI],
+            OFFLINE_POLICY_DEFER_AI,
+        )
+        self.cmb_offline_policy.addItem(
+            OFFLINE_POLICY_LABELS_VI[OFFLINE_POLICY_IMMEDIATE_OCR],
+            OFFLINE_POLICY_IMMEDIATE_OCR,
+        )
+        self.cmb_offline_policy.setToolTip(
+            "Tùy chọn 1 (Khuyên dùng): Khi mất mạng / lỗi API, lập chỉ mục nhẹ vào SQLite (PENDING_AI), "
+            "HOÃN đổi tên & xếp thư mục cho đến khi có mạng trở lại để đảm bảo độ chính xác AI tuyệt đối.\n"
+            "Tùy chọn 2: Chạy ngay bằng Offline OCR dự phòng (WinRT / Tesseract)."
         )
 
         # Task-Aware Model Routing selector
@@ -602,6 +625,7 @@ class SettingsView(QWidget):
 
         fa.addRow("", self.chk_ai_enabled)
         fa.addRow("", self.chk_ai_first_bypass)
+        fa.addRow("Chế độ xử lý khi mất mạng / lỗi API:", self.cmb_offline_policy)
         fa.addRow("Chế độ chọn Model:", self.cmb_ai_routing_mode)
         fa.addRow("Model Gemini (Thủ công/Dự phòng):", model_row)
         fa.addRow("Giãn cách API (Free Tier):", self.spin_ai_delay)
@@ -671,6 +695,26 @@ class SettingsView(QWidget):
         fw.addRow("", self.chk_minimize_to_tray)
         fw.addRow("", self.chk_tray_notify)
         fw.addRow("", self.chk_tray_sound)
+
+        # v1.3.0 Smart Project Folder Architecture & Auto-Filing quick controls
+        smart_row = QHBoxLayout()
+        self.chk_smart_auto_filing = QCheckBox("Tự động đổi tên & xếp thư mục khi có file mới")
+        self.lbl_smart_threshold = QLabel("Ngưỡng tin cậy: 0.80")
+        self.slider_smart_confidence = QSlider(Qt.Orientation.Horizontal)
+        self.slider_smart_confidence.setRange(50, 100)
+        self.slider_smart_confidence.setSingleStep(5)
+        self.slider_smart_confidence.setFixedWidth(130)
+        self.btn_open_project_tree_wizard = QPushButton(
+            "🗂️ Khởi tạo Hệ thống Thư mục Dự án Chuẩn..."
+        )
+        self.btn_open_project_tree_wizard.setProperty("primary", True)
+        smart_row.addWidget(self.chk_smart_auto_filing)
+        smart_row.addSpacing(8)
+        smart_row.addWidget(self.lbl_smart_threshold)
+        smart_row.addWidget(self.slider_smart_confidence)
+        smart_row.addStretch(1)
+        smart_row.addWidget(self.btn_open_project_tree_wizard)
+        fw.addRow("Cây Thư mục & Phân loại:", smart_row)
         root.addWidget(gb_auto)
 
         # Group 3C: Custom Engineering Document Classification Rules
@@ -795,6 +839,10 @@ class SettingsView(QWidget):
         self.cmb_ai_routing_mode.currentIndexChanged.connect(self._sync_model_routing_ui)
         self.btn_browse_inbox.clicked.connect(self._browse_inbox_dir)
         self.btn_open_rename_tab.clicked.connect(self.open_rename_tab_requested.emit)
+        self.slider_smart_confidence.valueChanged.connect(
+            lambda val: self.lbl_smart_threshold.setText(f"Ngưỡng tin cậy: {val / 100.0:.2f}")
+        )
+        self.btn_open_project_tree_wizard.clicked.connect(self._open_project_tree_wizard)
         self.btn_add_rule.clicked.connect(self._add_custom_rule)
         self.btn_del_rule.clicked.connect(self._delete_custom_rule)
         self.btn_save_cfg.clicked.connect(self._save_settings)
@@ -834,6 +882,10 @@ class SettingsView(QWidget):
 
         self.chk_ai_enabled.setChecked(cfg.ai.enabled)
         self.chk_ai_first_bypass.setChecked(bool(getattr(cfg.ai, "ai_first_bypass", True)))
+        idx_off = self.cmb_offline_policy.findData(
+            getattr(cfg.ai, "offline_policy", OFFLINE_POLICY_DEFER_AI)
+        )
+        self.cmb_offline_policy.setCurrentIndex(max(0, idx_off))
         idx_rm = self.cmb_ai_routing_mode.findData(
             getattr(cfg.ai, "model_routing_mode", AUTO_MODEL_ROUTING_MODE)
         )
@@ -849,6 +901,18 @@ class SettingsView(QWidget):
         self.chk_minimize_to_tray.setChecked(cfg.tray.minimize_to_tray)
         self.chk_tray_notify.setChecked(cfg.tray.show_notifications)
         self.chk_tray_sound.setChecked(cfg.tray.sound_enabled)
+        self.chk_smart_auto_filing.setChecked(bool(cfg.smart_filing.auto_filing_enabled))
+        thr_pct = int(
+            round(
+                float(
+                    cfg.smart_filing.confidence_threshold
+                    or DEFAULT_SMART_FILING_CONFIDENCE_THRESHOLD
+                )
+                * 100
+            )
+        )
+        self.slider_smart_confidence.setValue(max(50, min(100, thr_pct)))
+        self.lbl_smart_threshold.setText(f"Ngưỡng tin cậy: {self.slider_smart_confidence.value() / 100.0:.2f}")
 
         idx_lvl = self.cmb_log_level.findText(cfg.logging.level)
         self.cmb_log_level.setCurrentIndex(max(0, idx_lvl))
@@ -859,6 +923,13 @@ class SettingsView(QWidget):
         self._reload_custom_rules()
         self._reload_projects()
         self._reload_backup_info()
+
+    def _open_project_tree_wizard(self) -> None:
+        organizer = ProjectOrganizerService(self.settings_service.db)
+        dlg = ProjectTreeWizardDialog(organizer, parent=self)
+        dlg.project_saved.connect(lambda _pid: self._reload_projects())
+        dlg.project_saved.connect(lambda _pid: self.projects_changed.emit())
+        dlg.exec()
 
     def _open_update_dialog(self) -> None:
         dlg = AppUpdateDialog(updater=GitHubUpdater(), parent=self)
@@ -1255,6 +1326,9 @@ class SettingsView(QWidget):
         cfg.ocr.smart_early_stop_ocr = self.chk_smart_early_stop.isChecked()
         cfg.ai.enabled = self.chk_ai_enabled.isChecked()
         cfg.ai.ai_first_bypass = self.chk_ai_first_bypass.isChecked()
+        cfg.ai.offline_policy = str(
+            self.cmb_offline_policy.currentData() or OFFLINE_POLICY_DEFER_AI
+        )
         cfg.ai.model_routing_mode = str(
             self.cmb_ai_routing_mode.currentData() or AUTO_MODEL_ROUTING_MODE
         )
@@ -1272,6 +1346,10 @@ class SettingsView(QWidget):
         cfg.tray.minimize_to_tray = self.chk_minimize_to_tray.isChecked()
         cfg.tray.show_notifications = self.chk_tray_notify.isChecked()
         cfg.tray.sound_enabled = self.chk_tray_sound.isChecked()
+        cfg.smart_filing.auto_filing_enabled = self.chk_smart_auto_filing.isChecked()
+        cfg.smart_filing.confidence_threshold = round(
+            self.slider_smart_confidence.value() / 100.0, 2
+        )
         cfg.logging.level = self.cmb_log_level.currentText()
         cfg.watcher.skip_online_only_files = self.chk_skip_online_only.isChecked()
         self.settings_service.save_config()

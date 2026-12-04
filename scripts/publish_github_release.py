@@ -1,7 +1,7 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.2.0.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.3.0.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
-Reads authentication token strictly from environment variable `GITHUB_TOKEN` (never written to disk).
+Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.2.0"
-RELEASE_TITLE = "PDF Document Manager v1.2.0 (Ban QLDA Multi-Project & Auto-Update Edition)"
+TAG_NAME = "v1.3.0"
+RELEASE_TITLE = "PDF Document Manager v1.3.0 (Smart Project Filing & Offline Deferred AI Edition)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -78,7 +78,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.2.0",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.3.0",
             "Content-Type": content_type,
         }
 
@@ -142,7 +142,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.1.0")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.3.0")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -178,6 +178,9 @@ def collect_clean_source_files(root: Path) -> list[tuple[str, Path]]:
         if p.suffix.lower() in EXCLUDE_SUFFIXES or p.name in EXCLUDE_NAMES:
             continue
         rel_posix = rel.as_posix()
+        # Exclude internal audit reports in docs/ containing real-world project benchmarks from public releases
+        if rel_posix.startswith("docs/") and p.suffix.lower() == ".md":
+            continue
         # Safety scan for leaked GitHub personal access tokens
         if p.suffix.lower() in {".py", ".md", ".txt", ".json", ".toml", ".ps1", ".html", ".sql", ".iss"}:
             txt = p.read_text(encoding="utf-8", errors="ignore")
@@ -185,6 +188,24 @@ def collect_clean_source_files(root: Path) -> list[tuple[str, Path]]:
                 raise RuntimeError(f"SECURITY BLOCK: Detected GitHub token pattern inside {rel_posix}!")
         files.append((rel_posix, p))
     return files
+
+
+def resolve_github_token() -> str:
+    """Read GITHUB_TOKEN from Process environment first, then Windows User environment (HKCU\\Environment)."""
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        return token
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
+                val, _ = winreg.QueryValueEx(key, "GITHUB_TOKEN")
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        except OSError:
+            pass
+    return ""
 
 
 def build_release_notes(
@@ -196,25 +217,24 @@ def build_release_notes(
     p_mb = portable_zip.stat().st_size / (1024 * 1024)
     s_mb = source_zip.stat().st_size / (1024 * 1024)
     return (
-        "## PDF Document Manager v1.2.0 (Ban QLDA Multi-Project & Auto-Update Edition)\n\n"
-        "Phiên bản nâng cấp trọng tâm dành cho **Ban Quản lý dự án đầu tư xây dựng (Ban QLDA)** quản lý đồng thời nhiều dự án — "
-        "bổ sung **Cập nhật tự động qua GitHub Releases an toàn tuyệt đối (không bao giờ mất dữ liệu người dùng)**, "
-        "**Tự động sao lưu CSDL trước mọi migration**, **Cô lập không gian làm việc theo từng Dự án / Thư mục**, "
-        "và **Trung tâm Thông báo & System Tray nhóm riêng theo từng Dự án**.\n\n"
-        "### Các nâng cấp nổi bật trong v1.2.0\n"
-        "1. **Bảo toàn dữ liệu tuyệt đối, Tự động sao lưu trước Migration & Bộ cập nhật GitHub tích hợp (`core/updater.py`, `migrator.py`):**\n"
-        "   - Tách biệt hoàn toàn dữ liệu người dùng (`documents.db` / `pdf_doc_manager.db`, `config.json`, `playwright_profile/`) khỏi tệp thực thi ứng dụng.\n"
-        "   - **Tùy chọn 1 chạm lưu dữ liệu tại `%LOCALAPPDATA%\\PDF_Document_Manager`** (tự động di chuyển WAL-safe) để thay thế nguyên thư mục Portable mới không bao giờ đụng tới dữ liệu cũ.\n"
-        "   - **Tự động sao lưu CSDL trước mọi schema migration:** tự tạo bản chụp WAL-safe tại `portable_data/backups/documents_pre_v{version}_{timestamp}.db` (tự động giữ lại **5 bản gần nhất**).\n"
-        "   - Nút **`Kiểm tra & Cập nhật phiên bản mới`** ngay trong tab **CÀI ĐẶT** & hộp thoại **Giới thiệu**: truy vấn `releases/latest` trên GitHub, tải gói Portable `.zip`, giải nén `_internal/` và `PDFDocumentManager.exe` **tuyệt đối bỏ qua `portable_data/`**, rồi tự khởi động lại sạch với 0% mất mát văn bản hay API Key.\n"
-        "2. **Cô lập theo từng Dự án / Thư mục & Lọc tức thì toàn giao diện (`008_project_notifications.sql`):**\n"
-        "   - Mỗi thư mục giám sát (`watched_folders`) được gắn **Tên Dự án / Mã Dự án** riêng (tự mặc định theo tên thư mục, cho phép chỉnh sửa trong tab **THƯ MỤC QUÉT**) cùng 3 công tắc thông báo độc lập (`notify_new_docs`, `notify_urgent`, `notify_overdue_sla`).\n"
-        "   - Bổ sung **Bộ lọc Dự án trên thanh tiêu đề `MainWindow`** (`Tất cả dự án` hoặc từng dự án cụ thể) lọc tức thì `Dashboard`, `Danh mục văn bản`, `Review & Liên kết VB`, `Đổi tên & Lưu trữ` và `Thống kê` mà không cần quét lại file.\n"
-        "3. **Thông báo Windows System Tray riêng từng Dự án & Trung tâm Thông báo theo Dự án (Drawer/Badge):**\n"
-        "   - Khôi phục và nâng cấp thông báo góc màn hình Windows System Tray + ngăn kéo **Trung tâm Thông báo theo Dự án** nhóm chặt theo từng dự án (VD: `[Dự án Cầu Cẩm Lý] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)`) thay vì cộng gộp toàn cục.\n"
-        "   - Bấm vào thông báo của dự án nào lập tức mở ứng dụng đã lọc thẳng sang dự án và nhóm văn bản mới / Hỏa tốc / quá hạn của dự án đó.\n"
-        "4. **Kế thừa trọn bộ sức mạnh Ban QLDA v1.1.0:**\n"
-        "   - Tự động tạo nhiều API Key đa Project (Playwright + CDP 9222 + xoay tua tài khoản), Dynamic Model Router (`gemini-3.8-flash` / `gemini-4-hydrogen` / `gemini-4-neon`), Tổng hợp ý chính AI & Excel 24 cột, Review 3 cột kèm Chuỗi Căn cứ / Phúc đáp, Tab Đổi tên & Lưu trữ 6 thư mục Ban QLDA (`01_Phap_ly` → `06_GPMB`) và 100% Offline WinRT / Tesseract 5.\n\n"
+        "## PDF Document Manager v1.3.0 (Smart Project Filing & Offline Deferred AI Edition)\n\n"
+        "Phiên bản nâng cấp lớn dành cho **Ban Quản lý dự án đầu tư xây dựng** — kết hợp "
+        "**Kiến trúc Cây 9 Thư mục Dự án Chuẩn & Tự động Phân loại có Hoàn tác (Undo Move)**, "
+        "**Hàng đợi Chờ AI ưu tiên độ chính xác khi mất mạng kèm Tự động phục hồi nền 30 giây**, "
+        "và **Bộ tài liệu / ảnh minh họa chuẩn sạch bảo mật dữ liệu**.\n\n"
+        "### Các nâng cấp nổi bật trong v1.3.0\n"
+        "1. **Khởi tạo Hệ thống Thư mục Dự án Chuẩn & Động cơ Phân loại Tự động (`core/project_organizer.py`, `009_smart_project_filing.sql`):**\n"
+        "   - Trình quản lý **Khởi tạo Hệ thống Thư mục Dự án Chuẩn** với Tên dự án, Mã dự án, Từ khóa / Tiền tố Hợp đồng – Gói thầu (kèm 3 bộ mẫu giả lập trung tính `DA-CAU-SH`, `CT-BAC-NAM`, `KDT-MOI`) và Thư mục gốc Kho lưu trữ.\n"
+        "   - **1 chạm tạo 9 thư mục chuẩn hạ tầng:** `00_Inbox_Cho_phan_loai` → `08_Van_ban_Den_Di_Chung`, hỗ trợ chỉnh sửa quy tắc định tuyến theo từng dự án.\n"
+        "   - Bảng điều khiển **Cây Thư mục & Tự động Phân loại** hiển thị số tệp trực tiếp theo từng thư mục con, công tắc **`Tự động đổi tên & xếp thư mục khi có file mới`**, thanh trượt **Ngưỡng tin cậy** (mặc định `0.80`) và 1 chạm **Hoàn tác (Undo Move)**.\n"
+        "2. **Hàng đợi Chờ AI khi mất mạng & Tự động phục hồi kết nối (`010_ai_deferred_queue.sql`, `network_watcher.py`):**\n"
+        "   - Chính sách mất mạng mặc định khuyên dùng: **Đưa vào Hàng đợi Chờ AI (`Chờ AI khi có mạng`)** — lập chỉ mục nhẹ vào SQLite (`PENDING_AI`) và **hoãn đổi tên + hoãn xếp thư mục** cho đến khi AI xử lý xong (tránh đặt tên sai từ OCR dự phòng).\n"
+        "   - Hỗ trợ tích chọn `[✓]` các văn bản OCR-only / lỗi trong Danh mục và bấm **`Đẩy vào hàng đợi chạy lại AI`**.\n"
+        "   - Bộ giám sát nền `NetworkRecoveryWatcher` (chu kỳ 30 giây khi hàng đợi khác rỗng) tự động kiểm tra Internet + Gemini API, xả hàng đợi AI bù, cập nhật tóm tắt / liên kết văn bản, thực thi đổi tên & xếp thư mục đã hoãn và phát thông báo System Tray riêng từng dự án (VD: `[Dự án Cầu Sông Hồng] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)`).\n"
+        "   - Huy hiệu trạng thái trực tiếp **`Mất mạng — Đang chờ AI: N văn bản`** + nút thủ công **`Xử lý hàng đợi AI ngay`**.\n"
+        "3. **Chuẩn hóa Bảo mật Tài liệu & Bản Portable Sạch 100%:**\n"
+        "   - Tự động sao lưu CSDL WAL-safe vào `portable_data/backups/` trước khi chạy migration `009` & `010`.\n"
+        "   - Toàn bộ tài liệu công khai và ảnh chụp màn hình trong `docs/Huong_dan_su_dung.html` sử dụng 100% dữ liệu mẫu giả lập trung tính và được làm mờ bảo mật bằng Gaussian Blur.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
         "| :--- | ---: | :--- |\n"
@@ -223,14 +243,17 @@ def build_release_notes(
         "```powershell\n"
         f"Get-FileHash .\\{portable_zip.name} -Algorithm SHA256\n"
         "```\n\n"
-        "*Kiểm thử tự động: **287/287 tests PASSED (0 failed)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
+        "*Kiểm thử tự động: **100% PASS (0 failed)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
     )
 
 
 def main() -> int:
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    token = resolve_github_token()
     if not token:
-        print("ERROR: Environment variable GITHUB_TOKEN is not set.", file=sys.stderr)
+        print(
+            "ERROR: Environment variable GITHUB_TOKEN is not set in Process or User environment.",
+            file=sys.stderr,
+        )
         return 1
 
     portable_zip = REPO_ROOT / "dist" / f"PDF_Document_Manager_{TAG_NAME}_Portable.zip"
@@ -330,7 +353,7 @@ def main() -> int:
     new_tree_sha = str(new_tree["sha"])
 
     commit_payload: dict[str, Any] = {
-        "message": f"Release {TAG_NAME}: Ban QLDA Multi-Project & Auto-Update Edition (Safe Updater, Pre-Migration Backup, Per-Project Scope & Grouped Notifications)",
+        "message": f"Release {TAG_NAME}: Smart Project Folder Architecture, Offline AI Deferred Queue & Privacy-Sanitized Docs",
         "tree": new_tree_sha,
     }
     if parent_commit_sha:

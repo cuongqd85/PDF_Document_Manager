@@ -59,6 +59,7 @@ class DocumentFilter:
     urgency_level: str | None = None
     direction: str | None = None
     reply_status: str | None = None
+    ai_status: str | None = None
 
     def to_repo_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +83,7 @@ class DocumentFilter:
             "urgency_level": self.urgency_level,
             "direction": self.direction,
             "reply_status": self.reply_status,
+            "ai_status": self.ai_status,
         }
 
 

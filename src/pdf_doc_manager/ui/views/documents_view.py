@@ -147,6 +147,7 @@ class DocumentsView(QWidget):
     delete_requested = Signal(list)
     rename_requested = Signal(list)
     summarize_requested = Signal(list)
+    requeue_ai_requested = Signal(list)
     open_rename_recommendation_requested = Signal()
     dismiss_rename_recommendation_requested = Signal()
     export_excel_requested = Signal()
@@ -173,7 +174,7 @@ class DocumentsView(QWidget):
         root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(10)
 
-        # Header + toolbar
+        # Header + 2-row responsive toolbar (prevents crowding at 1280px width)
         hdr = QHBoxLayout()
         lbl_title = QLabel("Danh mục văn bản")
         lbl_title.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
@@ -190,10 +191,23 @@ class DocumentsView(QWidget):
         self.col_menu = QMenu(self.btn_columns)
         self.btn_columns.setMenu(self.col_menu)
 
+        self.btn_refresh = QPushButton("Làm mới")
+
+        hdr.addWidget(self.txt_quick)
+        hdr.addWidget(self.btn_columns)
+        hdr.addWidget(self.btn_refresh)
+        root.addLayout(hdr)
+
+        action_bar = QHBoxLayout()
+        action_bar.setSpacing(8)
         self.btn_summarize_ai = QPushButton("✨ Tổng hợp ý chính (AI)")
         self.btn_summarize_ai.setProperty("primary", True)
         self.btn_summarize_ai.setToolTip(
             "Tổng hợp ý chính, yêu cầu/quyết định, thời hạn, độ khẩn và chiều văn bản cho các hồ sơ đã tích chọn [✓]"
+        )
+        self.btn_requeue_ai = QPushButton("🔄 Đẩy vào hàng đợi chạy lại AI")
+        self.btn_requeue_ai.setToolTip(
+            "Đưa các văn bản chỉ mới OCR Offline hoặc bị lỗi API đã tích chọn [✓] vào hàng đợi Chờ AI xử lý lại khi có mạng"
         )
         self.btn_rename_std = QPushButton("Đổi tên file chuẩn")
         self.btn_rename_std.setToolTip(
@@ -202,16 +216,14 @@ class DocumentsView(QWidget):
         self.btn_export_excel = QPushButton("📊 Xuất Excel")
         self.btn_delete = QPushButton("Xóa khỏi CSDL")
         self.btn_delete.setProperty("danger", True)
-        self.btn_refresh = QPushButton("Làm mới")
 
-        hdr.addWidget(self.txt_quick)
-        hdr.addWidget(self.btn_columns)
-        hdr.addWidget(self.btn_summarize_ai)
-        hdr.addWidget(self.btn_rename_std)
-        hdr.addWidget(self.btn_export_excel)
-        hdr.addWidget(self.btn_delete)
-        hdr.addWidget(self.btn_refresh)
-        root.addLayout(hdr)
+        action_bar.addWidget(self.btn_summarize_ai)
+        action_bar.addWidget(self.btn_requeue_ai)
+        action_bar.addWidget(self.btn_rename_std)
+        action_bar.addWidget(self.btn_export_excel)
+        action_bar.addStretch(1)
+        action_bar.addWidget(self.btn_delete)
+        root.addLayout(action_bar)
 
         # Prominent 1-click Rename Recommendation Banner (shown when new non-standard files arrive)
         self._recommended_items: list[RenamePreviewItem] = []
@@ -386,6 +398,7 @@ class DocumentsView(QWidget):
 
         # Connect signals
         self.btn_summarize_ai.clicked.connect(self._on_summarize_ai_clicked)
+        self.btn_requeue_ai.clicked.connect(self._on_requeue_ai_clicked)
         self.btn_check_all.clicked.connect(lambda: self.model.set_all_checked(True))
         self.btn_uncheck_all.clicked.connect(lambda: self.model.set_all_checked(False))
         self.model.checked_changed.connect(self._on_checked_count_changed)
@@ -470,7 +483,10 @@ class DocumentsView(QWidget):
             self.cmb_pdf_type.addItem(label, k)
 
         self.cmb_ocr_state.clear()
-        self.cmb_ocr_state.addItem("Tất cả OCR", None)
+        self.cmb_ocr_state.addItem("Tất cả OCR / AI", None)
+        self.cmb_ocr_state.addItem("⏳ Chờ AI (Offline)", "PENDING_AI")
+        self.cmb_ocr_state.addItem("Chỉ mới OCR Offline", "OCR_FALLBACK")
+        self.cmb_ocr_state.addItem("Lỗi AI cần chạy lại", "FAILED_AI")
         self.cmb_ocr_state.addItem("Đã chạy OCR", "OCR_DONE")
         self.cmb_ocr_state.addItem("Cần chạy OCR", "NEEDS_OCR")
         self.cmb_ocr_state.addItem("Không cần OCR", "NO_OCR")
@@ -777,8 +793,21 @@ class DocumentsView(QWidget):
     def _on_checked_count_changed(self, count: int) -> None:
         if count > 0:
             self.btn_summarize_ai.setText(f"✨ Tổng hợp ý chính (AI) ({count})")
+            self.btn_requeue_ai.setText(f"🔄 Đẩy vào hàng đợi chạy lại AI ({count})")
         else:
             self.btn_summarize_ai.setText("✨ Tổng hợp ý chính (AI)")
+            self.btn_requeue_ai.setText("🔄 Đẩy vào hàng đợi chạy lại AI")
+
+    def _on_requeue_ai_clicked(self) -> None:
+        target_ids = self.selected_documents()
+        if not target_ids:
+            QMessageBox.information(
+                self,
+                "Chưa chọn văn bản",
+                "Vui lòng tích chọn [✓] (hoặc chọn dòng) các văn bản OCR-only / bị lỗi để đẩy vào hàng đợi chạy lại AI.",
+            )
+            return
+        self.requeue_ai_requested.emit(target_ids)
 
     def _on_summarize_ai_clicked(self) -> None:
         target_ids = self.selected_documents()
@@ -811,6 +840,9 @@ class DocumentsView(QWidget):
         menu.addSeparator()
         act_ocr = menu.addAction(f"OCR toàn bộ trang ({len(selected_ids)} văn bản)")
         act_extract = menu.addAction(f"Trích xuất lại metadata ({len(selected_ids)} văn bản)")
+        act_requeue_ai = menu.addAction(
+            f"🔄 Đẩy vào hàng đợi chạy lại AI ({len(selected_ids)} văn bản)"
+        )
         act_summarize = menu.addAction(f"✨ Tổng hợp ý chính AI ({len(selected_ids)} văn bản)")
         act_rename = menu.addAction(f"Đổi tên file chuẩn ({len(selected_ids)} văn bản)")
         menu.addSeparator()
@@ -839,6 +871,8 @@ class DocumentsView(QWidget):
             self.ocr_requested.emit(selected_ids)
         elif chosen == act_extract:
             self.extract_requested.emit(selected_ids)
+        elif chosen == act_requeue_ai:
+            self.requeue_ai_requested.emit(selected_ids)
         elif chosen == act_summarize:
             self.summarize_requested.emit(selected_ids)
         elif chosen == act_rename:

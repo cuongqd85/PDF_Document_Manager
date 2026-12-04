@@ -31,7 +31,9 @@ from pdf_doc_manager.application.notification_service import (
     get_default_notification_service,
 )
 from pdf_doc_manager.application.scan_service import ScanService
-from pdf_doc_manager.config import DEFAULT_POLLING_FALLBACK_SECONDS, AppConfig
+from pdf_doc_manager.config import DEFAULT_POLLING_FALLBACK_SECONDS, AiConfig, AppConfig
+from pdf_doc_manager.constants import AI_STATUS_PENDING
+from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
 from pdf_doc_manager.domain.enums import FileSyncState, ReviewStatus, TextSource
 from pdf_doc_manager.domain.models import ExtractionResult, PageContent
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import GeminiVisionClient
@@ -147,6 +149,8 @@ class WatchedFileEventResult:
     excel_queued: bool
     excel_path: Path | None = None
     document_id: int | None = None
+    deferred_pending_ai: bool = False
+    smart_filed_subfolder: str | None = None
 
 
 class WatcherBatchSignal:
@@ -447,11 +451,16 @@ class FolderWatcherService:
         *,
         excel_writer: ExcelRowWriterFn | None = None,
         notification_service: NotificationService | None = None,
+        network_watcher: Any | None = None,
+        ai_client_factory: Callable[[AiConfig], GeminiVisionClient] | None = None,
     ) -> None:
         self.db = db
         self.config = config
         self.doc_repo = DocumentRepository(db)
         self.project_repo = ProjectRepository(db)
+        self.project_organizer = ProjectOrganizerService(db)
+        self.network_watcher = network_watcher
+        self._ai_client_factory = ai_client_factory
         self.excel_queue = ExcelAutoAppendQueue(
             db,
             retry_delay_seconds=config.automation.pending_retry_seconds,
@@ -668,7 +677,13 @@ class FolderWatcherService:
             if (self.config.ai.enabled and self.config.ai.api_keys)
             else None
         )
-        ai_client = GeminiVisionClient(active_ai) if active_ai is not None else None
+        ai_client = None
+        if active_ai is not None:
+            ai_client = (
+                self._ai_client_factory(active_ai)
+                if self._ai_client_factory is not None
+                else GeminiVisionClient(active_ai)
+            )
         res, _ = ext_svc.extract_document_with_main_doc_ocr(
             doc.id,
             ocr_config=self.config.ocr,
@@ -776,9 +791,83 @@ class FolderWatcherService:
 
         t_start = time.perf_counter()
         res, full_txt, page_count = self._extract_metadata_for_path(src)
+
+        # Check if document was deferred to Offline AI Queue (PENDING_AI)
+        indexed_doc = (
+            self.doc_repo.get_by_path(str(src.resolve()))
+            or self.doc_repo.get_by_path(str(src))
+            if src.suffix.lower() == ".pdf"
+            else None
+        )
+        if indexed_doc is not None and indexed_doc.ai_status == AI_STATUS_PENDING:
+            self._remember_known_file(src)
+            if self.network_watcher is not None:
+                try:
+                    self.network_watcher.notify_queue_updated(
+                        is_offline=True,
+                        detail=f"Đang chờ AI xử lý cho {src.name}",
+                    )
+                except Exception:
+                    pass
+            evt = WatchedFileEventResult(
+                source_path=src,
+                final_path=src,
+                mode="inbox",
+                moved_to_project=None,
+                renamed=False,
+                doc_number=None,
+                issue_date=None,
+                doc_type=None,
+                issuer_name=None,
+                summary=None,
+                excel_appended=False,
+                excel_queued=False,
+                excel_path=None,
+                document_id=indexed_doc.id,
+                deferred_pending_ai=True,
+            )
+            self._notify_listeners(evt, duration_ms=int((time.perf_counter() - t_start) * 1000))
+            return evt
+
+        # Smart Project Auto-Filing (v1.3.0) when enabled
+        orig_name = src.name
+        if (
+            indexed_doc is not None
+            and indexed_doc.id is not None
+            and self.config.smart_filing.auto_filing_enabled
+        ):
+            sf_outcome = self.project_organizer.auto_file_document(
+                indexed_doc.id,
+                auto_rename=True,
+                rename_config=self.config.auto_rename,
+                confidence_threshold=self.config.smart_filing.confidence_threshold,
+                route_low_confidence_to_inbox=self.config.smart_filing.route_low_confidence_to_inbox,
+                suppress_cb=self._suppress_path,
+            )
+            if sf_outcome.status == "FILED" and sf_outcome.dest_path is not None:
+                final_path = sf_outcome.dest_path
+                evt = WatchedFileEventResult(
+                    source_path=src,
+                    final_path=final_path,
+                    mode="inbox",
+                    moved_to_project=sf_outcome.project_name,
+                    renamed=(final_path.name != orig_name),
+                    doc_number=res.doc_number,
+                    issue_date=res.issue_date,
+                    doc_type=res.doc_type,
+                    issuer_name=res.issuer_name,
+                    summary=res.summary,
+                    excel_appended=False,
+                    excel_queued=False,
+                    excel_path=None,
+                    document_id=indexed_doc.id,
+                    smart_filed_subfolder=sf_outcome.subfolder_name,
+                )
+                self._notify_listeners(evt, duration_ms=int((time.perf_counter() - t_start) * 1000))
+                return evt
+
         proj_name, target_dir = self.match_project_destination(src, res, full_txt)
 
-        orig_name = src.name
         self._suppress_path(src)
         final_path = rename_or_move_document(
             src,
@@ -839,9 +928,62 @@ class FolderWatcherService:
         t_start = time.perf_counter()
         res, _, page_count = self._extract_metadata_for_path(src)
 
+        indexed_doc = (
+            self.doc_repo.get_by_path(str(src.resolve()))
+            or self.doc_repo.get_by_path(str(src))
+            if src.suffix.lower() == ".pdf"
+            else None
+        )
+        if indexed_doc is not None and indexed_doc.ai_status == AI_STATUS_PENDING:
+            self._remember_known_file(src)
+            if self.network_watcher is not None:
+                try:
+                    self.network_watcher.notify_queue_updated(
+                        is_offline=True,
+                        detail=f"Đang chờ AI xử lý cho {src.name}",
+                    )
+                except Exception:
+                    pass
+            evt = WatchedFileEventResult(
+                source_path=src,
+                final_path=src,
+                mode="project",
+                moved_to_project=root.name,
+                renamed=False,
+                doc_number=None,
+                issue_date=None,
+                doc_type=None,
+                issuer_name=None,
+                summary=None,
+                excel_appended=False,
+                excel_queued=False,
+                excel_path=None,
+                document_id=indexed_doc.id,
+                deferred_pending_ai=True,
+            )
+            self._notify_listeners(evt, duration_ms=int((time.perf_counter() - t_start) * 1000))
+            return evt
+
         orig_name = src.name
         final_path = src
-        if self.config.auto_rename.allows_auto():
+        smart_filed_sub: str | None = None
+        if (
+            indexed_doc is not None
+            and indexed_doc.id is not None
+            and self.config.smart_filing.auto_filing_enabled
+        ):
+            sf_outcome = self.project_organizer.auto_file_document(
+                indexed_doc.id,
+                auto_rename=True,
+                rename_config=self.config.auto_rename,
+                confidence_threshold=self.config.smart_filing.confidence_threshold,
+                route_low_confidence_to_inbox=self.config.smart_filing.route_low_confidence_to_inbox,
+                suppress_cb=self._suppress_path,
+            )
+            if sf_outcome.status == "FILED" and sf_outcome.dest_path is not None:
+                final_path = sf_outcome.dest_path
+                smart_filed_sub = sf_outcome.subfolder_name
+        elif self.config.auto_rename.allows_auto():
             self._suppress_path(src)
             final_path = rename_or_move_document(
                 src,
@@ -879,6 +1021,7 @@ class FolderWatcherService:
             excel_queued=outcome.queued,
             excel_path=excel_path,
             document_id=doc_id,
+            smart_filed_subfolder=smart_filed_sub,
         )
         self._notify_listeners(evt, duration_ms=int((time.perf_counter() - t_start) * 1000))
         return evt
