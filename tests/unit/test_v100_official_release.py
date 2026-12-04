@@ -124,10 +124,10 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
         called_urls.append(url)
         recorded_timeouts.append(timeout)
         # gemini-3.8-flash fails all 3 attempts (initial + 2 retries) with HTTP 503
-        # gemini-3.5-flash-lite fails initial with HTTP 429, succeeds on 1st retry!
+        # gemini-2.5-flash fails initial with HTTP 429, succeeds on 1st retry!
         if "gemini-3.8-flash:" in url:
             return 503, '{"error": "Model overloaded"}'
-        if "gemini-3.5-flash-lite:" in url and sum("gemini-3.5-flash-lite:" in u for u in called_urls) == 1:
+        if "gemini-2.5-flash:" in url and sum("gemini-2.5-flash:" in u for u in called_urls) == 1:
             return 429, '{"error": "Rate limit"}'
         return _ok_gemini_json({"ok": True})
 
@@ -139,13 +139,13 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
     )
     st = client.test_connection()
     assert st.ok is True
-    assert st.model == "gemini-3.5-flash-lite"
-    assert "gemini-3.5-flash-lite" in st.message
+    assert st.model == "gemini-2.5-flash"
+    assert "gemini-2.5-flash" in st.message
     assert all(t == 30 for t in recorded_timeouts)
-    # 2 retries on gemini-3.8-flash (1.5s, 3.0s) + 1 retry on gemini-3.5-flash-lite (1.5s)
+    # 2 retries on gemini-3.8-flash (1.5s, 3.0s) + 1 retry on gemini-2.5-flash (1.5s)
     assert recorded_sleeps == [1.5, 3.0, 1.5]
     assert sum("gemini-3.8-flash:" in u for u in called_urls) == 3
-    assert sum("gemini-3.5-flash-lite:" in u for u in called_urls) == 2
+    assert sum("gemini-2.5-flash:" in u for u in called_urls) == 2
 
 
 def test_v100_settings_check_api_runs_async_on_background_thread(

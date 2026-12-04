@@ -164,7 +164,8 @@ class AutoKeyProvisionWizardDialog(QDialog):
         lbl_desc = QLabel(
             "Trình duyệt sẽ mở <b>aistudio.google.com/apikey</b> bằng hồ sơ bền vững (Chrome/Edge), "
             "tự tạm dừng nếu cần bạn đăng nhập Google / xác thực 2FA, sau đó lặp <b>N lần</b> tạo "
-            "<i>Create API key → Create API key in new project</i>, lọc trùng, kiểm tra ping live và lưu thẳng vào cấu hình."
+            "<i>Create API key → Create API key in new project</i>, lọc trùng (hỗ trợ cả mã <code>AQ....</code> "
+            "và <code>AIzaSy...</code>), kiểm tra ping live và lưu thẳng vào cấu hình."
         )
         lbl_desc.setWordWrap(True)
         lbl_desc.setTextFormat(Qt.TextFormat.RichText)
@@ -358,7 +359,7 @@ class ApiKeyGuideDialog(QDialog):
             "(tạo API Key trong <b>Project mới</b>).<br>"
             "<b>Bước 3 (Mẹo nhân 3–5× hạn mức miễn phí):</b> Hạn mức Free Tier được tính "
             "<b>riêng theo từng Google Cloud Project</b>. Lặp lại thao tác tạo ở <b>3–5 Project khác nhau</b> "
-            "để có 3–5 API Key (<code>AIzaSy...</code>) — hoặc dùng nút <b>Tự động tạo nhiều API Key</b> ngay trong tab CÀI ĐẶT.<br>"
+            "để có 3–5 API Key (<code>AQ....</code> hoặc <code>AIzaSy...</code>) — hoặc dùng nút <b>Tự động tạo nhiều API Key</b> ngay trong tab CÀI ĐẶT.<br>"
             "<b>Bước 4:</b> Dán toàn bộ các key vào ô <b>Gemini API Key(s)</b> "
             "(<b>mỗi dòng 1 key</b>) trong tab <b>CÀI ĐẶT</b> → bấm <b>Kiểm tra kết nối API</b> → "
             "bấm <b>Lưu cài đặt</b>.<br><br>"
@@ -657,7 +658,7 @@ class SettingsView(QWidget):
         self.txt_ai_keys.setMinimumWidth(0)
         self.txt_ai_keys.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.txt_ai_keys.setPlaceholderText(
-            "Nhập 1 hoặc nhiều API Key (AIzaSy... hoặc Vertex Express AQ....), mỗi dòng 1 key.\n"
+            "Nhập 1 hoặc nhiều Gemini API Key (hỗ trợ cả AQ.... và AIzaSy... từ aistudio.google.com/apikey), mỗi dòng 1 key.\n"
             "Hệ thống tự động xoay vòng key nếu gặp giới hạn tốc độ (HTTP 429)."
         )
         self.txt_ai_keys.setFixedHeight(78)
@@ -1368,22 +1369,15 @@ class SettingsView(QWidget):
     def _check_gemini_api(self) -> None:
         """Run Gemini API connectivity test asynchronously on QThreadPool (30s timeout, non-blocking UI)."""
         keys = parse_api_keys(self.txt_ai_keys.toPlainText())
-        has_vertex_key = any(is_vertex_ai_api_key(k) for k in keys)
         model = self.cmb_ai_model.currentText().strip() or DEFAULT_GEMINI_MODEL
         routing_mode = str(self.cmb_ai_routing_mode.currentData() or AUTO_MODEL_ROUTING_MODE)
         self.btn_check_ai.setEnabled(False)
         self.btn_check_ai.setText("Đang kiểm tra...")
         self.lbl_ai_status.setStyleSheet("color: #1B5E9E; font-weight: 600;")
-        if has_vertex_key:
-            self.lbl_ai_status.setText(
-                f"Đang kiểm tra kết nối Gemini API (tối đa {API_TEST_TIMEOUT_SECONDS}s)... "
-                "Phát hiện key 'AQ....' (Vertex AI) — đang thử định tuyến Vertex AI Express Mode "
-                "(khuyến nghị dùng key 'AIzaSy...' từ aistudio.google.com/apikey)."
-            )
-        else:
-            self.lbl_ai_status.setText(
-                f"Đang kiểm tra kết nối Gemini API (tối đa {API_TEST_TIMEOUT_SECONDS}s, tự động dò model hoạt động)..."
-            )
+        self.lbl_ai_status.setText(
+            f"Đang kiểm tra kết nối Google AI Studio với {model} (tối đa {API_TEST_TIMEOUT_SECONDS}s, "
+            "tự động dự phòng nếu model bị hạn chế)..."
+        )
 
         def _work() -> GeminiConnectionStatus:
             return self.settings_service.check_gemini_api(
@@ -1403,7 +1397,7 @@ class SettingsView(QWidget):
                     self.cmb_ai_model.addItem(st.model)
             else:
                 self.lbl_ai_status.setStyleSheet("color: #C5221F; font-weight: 600;")
-                if has_vertex_key and "aistudio.google.com/apikey" not in msg:
+                if "aistudio.google.com/apikey" not in msg:
                     msg = f"{msg} — {build_vertex_key_guidance_vi()}"
             self.lbl_ai_status.setText(msg)
             self.ai_check_finished.emit(st)
@@ -1412,7 +1406,7 @@ class SettingsView(QWidget):
             self.btn_check_ai.setEnabled(True)
             self.btn_check_ai.setText("Kiểm tra kết nối API")
             self.lbl_ai_status.setStyleSheet("color: #C5221F; font-weight: 600;")
-            if has_vertex_key and "aistudio.google.com/apikey" not in err_msg:
+            if "aistudio.google.com/apikey" not in err_msg:
                 err_msg = f"{err_msg} — {build_vertex_key_guidance_vi()}"
             self.lbl_ai_status.setText(f"Lỗi kiểm tra API: {err_msg}")
 
@@ -1448,9 +1442,6 @@ class SettingsView(QWidget):
         cfg.ai.model = self.cmb_ai_model.currentText().strip() or DEFAULT_GEMINI_MODEL
         cfg.ai.request_delay_seconds = float(self.spin_ai_delay.value())
         cfg.ai.api_keys = parse_api_keys(self.txt_ai_keys.toPlainText())
-        if any(is_vertex_ai_api_key(k) for k in cfg.ai.api_keys):
-            self.lbl_ai_status.setStyleSheet("color: #B06000; font-weight: 600;")
-            self.lbl_ai_status.setText(build_vertex_key_guidance_vi())
         cfg.automation.watch_enabled = self.chk_watch_enabled.isChecked()
         cfg.automation.inbox_dir = self.txt_inbox_dir.text().strip() or None
         cfg.automation.project_dirs = [

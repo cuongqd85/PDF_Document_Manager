@@ -631,7 +631,7 @@ def test_v110_api_key_prefix_routing_30s_timeout_and_live_models_list_ping() -> 
     assert API_TEST_TIMEOUT_SECONDS == 30
     assert API_TEST_HTTP_OPTIONS == {"timeout": 30_000}
 
-    # 2. Verify genai.Client kwargs for AIzaSy... vs AQ....
+    # 2. Verify genai.Client kwargs route BOTH AIzaSy... and AQ.Ab8RN6... to standard Google AI Studio
     aistudio_kwargs = build_genai_client_kwargs("AIzaSyStandardKey123456789012345678")
     assert aistudio_kwargs == {
         "api_key": "AIzaSyStandardKey123456789012345678",
@@ -639,12 +639,16 @@ def test_v110_api_key_prefix_routing_30s_timeout_and_live_models_list_ping() -> 
     }
     assert "vertexai" not in aistudio_kwargs
 
-    vertex_kwargs = build_genai_client_kwargs("AQ.Ab8RN6VertexExpressKey1234567890")
-    assert vertex_kwargs == {
-        "api_key": "AQ.Ab8RN6VertexExpressKey1234567890",
-        "vertexai": True,
+    aq_kwargs = build_genai_client_kwargs("AQ.Ab8RN6AiStudioKey1234567890")
+    assert aq_kwargs == {
+        "api_key": "AQ.Ab8RN6AiStudioKey1234567890",
         "http_options": {"timeout": 30_000},
     }
+    assert "vertexai" not in aq_kwargs
+
+    # Vertex AI mode is only enabled when explicitly requested
+    explicit_vertex_kwargs = build_genai_client_kwargs("AQ.Ab8RN6AiStudioKey1234567890", vertexai=True)
+    assert explicit_vertex_kwargs["vertexai"] is True
 
     captured_clients: list[dict[str, Any]] = []
 
@@ -655,12 +659,12 @@ def test_v110_api_key_prefix_routing_30s_timeout_and_live_models_list_ping() -> 
             return kwargs
 
     create_genai_client("AIzaSyStandardKey123456789012345678", genai_module=_FakeGenaiModule)
-    create_genai_client("AQ.Ab8RN6VertexExpressKey1234567890", genai_module=_FakeGenaiModule)
+    create_genai_client("AQ.Ab8RN6AiStudioKey1234567890", genai_module=_FakeGenaiModule)
     assert captured_clients[0].get("vertexai") is None
-    assert captured_clients[1].get("vertexai") is True
+    assert captured_clients[1].get("vertexai") is None
     assert captured_clients[0]["http_options"] == {"timeout": 30_000}
 
-    # 3. test_connection() auto-selects active model from models.list() (e.g. gemini-flash-latest / gemini-3-flash-preview)
+    # 3. test_connection() tests selected model first and falls back across active models on 403/404
     live_models_payload = {
         "models": [
             {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
@@ -681,6 +685,8 @@ def test_v110_api_key_prefix_routing_30s_timeout_and_live_models_list_ping() -> 
     ) -> tuple[int, str]:
         called_post_urls.append(url)
         called_post_timeouts.append(timeout)
+        if "gemini-3.8-flash" in url:
+            return 404, '{"error": {"message": "Model not found"}}'
         return _ok_gemini_json({"ok": True})
 
     cfg_studio = AiConfig(
@@ -692,43 +698,41 @@ def test_v110_api_key_prefix_routing_30s_timeout_and_live_models_list_ping() -> 
         cfg_studio, http_post=fake_post, http_get=fake_get, sleep_fn=lambda _: None
     ).test_connection()
     assert st_studio.ok is True
-    assert st_studio.model == "gemini-flash-latest"
+    assert st_studio.model == "gemini-2.5-flash"
     assert called_get_timeouts == [30]
-    assert called_post_timeouts == [30]
-    assert len(called_post_urls) == 1
+    assert called_post_timeouts == [30, 30]
     assert "generativelanguage.googleapis.com" in called_post_urls[0]
-    assert "gemini-flash-latest:generateContent" in called_post_urls[0]
-    assert "gemini-3.8-flash" not in called_post_urls[0]
+    assert "gemini-3.8-flash:generateContent" in called_post_urls[0]
+    assert "gemini-2.5-flash:generateContent" in called_post_urls[1]
 
-    # 4. AQ.... key routes to Vertex AI Express Mode endpoint & shows helpful Vietnamese guidance on auth failure
-    vertex_urls: list[str] = []
+    # 4. AQ.Ab8RN6... key routes to standard Google AI Studio endpoint & falls back cleanly on auth failure
+    aq_urls: list[str] = []
 
-    def fake_vertex_ok(
+    def fake_aq_ok(
         url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int
     ) -> tuple[int, str]:
-        vertex_urls.append(url)
+        aq_urls.append(url)
         return _ok_gemini_json({"ok": True})
 
-    cfg_vertex = AiConfig(enabled=True, api_keys=["AQ.Ab8RN6VertexExpressKey1234567890"])
-    st_vertex_ok = GeminiVisionClient(
-        cfg_vertex, http_post=fake_vertex_ok, sleep_fn=lambda _: None
+    cfg_aq = AiConfig(enabled=True, api_keys=["AQ.Ab8RN6AiStudioKey1234567890"])
+    st_aq_ok = GeminiVisionClient(
+        cfg_aq, http_post=fake_aq_ok, sleep_fn=lambda _: None
     ).test_connection()
-    assert st_vertex_ok.ok is True
-    assert any("aiplatform.googleapis.com/v1/publishers/google/models/" in u for u in vertex_urls)
-    assert "Vertex AI" in st_vertex_ok.message
+    assert st_aq_ok.ok is True
+    assert any("generativelanguage.googleapis.com/v1beta/models/" in u for u in aq_urls)
 
-    def fake_vertex_denied(
+    def fake_aq_denied(
         url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int
     ) -> tuple[int, str]:
         return 401, '{"error": {"message": "API key not valid"}}'
 
-    st_vertex_fail = GeminiVisionClient(
-        cfg_vertex, http_post=fake_vertex_denied, sleep_fn=lambda _: None
+    st_aq_fail = GeminiVisionClient(
+        cfg_aq, http_post=fake_aq_denied, sleep_fn=lambda _: None
     ).test_connection()
-    assert st_vertex_fail.ok is False
-    assert "AQ...." in st_vertex_fail.message
-    assert "AIzaSy..." in st_vertex_fail.message
-    assert "aistudio.google.com/apikey" in st_vertex_fail.message
+    assert st_aq_fail.ok is False
+    assert "AQ...." in st_aq_fail.message
+    assert "AIzaSy..." in st_aq_fail.message
+    assert "aistudio.google.com/apikey" in st_aq_fail.message
 
 
 # ---------------------------------------------------------------------------

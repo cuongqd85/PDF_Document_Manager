@@ -211,33 +211,55 @@ def test_editable_model_selector_and_custom_model_persistence(
         sv.shutdown_async()
 
 
-def test_vertex_ai_aq_key_skips_models_list_and_pings_directly_via_genai_client() -> None:
-    # 1. Verify fallback chain ordering
-    assert build_vertex_express_ping_chain("flash-lite", routing_mode=MANUAL_MODEL_ROUTING_MODE)[:4] == [
-        "flash-lite",
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-flash",
-        "gemini-flash-latest",
-    ]
-    assert build_vertex_express_ping_chain(None, routing_mode=AUTO_MODEL_ROUTING_MODE) == list(
-        VERTEX_EXPRESS_FALLBACK_MODELS
+def test_aq_key_authenticates_via_standard_ai_studio_with_model_fallback() -> None:
+    from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
+        build_genai_client_kwargs,
+        classify_api_key,
+        is_ai_studio_api_key,
     )
+    from pdf_doc_manager.infrastructure.ai.key_provisioner import extract_api_keys_from_text
+    from pdf_doc_manager.infrastructure.ai.model_router import build_connection_test_model_chain
 
-    # 2. Verify models.list() (http_get) is NEVER called for AQ.... keys,
-    #    and genai.Client(vertexai=True, api_key=key).models.generate_content() is used with fallback.
-    get_calls: list[str] = []
+    aq_key = "AQ.Ab8RN6StandardAiStudioKey1234567890"
+    assert is_ai_studio_api_key(aq_key) is True
+    assert classify_api_key(aq_key) == "ai_studio"
+    # Key provisioner regex accepts both AQ.... and AIzaSy... keys
+    extracted = extract_api_keys_from_text(
+        f"Keys: {aq_key} and AIzaSyLegacyKey123456789012345678"
+    )
+    assert extracted == [aq_key, "AIzaSyLegacyKey123456789012345678"]
+
+    # Standard Google AI Studio kwargs MUST NOT force vertexai=True for AQ.Ab8RN6...
+    std_kwargs = build_genai_client_kwargs(aq_key)
+    assert std_kwargs == {
+        "api_key": aq_key,
+        "http_options": {"timeout": 30_000},
+    }
+    assert "vertexai" not in std_kwargs
+    # Explicit vertexai=True still supported if requested
+    assert build_genai_client_kwargs(aq_key, vertexai=True)["vertexai"] is True
+
+    # 1. Verify selected model is tested FIRST, then active fallback models
+    assert build_connection_test_model_chain("gemini-4-hydrogen") == [
+        "gemini-4-hydrogen",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-3-flash-preview",
+    ]
+
+    # 2. Verify AQ.Ab8RN6... authenticates via standard genai.Client(api_key=key) (NO vertexai=True)
+    #    and auto-falls back when gemini-4-hydrogen returns 403/404
     client_inits: list[dict[str, Any]] = []
     attempted_models: list[str] = []
-
-    def _forbidden_get(url: str, headers: dict[str, str], timeout: int) -> tuple[int, str]:
-        get_calls.append(url)
-        return 403, '{"error": "Permission denied"}'
 
     class _FakeModelsApi:
         def generate_content(self, *, model: str, contents: Any) -> dict[str, Any]:
             attempted_models.append(model)
-            if model in ("flash-lite", "gemini-2.5-flash-lite"):
-                raise RuntimeError("404 NOT_FOUND: model not available")
+            if model == "gemini-4-hydrogen":
+                raise RuntimeError("403 PERMISSION_DENIED: model not available on project")
+            if model == "gemini-2.5-flash":
+                raise RuntimeError("404 NOT_FOUND: model disabled")
             return {"text": '{"ok": true}'}
 
     class _FakeGenaiClient:
@@ -248,29 +270,27 @@ def test_vertex_ai_aq_key_skips_models_list_and_pings_directly_via_genai_client(
     class _FakeGenaiModule:
         Client = _FakeGenaiClient
 
-    aq_key = "AQ.Ab8RN6ExpressDirectPingKey1234567890"
     cfg = AiConfig(
         enabled=True,
         api_keys=[aq_key],
-        model="flash-lite",
+        model="gemini-4-hydrogen",
         model_routing_mode=MANUAL_MODEL_ROUTING_MODE,
     )
     client = GeminiVisionClient(
         cfg,
-        http_get=_forbidden_get,
         genai_module=_FakeGenaiModule,
         sleep_fn=lambda _: None,
     )
     st = client.test_connection(timeout_seconds=30)
 
-    assert get_calls == [], "AQ.... Vertex keys must skip models.list()!"
     assert len(client_inits) == 1
-    assert client_inits[0]["vertexai"] is True
+    assert "vertexai" not in client_inits[0]
     assert client_inits[0]["api_key"] == aq_key
-    assert attempted_models == ["flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+    assert client_inits[0]["http_options"] == {"timeout": 30_000}
+    assert attempted_models == ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
     assert st.ok is True
-    assert st.model == "gemini-2.5-flash"
-    assert "Vertex AI" in st.message
+    assert st.model == "gemini-2.5-flash-lite"
+    assert client.last_used_endpoint_type == "ai_studio"
 
 
 # ---------------------------------------------------------------------------

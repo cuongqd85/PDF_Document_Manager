@@ -10,13 +10,13 @@ from typing import Any, Callable, Iterable
 
 from pdf_doc_manager.constants import (
     AUTO_MODEL_ROUTING_MODE,
+    CONNECTION_TEST_FALLBACK_MODELS,
     DEFAULT_GEMINI_MODEL,
     DEPRECATED_GEMINI_MODEL_PREFIXES,
     FAST_SCAN_GEMINI_MODELS,
     MANUAL_MODEL_ROUTING_MODE,
     REASONING_GEMINI_MODELS,
     SUPPORTED_GEMINI_MODELS,
-    VERTEX_EXPRESS_FALLBACK_MODELS,
 )
 from pdf_doc_manager.logging_setup import get_logger
 
@@ -296,27 +296,35 @@ class DynamicModelRouter:
         return chain[0] if chain else DEFAULT_GEMINI_MODEL
 
 
+def build_connection_test_model_chain(
+    selected_model: str | None = None,
+    *,
+    discovered_models: Iterable[str] | None = None,
+) -> list[str]:
+    """Build ordered connection-test model chain: selected model first, then active fallback models."""
+    chain: list[str] = []
+    chosen = normalize_model_id(selected_model)
+    if chosen:
+        chain.append(chosen)
+    for fb in CONNECTION_TEST_FALLBACK_MODELS:
+        if fb not in chain:
+            chain.append(fb)
+    if discovered_models:
+        for mid in discovered_models:
+            norm = normalize_model_id(mid)
+            if norm and norm not in chain:
+                chain.append(norm)
+    return chain
+
+
 def build_vertex_express_ping_chain(
     selected_model: str | None = None,
     *,
     routing_mode: str = AUTO_MODEL_ROUTING_MODE,
 ) -> list[str]:
-    """Build direct ping chain for Vertex AI Express (`AQ....`) keys, honoring custom/typed models first."""
-    chosen = normalize_model_id(selected_model)
-    chain: list[str] = []
-    is_manual = (routing_mode or "").strip().lower() == MANUAL_MODEL_ROUTING_MODE
-    if chosen and (
-        is_manual
-        or chosen in VERTEX_EXPRESS_FALLBACK_MODELS
-        or chosen != DEFAULT_GEMINI_MODEL
-    ):
-        chain.append(chosen)
-    for fb in VERTEX_EXPRESS_FALLBACK_MODELS:
-        if fb not in chain:
-            chain.append(fb)
-    if chosen and chosen not in chain:
-        chain.append(chosen)
-    return chain
+    """Backward-compatible alias building ordered direct-ping model chain."""
+    del routing_mode
+    return build_connection_test_model_chain(selected_model)
 
 
 def build_task_model_chain(

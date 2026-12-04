@@ -53,11 +53,13 @@ CUSTOM_SELECTABLE_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-flash-latest",
     "gemini-flash-lite-latest",
 )
-VERTEX_EXPRESS_FALLBACK_MODELS: tuple[str, ...] = (
-    "gemini-2.5-flash-lite",
+CONNECTION_TEST_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-flash-latest",
+    "gemini-3-flash-preview",
 )
+VERTEX_EXPRESS_FALLBACK_MODELS: tuple[str, ...] = CONNECTION_TEST_FALLBACK_MODELS
 DEPRECATED_GEMINI_MODEL_PREFIXES: tuple[str, ...] = (
     "gemini-2.5-",
     "gemini-2.0-",

@@ -29,7 +29,9 @@ GOOGLE_LOGOUT_URL = "https://accounts.google.com/Logout"
 DEFAULT_CDP_ENDPOINT = "http://127.0.0.1:9222"
 PLAYWRIGHT_IGNORE_DEFAULT_ARGS: tuple[str, ...] = ("--enable-automation",)
 PLAYWRIGHT_STEALTH_ARGS: tuple[str, ...] = ("--disable-blink-features=AutomationControlled",)
-API_KEY_PATTERN = re.compile(r"\bAIzaSy[A-Za-z0-9_\-]{20,60}\b")
+API_KEY_PATTERN = re.compile(
+    r"\b(?:AIzaSy[A-Za-z0-9_\-]{20,60}|AQ\.[A-Za-z0-9_\-\.]{20,120})\b"
+)
 PLAYWRIGHT_PROFILE_DIRNAME = "playwright_profile"
 MIN_TARGET_KEYS = 1
 MAX_TARGET_KEYS = 20
@@ -138,7 +140,7 @@ def detect_local_browser_executable() -> tuple[str | None, Path | None]:
 
 
 def extract_api_keys_from_text(text: str | None) -> list[str]:
-    """Extract unique `AIzaSy...` Gemini API keys preserving order."""
+    """Extract unique Google AI Studio Gemini API keys (`AIzaSy...` and `AQ....`) preserving order."""
     if not text:
         return []
     found: list[str] = []
@@ -170,7 +172,7 @@ def build_manual_fallback_instructions(target_count: int, reason: str) -> str:
         f"Cách 2 — Tạo nhanh {target_count} API Key thủ công (mỗi Key 1 Project riêng, mất ~1 phút):\n"
         f"  1. Mở {AI_STUDIO_APIKEY_URL} và đăng nhập Google / 2FA.\n"
         f"  2. Lặp lại {target_count} lần: bấm 'Create API key' -> chọn 'Create API key in new project'.\n"
-        f"  3. Sao chép các mã AIzaSy... và dán vào ô 'Gemini API Key(s)' (mỗi dòng 1 key) rồi bấm 'Lưu cài đặt'."
+        f"  3. Sao chép các mã API Key (AIzaSy... hoặc AQ....) và dán vào ô 'Gemini API Key(s)' (mỗi dòng 1 key) rồi bấm 'Lưu cài đặt'."
     )
 
 
@@ -661,8 +663,8 @@ class ApiKeyProvisioner:
                             keep_browser_open = True
                             instruction = (
                                 "Trình duyệt đang được GIỮ MỞ — vui lòng bấm 'Google Cloud Console' trên trình duyệt "
-                                "để tạo Project mới hoặc chọn Project sẵn có, rồi tạo API Key (AIzaSy...) thủ công. "
-                                "Phần mềm sẽ tự động phát hiện mã AIzaSy... ngay khi xuất hiện (hoặc bấm Dừng/Hủy khi xong)."
+                                "để tạo Project mới hoặc chọn Project sẵn có, rồi tạo API Key (AQ.... hoặc AIzaSy...) thủ công. "
+                                "Phần mềm sẽ tự động phát hiện mã AQ.... / AIzaSy... ngay khi xuất hiện (hoặc bấm Dừng/Hủy khi xong)."
                             )
                             self._emit_status(instruction, status_cb)
                             self._emit_log(logs, f"ℹ {instruction}", log_cb)
@@ -819,7 +821,7 @@ class ApiKeyProvisioner:
                                     log_cb,
                                 )
                         else:
-                            msg = f"Bước {step_idx}: Chưa đọc được mã AIzaSy... sau khi bấm tạo Project mới."
+                            msg = f"Bước {step_idx}: Chưa đọc được mã API Key (AQ.... / AIzaSy...) sau khi bấm tạo Project mới."
                             errors.append(msg)
                             self._emit_log(logs, f"⚠ {msg}", log_cb)
 
