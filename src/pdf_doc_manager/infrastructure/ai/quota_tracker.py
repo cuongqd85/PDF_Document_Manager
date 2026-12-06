@@ -9,8 +9,13 @@ from datetime import date, datetime
 from typing import Any
 
 from pdf_doc_manager.config import AiConfig, parse_api_keys
+from pdf_doc_manager.infrastructure.security.secret_scrubber import scrub_secret_text
 
 STATUS_READY = "Sẵn sàng"
+STATUS_READY_VISION = "Sẵn sàng (Vision)"
+STATUS_READY_TEXT_ONLY = "Chỉ văn bản (Text-only)"
+STATUS_PROXY_READY = "Proxy miễn phí"
+STATUS_BILLING_REQUIRED = "Cần nạp tiền (402)"
 STATUS_RATE_LIMITED = "Hết quota (429)"
 STATUS_ERROR = "Lỗi"
 STATUS_CHECKING = "Đang kiểm tra..."
@@ -19,11 +24,12 @@ STATUS_UNCHECKED = "Chưa kiểm tra"
 DEFAULT_DAILY_LIMITS: dict[str, int] = {
     "gemini": 1500,
     "groq": 1000,
-    "openrouter": 200,
+    "openrouter": 50,
     "mistral": 1000,
     "deepseek": 1000,
     "qwen": 1000,
     "ollama": 0,  # Unlimited local
+    "community_proxy": 50,
     "custom": 1000,
 }
 
@@ -147,12 +153,13 @@ class ApiKeyQuotaTracker:
         api_key: str,
         *,
         count_call: bool = True,
+        status_label: str = STATUS_READY,
     ) -> KeyQuotaEntry:
         with self._lock:
             ent = self._get_or_create_locked(provider_id, provider_name, api_key)
             if count_call:
                 ent.calls_today += 1
-            ent.status = STATUS_READY
+            ent.status = status_label
             ent.last_checked_at = self._now_hhmmss()
             return KeyQuotaEntry(**ent.to_dict())
 
@@ -166,7 +173,7 @@ class ApiKeyQuotaTracker:
         with self._lock:
             ent = self._get_or_create_locked(provider_id, provider_name, api_key)
             ent.status = STATUS_RATE_LIMITED
-            short_err = (error_msg or "HTTP 429").strip().replace("\n", " ")[:120]
+            short_err = scrub_secret_text(error_msg or "HTTP 429").strip().replace("\n", " ")[:120]
             ent.last_error = f"[{self._now_hhmmss()}] {short_err}"
             ent.last_checked_at = self._now_hhmmss()
             return KeyQuotaEntry(**ent.to_dict())
@@ -177,11 +184,13 @@ class ApiKeyQuotaTracker:
         provider_name: str,
         api_key: str,
         error_msg: str = "Lỗi kết nối",
+        *,
+        status_label: str = STATUS_ERROR,
     ) -> KeyQuotaEntry:
         with self._lock:
             ent = self._get_or_create_locked(provider_id, provider_name, api_key)
-            ent.status = STATUS_ERROR
-            short_err = (error_msg or "Lỗi API").strip().replace("\n", " ")[:120]
+            ent.status = status_label
+            short_err = scrub_secret_text(error_msg or "Lỗi API").strip().replace("\n", " ")[:120]
             ent.last_error = f"[{self._now_hhmmss()}] {short_err}"
             ent.last_checked_at = self._now_hhmmss()
             return KeyQuotaEntry(**ent.to_dict())

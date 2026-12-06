@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -67,13 +67,16 @@ from pdf_doc_manager.application.review_service import ReviewService
 from pdf_doc_manager.application.search_service import SearchService
 from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.application.stats_service import DashboardStats, StatsService
-from pdf_doc_manager.config import RENAME_MODE_MANUAL, AppConfig, detect_project_root
+from pdf_doc_manager.config import RENAME_MODE_MANUAL, AiProviderEntry, AppConfig, detect_project_root
 from pdf_doc_manager.constants import (
     APP_NAME,
     APP_VERSION,
     REPLY_STATUS_OVERDUE,
 )
 from pdf_doc_manager.core.updater import cleanup_stale_update_artifacts
+from pdf_doc_manager.infrastructure.ai.ollama_discovery import (
+    discover_local_ollama_vision_model,
+)
 from pdf_doc_manager.infrastructure.concurrency import (
     SharedWorkerPoolManager,
     get_default_pool_manager,
@@ -119,6 +122,15 @@ def build_app_tray_icon() -> QIcon:
     painter.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, "PDF")
     painter.end()
     return QIcon(pix)
+
+
+class _OllamaDiscoveryBridge(QObject):
+    """QApplication-parented bridge ensuring background Ollama probes never touch deleted QObjects (D5)."""
+
+    discovered = Signal(str)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
 
 
 class MainWindow(QMainWindow):
@@ -241,6 +253,12 @@ class MainWindow(QMainWindow):
         self.pdf_page_cache = LruPdfPageImageCache(MAX_PDF_PAGE_CACHE_SIZE)
         self._pending_rename_recommendations: list[RenamePreviewItem] = []
         self.auto_popup_rename_on_new: bool = False
+        self._ollama_probe_bridge = _OllamaDiscoveryBridge(QApplication.instance())
+        self._ollama_probe_bridge.discovered.connect(self._on_ollama_vision_discovered)
+        self._ollama_probed_once = False
+        self._ollama_probe_timer = QTimer(self)
+        self._ollama_probe_timer.setSingleShot(True)
+        self._ollama_probe_timer.setInterval(150)
 
         # Central layout: TopHeader -> Body (Sidebar + Stacked) -> JobProgressPanel
         central = QWidget()
@@ -1074,7 +1092,42 @@ class MainWindow(QMainWindow):
         self.navigate_to(self.IDX_FOLDERS)
         self.folders_view.prompt_add_folder()
 
+    def ensure_proxy_consent_if_needed(self) -> bool:
+        """Prompt once before first Zero-Key Community Free Proxy call; returns True if caller may proceed (E1)."""
+        ai_cfg = self.config.ai
+        if (
+            not ai_cfg.enabled
+            or getattr(ai_cfg, "strict_local_only", False)
+            or not getattr(ai_cfg, "use_community_free_proxy", True)
+            or ai_cfg.has_personal_or_local_provider()
+            or getattr(ai_cfg, "proxy_consent_status", "unset") != "unset"
+        ):
+            return True
+
+        from pdf_doc_manager.ui.views.settings_view import FreeProxyConsentDialog
+
+        dlg = FreeProxyConsentDialog(self)
+        dlg.exec()
+        if dlg.choice == FreeProxyConsentDialog.CHOICE_ACCEPT:
+            ai_cfg.proxy_consent_status = "accepted"
+            ai_cfg.ensure_client_install_id()
+            self.settings_service.save_config()
+            if self.IDX_SETTINGS in self._instantiated_views:
+                self._instantiated_views[self.IDX_SETTINGS].reload()  # type: ignore[attr-defined]
+            return True
+        if dlg.choice == FreeProxyConsentDialog.CHOICE_BYOK:
+            self.open_settings_api_keys()
+            return False
+        ai_cfg.proxy_consent_status = "declined"
+        ai_cfg.use_community_free_proxy = False
+        self.settings_service.save_config()
+        if self.IDX_SETTINGS in self._instantiated_views:
+            self._instantiated_views[self.IDX_SETTINGS].reload()  # type: ignore[attr-defined]
+        return True
+
     def _quick_scan_first_or_prompt(self) -> None:
+        if not self.ensure_proxy_consent_if_needed():
+            return
         summaries = self.folder_service.list_folders_with_stats()
         if not summaries:
             self.navigate_to(self.IDX_FOLDERS)
@@ -1102,6 +1155,8 @@ class MainWindow(QMainWindow):
         )
 
     def _enqueue_extract_folder(self, folder_id: int, auto_ocr_main: bool) -> None:
+        if not self.ensure_proxy_consent_if_needed():
+            return
         self.job_manager.enqueue(
             JobRequest(
                 job_type=JobType.EXTRACT_FOLDER,
@@ -1176,9 +1231,12 @@ class MainWindow(QMainWindow):
         """Manually drain `ai_pending_queue` off the UI thread when user clicks 'Xử lý hàng đợi AI ngay'."""
         if self._ai_drain_slot.is_loading():
             return
-        if not self.config.ai.api_keys:
-            self.show_multi_key_onboarding_dialog(force=True)
-            return
+        if not self.config.ai.has_personal_or_local_provider():
+            if not self.ensure_proxy_consent_if_needed():
+                return
+            if not self.config.ai.has_any_active_provider():
+                self.show_multi_key_onboarding_dialog(force=True)
+                return
         self.btn_drain_ai_queue.setEnabled(False)
         self.btn_drain_ai_queue.setText("⏳ Đang xử lý hàng đợi AI...")
 
@@ -1365,9 +1423,11 @@ class MainWindow(QMainWindow):
             self.job_panel.append_logs_batch(lines)
         if snap is None and not self._pending_log_lines and not self.job_manager.is_busy():
             self._progress_timer.stop()
+        self._ollama_probe_timer.stop()
 
     def _on_job_finished(self, snap: JobProgressSnapshot) -> None:
         self._progress_timer.stop()
+        self._ollama_probe_timer.stop()
         self._pending_progress_snap = snap
         self._flush_job_progress()
         self.apply_ai_queue_status(self.network_watcher.get_status_snapshot())
@@ -1753,8 +1813,68 @@ class MainWindow(QMainWindow):
         if new_recs and self.auto_popup_rename_on_new:
             QTimer.singleShot(0, self.open_rename_recommendation_dialog)
 
+    def _on_ollama_vision_discovered(self, model_name: str) -> None:
+        """Apply discovered local Ollama Vision model safely on UI thread (D5)."""
+        try:
+            import shiboken6
+
+            if not shiboken6.isValid(self):
+                return
+        except Exception:
+            pass
+        cleaned = (model_name or "").strip()
+        if not cleaned or self._bg_shutdown_done:
+            return
+        entries = self.config.ai.get_provider_entries()
+        by_id = {e.id: e for e in entries}
+        if "ollama" in by_id:
+            if by_id["ollama"].enabled:
+                return
+            by_id["ollama"].enabled = True
+            by_id["ollama"].model = cleaned
+            by_id["ollama"].supports_vision = True
+        else:
+            entries.append(
+                AiProviderEntry(
+                    id="ollama",
+                    name="Ollama Local",
+                    provider_type="openai_compatible",
+                    enabled=True,
+                    priority=2,
+                    base_url="http://127.0.0.1:11434/v1",
+                    model=cleaned,
+                    api_keys=[],
+                    supports_vision=True,
+                    requires_api_key=False,
+                )
+            )
+        self.config.ai.set_provider_entries(entries)
+        self.lbl_status_summary.setText(
+            f"Đã phát hiện Ollama Local Vision ({cleaned}) — sẵn sàng chạy AI nội bộ miễn phí."
+        )
+        if self.IDX_SETTINGS in self._instantiated_views:
+            self._instantiated_views[self.IDX_SETTINGS].reload()  # type: ignore[attr-defined]
+
     def _schedule_post_startup_maintenance(self) -> None:
-        """Schedule non-blocking startup sweep & legacy DPAPI migration off the cold-start path."""
+        """Schedule non-blocking startup sweep, Ollama 250ms probe (D3/D5), and legacy DPAPI migration."""
+        if not self._ollama_probed_once and not self.config.ai.has_personal_or_local_provider():
+            self._ollama_probed_once = True
+            bridge = self._ollama_probe_bridge
+
+            def _probe_ollama_bg() -> None:
+                found = discover_local_ollama_vision_model(
+                    tags_deadline_s=0.25, show_deadline_s=2.0
+                )
+                if found:
+                    bridge.discovered.emit(found)
+
+            def _kickoff_ollama_probe() -> None:
+                if not self._bg_shutdown_done and not self.pool_manager._stopping.is_set():
+                    self.pool_manager.submit_doc(_probe_ollama_bg, category="general")
+
+            self._ollama_probe_timer.timeout.connect(_kickoff_ollama_probe)
+            self._ollama_probe_timer.start()
+
         def _run_update_sweep() -> None:
             threading.Thread(
                 target=cleanup_stale_update_artifacts,
@@ -1804,6 +1924,7 @@ class MainWindow(QMainWindow):
         self._bg_shutdown_done = True
 
         self._progress_timer.stop()
+        self._ollama_probe_timer.stop()
         for sig, slot in (
             (self.notification_service.completion_notified, self._completion_alert_signal.emit),
             (self.notification_service.api_key_rotated, self._quota_key_switch_signal.emit),

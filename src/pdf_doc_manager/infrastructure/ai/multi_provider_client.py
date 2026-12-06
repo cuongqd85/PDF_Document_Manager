@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import re
 import socket
+import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from pdf_doc_manager.application.notification_service import (
     NotificationService,
@@ -20,12 +23,16 @@ from pdf_doc_manager.config import (
     AiConfig,
     AiProviderEntry,
     AppConfig,
+    _is_local_provider_url,
     parse_api_keys,
 )
 from pdf_doc_manager.constants import (
     AI_STUDIO_APIKEY_URL,
+    AUTO_MODEL_ROUTING_MODE,
     DEFAULT_GEMINI_MODEL,
+    GEMMA_FREE_VISION_MODEL,
     GROQ_APIKEY_URL,
+    MANUAL_MODEL_ROUTING_MODE,
     OPENAI_COMPATIBLE_PRESETS,
     OPENROUTER_APIKEY_URL,
 )
@@ -43,13 +50,145 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     HttpPostFn,
 )
 from pdf_doc_manager.infrastructure.ai.model_router import TaskType
-from pdf_doc_manager.infrastructure.ai.quota_tracker import get_quota_tracker
+from pdf_doc_manager.infrastructure.ai.proxy_vision_client import (
+    ProxyHttpFn,
+    ProxyQuotaError,
+    ProxyUnavailableError,
+    ProxyVisionClient,
+)
+from pdf_doc_manager.infrastructure.ai.quota_tracker import (
+    _key_fingerprint,
+    get_quota_tracker,
+)
+from pdf_doc_manager.infrastructure.ai.scan_image_optimizer import (
+    render_vision_canary_png,
+)
+from pdf_doc_manager.infrastructure.ai.weighted_scheduler import (
+    CAPABILITY_TEXT_ONLY,
+    CAPABILITY_VISION,
+    AllSlotsCoolingDown,
+    AttemptBudget,
+    CapabilityMismatch,
+    EndpointSlot,
+    NonVisionModelServed,
+    OperationCancelled,
+    PermanentAiError,
+    PoisonDocumentError,
+    WeightedProviderScheduler,
+    classify_429,
+)
 from pdf_doc_manager.infrastructure.extraction.filename_cross_checker import (
     parse_filename_metadata,
+)
+from pdf_doc_manager.infrastructure.security.secret_scrubber import (
+    register_runtime_secrets,
+    scrub_secret_text,
 )
 from pdf_doc_manager.logging_setup import get_logger
 
 logger = get_logger("infrastructure.ai.multi_provider")
+
+_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+_OPENROUTER_CACHE_TTL_S = 12 * 3600.0
+_DEFAULT_OPENROUTER_FREE_VISION_FALLBACK: frozenset[str] = frozenset(
+    {
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+        "particle-ai/particle-1:free",
+        "qwen/qwen2.5-vl-72b-instruct:free",
+        "google/gemma-3-27b-it:free",
+        "mistralai/mistral-small-3.1-24b-instruct:free",
+    }
+)
+_OPENROUTER_CACHE_LOCK = threading.Lock()
+_OPENROUTER_VISION_CACHE: tuple[float, frozenset[str]] | None = None
+
+
+def set_openrouter_vision_catalog_cache(model_ids: frozenset[str] | set[str] | list[str]) -> None:
+    """Populate/override cached OpenRouter free Vision model IDs (12h TTL)."""
+    global _OPENROUTER_VISION_CACHE
+    with _OPENROUTER_CACHE_LOCK:
+        _OPENROUTER_VISION_CACHE = (time.monotonic(), frozenset(str(m).strip() for m in model_ids if str(m).strip()))
+
+
+def fetch_openrouter_free_vision_ids(
+    *,
+    force_refresh: bool = False,
+    timeout_seconds: int = 8,
+    http_get: HttpGetFn | None = None,
+) -> frozenset[str]:
+    """Return active `$0` Vision model IDs from OpenRouter `/api/v1/models`, cached for 12 hours."""
+    global _OPENROUTER_VISION_CACHE
+    now = time.monotonic()
+    with _OPENROUTER_CACHE_LOCK:
+        if (
+            not force_refresh
+            and _OPENROUTER_VISION_CACHE is not None
+            and (now - _OPENROUTER_VISION_CACHE[0]) < _OPENROUTER_CACHE_TTL_S
+        ):
+            return _OPENROUTER_VISION_CACHE[1]
+
+    try:
+        if http_get is not None:
+            status, raw = http_get(_OPENROUTER_MODELS_URL, {"Accept": "application/json"}, timeout_seconds)
+        else:
+            req = urllib.request.Request(
+                _OPENROUTER_MODELS_URL,
+                headers={"Accept": "application/json", "User-Agent": "PDF-Document-Manager/1.4.0"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                status = int(getattr(resp, "status", 200))
+                raw = resp.read().decode("utf-8", errors="replace")
+        if status == 200:
+            data = json.loads(raw)
+            rows = data.get("data") if isinstance(data, dict) else None
+            if isinstance(rows, list):
+                found: set[str] = set()
+                for item in rows:
+                    if not isinstance(item, dict):
+                        continue
+                    mid = str(item.get("id") or "").strip()
+                    arch = item.get("architecture") if isinstance(item.get("architecture"), dict) else {}
+                    mods = [str(m).lower() for m in (arch.get("input_modalities") or ())]
+                    pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+                    try:
+                        p_prompt = float(pricing.get("prompt", 1) or 0)
+                        p_comp = float(pricing.get("completion", 1) or 0)
+                        p_img = float(pricing.get("image", 0) or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if mid and "image" in mods and p_prompt == 0.0 and p_comp == 0.0 and p_img == 0.0:
+                        found.add(mid)
+                if found:
+                    frozen = frozenset(found)
+                    with _OPENROUTER_CACHE_LOCK:
+                        _OPENROUTER_VISION_CACHE = (time.monotonic(), frozen)
+                    return frozen
+    except Exception:
+        pass
+
+    with _OPENROUTER_CACHE_LOCK:
+        if _OPENROUTER_VISION_CACHE is not None:
+            return _OPENROUTER_VISION_CACHE[1]
+    return _DEFAULT_OPENROUTER_FREE_VISION_FALLBACK
+
+
+def assert_openrouter_vision_model(
+    resp_json: dict[str, Any],
+    vision_ids: frozenset[str] | None,
+) -> None:
+    """Reject responses routed by `openrouter/free` to a non-vision model (A7/T12)."""
+    served = str(resp_json.get("model") or "").strip()
+    if not served or served == "openrouter/free":
+        return
+    catalog = vision_ids if vision_ids else _DEFAULT_OPENROUTER_FREE_VISION_FALLBACK
+    if served not in catalog:
+        raise NonVisionModelServed(
+            f"OpenRouter định tuyến sang model '{served}' không nằm trong danh sách Vision :free."
+        )
 
 # Regex patterns for multi-provider clipboard bulk key extraction
 # Order matters: check `sk-or-` before generic tokens so OpenRouter keys are matched accurately.
@@ -216,32 +355,49 @@ def _strip_json_code_fences(raw_text: str) -> str:
     return txt
 
 
+def _default_openai_http_post_with_headers(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout_seconds: int,
+) -> tuple[int, dict[str, str], str]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    try:
+        if url.lower().startswith("https://"):
+            return _KEEPALIVE_POOL.post_json_with_headers(url, headers, body, timeout_seconds)
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            resp_hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return (
+                int(getattr(resp, "status", 200)),
+                resp_hdrs,
+                resp.read().decode("utf-8", errors="replace"),
+            )
+    except urllib.error.HTTPError as err:
+        resp_hdrs = {k.lower(): v for k, v in (err.headers.items() if err.headers else ())}
+        try:
+            raw_err = err.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw_err = str(err)
+        return int(err.code), resp_hdrs, raw_err
+    except GeminiUnavailableError:
+        raise
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        raise GeminiUnavailableError(
+            f"Không thể kết nối tới AI Provider ({url}): {scrub_secret_text(str(exc))[:180]}"
+        ) from exc
+
+
 def _default_openai_http_post(
     url: str,
     headers: dict[str, str],
     payload: dict[str, Any],
     timeout_seconds: int,
 ) -> tuple[int, str]:
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    try:
-        if url.lower().startswith("https://"):
-            return _KEEPALIVE_POOL.post_json(url, headers, body, timeout_seconds)
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-            return int(getattr(resp, "status", 200)), resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as err:
-        raw_err = ""
-        try:
-            raw_err = err.read().decode("utf-8", errors="replace")
-        except Exception:
-            raw_err = str(err)
-        return int(err.code), raw_err
-    except GeminiUnavailableError:
-        raise
-    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
-        raise GeminiUnavailableError(
-            f"Không thể kết nối tới AI Provider ({url}): {exc}"
-        ) from exc
+    status, _hdrs, text = _default_openai_http_post_with_headers(
+        url, headers, payload, timeout_seconds
+    )
+    return status, text
 
 
 class OpenAICompatibleClient:
@@ -252,13 +408,17 @@ class OpenAICompatibleClient:
         entry: AiProviderEntry,
         *,
         http_post: HttpPostFn | None = None,
+        http_get: HttpGetFn | None = None,
         timeout_seconds: int = API_TEST_TIMEOUT_SECONDS,
     ) -> None:
         self.entry = entry
         self.rotator = ApiKeyRotator(entry.api_keys)
         self._http_post = http_post or _default_openai_http_post
+        self._http_get = http_get
         self._timeout_seconds = max(5, int(timeout_seconds or API_TEST_TIMEOUT_SECONDS))
         self.last_used_model: str | None = entry.model or None
+        self.last_response_headers: dict[str, str] = {}
+        self.capability_verified: bool | None = None
 
     def is_configured(self) -> bool:
         return self.entry.is_ready()
@@ -310,12 +470,19 @@ class OpenAICompatibleClient:
         max_tokens: int | None = None,
         timeout_override: int | None = None,
         cancellation_token: Any | None = None,
+        explicit_candidates: list[tuple[int, str]] | None = None,
+        model_override: str | None = None,
+        expect_vision: bool = False,
     ) -> tuple[int, dict[str, Any]]:
-        if not self.entry.base_url or not self.entry.model:
+        target_model = (model_override or self.entry.model or "").strip()
+        if not self.entry.base_url or not target_model:
             raise GeminiApiError(
                 f"Provider '{self.entry.name}' thiếu Base URL hoặc Model."
             )
-        candidates = self.rotator.acquire_ordered_candidates()
+        if explicit_candidates is not None:
+            candidates = list(explicit_candidates)
+        else:
+            candidates = self.rotator.acquire_ordered_candidates()
         if not candidates:
             if not self.entry.requires_api_key:
                 candidates = [(1, "")]
@@ -331,7 +498,7 @@ class OpenAICompatibleClient:
         )
         url = self._chat_completions_url()
         payload: dict[str, Any] = {
-            "model": self.entry.model,
+            "model": target_model,
             "messages": messages,
             "temperature": float(temperature),
         }
@@ -344,16 +511,23 @@ class OpenAICompatibleClient:
                 getattr(cancellation_token, "should_stop", lambda: False)()
                 or cancellation_token.is_cancelled()
             ):
-                raise GeminiApiError("Đã hủy/tạm dừng tác vụ gọi AI Provider.")
+                raise OperationCancelled("Đã hủy/tạm dừng tác vụ gọi AI Provider.")
 
             headers = self._build_headers(api_key)
+            resp_headers: dict[str, str] = {}
             try:
-                status_code, raw_body = self._http_post(
-                    url, headers, payload, eff_timeout
-                )
+                if self._http_post is _default_openai_http_post:
+                    status_code, resp_headers, raw_body = _default_openai_http_post_with_headers(
+                        url, headers, payload, eff_timeout
+                    )
+                else:
+                    status_code, raw_body = self._http_post(
+                        url, headers, payload, eff_timeout
+                    )
             except GeminiApiError as exc:
                 last_error = exc
                 raise
+            self.last_response_headers = resp_headers
 
             if status_code == 200:
                 try:
@@ -366,7 +540,11 @@ class OpenAICompatibleClient:
                     raise GeminiApiError(
                         f"{self.entry.name} trả về phản hồi không đúng định dạng."
                     )
-                self.last_used_model = self.entry.model
+                if expect_vision and target_model == "openrouter/free":
+                    catalog = fetch_openrouter_free_vision_ids(http_get=self._http_get)
+                    assert_openrouter_vision_model(parsed, catalog)
+                served_model = str(parsed.get("model") or target_model).strip()
+                self.last_used_model = served_model or target_model
                 get_quota_tracker().record_success(self.entry.id, self.entry.name, api_key)
                 return idx_1based, parsed
 
@@ -374,12 +552,19 @@ class OpenAICompatibleClient:
                 if api_key:
                     self.rotator.mark_rate_limited(api_key)
                 get_quota_tracker().record_rate_limit(
-                    self.entry.id, self.entry.name, api_key, f"HTTP 429 ({self.entry.model})"
+                    self.entry.id, self.entry.name, api_key, f"HTTP 429 ({target_model})"
                 )
                 last_error = GeminiRateLimitError(
                     f"{self.entry.name} (Key #{idx_1based}) gặp giới hạn tốc độ (HTTP 429)."
                 )
                 continue
+            if status_code == 402:
+                err_msg = f"{self.entry.name} trả HTTP 402 (Model '{target_model}' yêu cầu nạp Credit — hãy đổi sang 'openrouter/free')."
+                get_quota_tracker().record_error(
+                    self.entry.id, self.entry.name, api_key, err_msg
+                )
+                last_error = GeminiApiError(err_msg)
+                break
             if status_code in (401, 403):
                 get_quota_tracker().record_error(
                     self.entry.id, self.entry.name, api_key, f"HTTP {status_code}"
@@ -388,18 +573,67 @@ class OpenAICompatibleClient:
                     f"{self.entry.name} (Key #{idx_1based}) bị từ chối quyền truy cập (HTTP {status_code})."
                 )
                 continue
+            if status_code in (400, 413, 415, 422):
+                last_error = PermanentAiError(
+                    f"{self.entry.name} từ chối payload (HTTP {status_code}): {scrub_secret_text(raw_body)[:220]}"
+                )
+                break
             if status_code >= 500:
                 last_error = GeminiUnavailableError(
                     f"{self.entry.name} tạm thời gián đoạn (HTTP {status_code})."
                 )
                 continue
             last_error = GeminiApiError(
-                f"{self.entry.name} trả lỗi HTTP {status_code}: {raw_body[:220]}"
+                f"{self.entry.name} trả lỗi HTTP {status_code}: {scrub_secret_text(raw_body)[:220]}"
             )
             break
 
         assert last_error is not None
         raise last_error
+
+    def verify_vision_canary(
+        self,
+        *,
+        timeout_seconds: int = 15,
+        code_override: str | None = None,
+    ) -> bool:
+        """Verify true multimodal vision capability using an image-only Canary challenge (A7)."""
+        if not self.entry.supports_vision:
+            self.capability_verified = False
+            return False
+        code = code_override or "".join(random.choices("ACDEFHJKMNPRTUVWXY34679", k=5))
+        png_bytes = render_vision_canary_png(code)
+        b64_png = base64.b64encode(png_bytes).decode("ascii")
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Chỉ trả về đúng chuỗi ký tự nhìn thấy trong ảnh, không giải thích."},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{b64_png}"},
+                    },
+                ],
+            }
+        ]
+        try:
+            _, resp_json = self._call_chat_completions(
+                messages,
+                temperature=0.0,
+                max_tokens=20,
+                timeout_override=max(5, int(timeout_seconds)),
+                expect_vision=True,
+            )
+            reply = self._extract_choice_text(resp_json)
+            cleaned = re.sub(r"[^A-Z0-9]", "", reply.upper())
+            ok = code.upper() in cleaned
+            self.capability_verified = ok
+            return ok
+        except NonVisionModelServed:
+            self.capability_verified = False
+            return False
+        except GeminiApiError:
+            raise
 
     def test_connection(
         self,
@@ -462,10 +696,12 @@ class OpenAICompatibleClient:
         page_count: int = 1,
         task_type: str | TaskType = TaskType.FAST_SCAN,
         cancellation_token: Any | None = None,
+        explicit_api_key: str | None = None,
+        model_override: str | None = None,
     ) -> dict[str, Any]:
         del task_type
-        if not self.entry.supports_vision:
-            raise GeminiApiError(
+        if not self.entry.supports_vision or self.capability_verified is False:
+            raise CapabilityMismatch(
                 f"Provider '{self.entry.name}' ({self.entry.model}) không hỗ trợ đầu vào ảnh (Vision)."
             )
         orig_name = Path(file_name).name if file_name else "document.pdf"
@@ -498,6 +734,9 @@ class OpenAICompatibleClient:
             messages,
             temperature=0.0,
             cancellation_token=cancellation_token,
+            explicit_candidates=[(1, explicit_api_key)] if explicit_api_key is not None else None,
+            model_override=model_override,
+            expect_vision=True,
         )
         raw_text = _strip_json_code_fences(self._extract_choice_text(resp_json))
         try:
@@ -523,6 +762,10 @@ class OpenAICompatibleClient:
         cancellation_token: Any | None = None,
     ) -> dict[str, Any]:
         del response_schema, task_type
+        if image_jpeg_bytes and (not self.entry.supports_vision or self.capability_verified is False):
+            raise CapabilityMismatch(
+                f"Provider '{self.entry.name}' ({self.entry.model}) không hỗ trợ đầu vào ảnh (Vision)."
+            )
         strict_prompt = (
             f"{prompt}\n\n"
             "QUAN TRỌNG: Chỉ trả về DUY NHẤT 1 JSON object hợp lệ đúng các khóa yêu cầu, "
@@ -545,6 +788,7 @@ class OpenAICompatibleClient:
             messages,
             temperature=temperature,
             cancellation_token=cancellation_token,
+            expect_vision=bool(image_jpeg_bytes),
         )
         raw_text = _strip_json_code_fences(self._extract_choice_text(resp_json))
         try:
@@ -561,11 +805,7 @@ class OpenAICompatibleClient:
 
 
 class MultiProviderAiClient:
-    """Universal Multi-Provider AI Hub coordinating Google Gemini + OpenAI-Compatible Fallback Pool.
-
-    Failover automatically triggers on HTTP 429, 403, 401, 503, timeouts, or network errors across
-    configured providers in priority order.
-    """
+    """Universal Multi-Provider AI Hub coordinating Weighted Striping Vision Mesh, BYOK & Zero-Key Proxy."""
 
     def __init__(
         self,
@@ -574,10 +814,13 @@ class MultiProviderAiClient:
         http_post: HttpPostFn | None = None,
         http_get: HttpGetFn | None = None,
         openai_http_post: HttpPostFn | None = None,
+        proxy_http_call: ProxyHttpFn | None = None,
+        proxy_client: ProxyVisionClient | None = None,
         max_429_retries: int = 2,
         sleep_fn: Callable[[float], None] | None = None,
         notification_service: NotificationService | None = None,
         genai_module: Any | None = None,
+        scheduler: WeightedProviderScheduler | None = None,
     ) -> None:
         self.config = config
         self.notification_service = (
@@ -596,22 +839,118 @@ class MultiProviderAiClient:
         )
         ext_post = openai_http_post or http_post
         self._external_clients: list[tuple[AiProviderEntry, OpenAICompatibleClient]] = []
+        strict_local = bool(getattr(config, "strict_local_only", False))
         for entry in config.get_provider_entries():
-            if entry.enabled:
-                self._external_clients.append(
-                    (
+            if not entry.enabled:
+                continue
+            if strict_local and not _is_local_provider_url(entry.base_url):
+                continue
+            self._external_clients.append(
+                (
+                    entry,
+                    OpenAICompatibleClient(
                         entry,
-                        OpenAICompatibleClient(
-                            entry,
-                            http_post=ext_post,
-                            timeout_seconds=config.timeout_seconds,
-                        ),
-                    )
+                        http_post=ext_post,
+                        http_get=http_get,
+                        timeout_seconds=config.timeout_seconds,
+                    ),
+                )
+            )
+        self.proxy_client: ProxyVisionClient | None = proxy_client
+        if (
+            self.proxy_client is None
+            and not strict_local
+            and hasattr(config, "has_proxy_ready")
+            and config.has_proxy_ready()
+        ):
+            proxy_url = config.effective_proxy_url()
+            if proxy_url:
+                self.proxy_client = ProxyVisionClient(
+                    proxy_url,
+                    client_install_id=config.ensure_client_install_id(),
+                    http_call=proxy_http_call,
                 )
         self.last_used_provider: str | None = None
         self.last_used_model: str | None = None
         self.last_used_endpoint_type: str = "ai_studio"
         self.failover_events: list[str] = []
+        self.scheduler = scheduler or self._build_scheduler()
+
+    def _build_scheduler(self) -> WeightedProviderScheduler:
+        slots: list[EndpointSlot] = []
+        strict_local = bool(getattr(self.config, "strict_local_only", False))
+
+        # 1. Gemini BYOK per-key slot (internal router already spans FAST_SCAN_GEMINI_MODELS incl. gemma-3-27b-it)
+        if not strict_local and self.gemini_client.is_configured():
+            configured = (self.config.model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+            for key in self.gemini_client.rotator.keys:
+                fp = _key_fingerprint("gemini", key)
+                slots.append(
+                    EndpointSlot(
+                        provider_id="gemini",
+                        provider_name="Google Gemini",
+                        key_fingerprint=fp,
+                        model_bucket=configured,
+                        capability=CAPABILITY_VISION,
+                        base_weight=4,
+                        max_in_flight=2,
+                        client_ref=self.gemini_client,
+                        meta={"api_key": key},
+                    )
+                )
+
+        # 2. External OpenAI-Compatible providers (strictly segregated VISION vs TEXT_ONLY)
+        for entry, client in self._external_clients:
+            if not client.is_configured():
+                continue
+            is_local = _is_local_provider_url(entry.base_url)
+            if strict_local and not is_local:
+                continue
+            cap = CAPABILITY_VISION if entry.supports_vision else CAPABILITY_TEXT_ONLY
+            keys = list(entry.api_keys) if entry.api_keys else [""]
+            if is_local:
+                # D7: start local Ollama conservatively at weight 1, adapt upward via EWMA latency
+                base_w, max_inf = 1, 1
+            elif entry.id.startswith("groq"):
+                base_w, max_inf = 4, 2
+            elif entry.id.startswith("openrouter") or entry.id.startswith("mistral"):
+                base_w, max_inf = 2, 2
+            else:
+                base_w, max_inf = (2, 2) if cap == CAPABILITY_VISION else (3, 2)
+
+            for key in keys:
+                fp = _key_fingerprint(entry.id, key)
+                slots.append(
+                    EndpointSlot(
+                        provider_id=entry.id,
+                        provider_name=entry.name,
+                        key_fingerprint=fp,
+                        model_bucket=entry.model,
+                        capability=cap,
+                        base_weight=base_w,
+                        max_in_flight=max_inf,
+                        is_local=is_local,
+                        client_ref=client,
+                        meta={"api_key": key, "entry": entry},
+                    )
+                )
+
+        # 3. Zero-Key Community Free Proxy (Standby in VISION_POOL, eligible ONLY when no healthy BYOK/Local per A8)
+        if not strict_local and self.proxy_client is not None:
+            slots.append(
+                EndpointSlot(
+                    provider_id="community_proxy",
+                    provider_name="Free Proxy Cộng đồng",
+                    key_fingerprint="proxy",
+                    model_bucket="proxy-auto",
+                    capability=CAPABILITY_VISION,
+                    base_weight=1,
+                    max_in_flight=2,
+                    is_proxy=True,
+                    client_ref=self.proxy_client,
+                )
+            )
+        return WeightedProviderScheduler(slots)
 
     @property
     def rotator(self) -> ApiKeyRotator:
@@ -631,7 +970,8 @@ class MultiProviderAiClient:
         """Return `(priority, order, provider_id, provider_name, client)` across Gemini & external pool."""
         slots: list[tuple[int, int, str, str, Any]] = []
         order = 0
-        if self.gemini_client.is_configured():
+        strict_local = bool(getattr(self.config, "strict_local_only", False))
+        if not strict_local and self.gemini_client.is_configured():
             slots.append(
                 (
                     int(getattr(self.config, "gemini_priority", 1) or 1),
@@ -645,6 +985,8 @@ class MultiProviderAiClient:
         for entry, client in self._external_clients:
             if not client.is_configured():
                 continue
+            if strict_local and not _is_local_provider_url(entry.base_url):
+                continue
             if require_vision and not entry.supports_vision:
                 continue
             slots.append((entry.priority, order, entry.id, entry.name, client))
@@ -655,10 +997,57 @@ class MultiProviderAiClient:
     def is_configured(self) -> bool:
         if not self.config.enabled:
             return False
-        return len(self._ordered_slots(require_vision=False)) > 0
+        if self._ordered_slots(require_vision=False):
+            return True
+        return bool(self.proxy_client is not None and not getattr(self.config, "strict_local_only", False))
 
     def recommended_workers(self) -> int:
         return self.config.recommended_workers()
+
+    def _execute_vision_slot(
+        self,
+        slot: EndpointSlot,
+        image_jpeg_bytes: bytes,
+        *,
+        file_name: str,
+        page_count: int,
+        stage: int,
+        task_type: str | TaskType,
+        cancellation_token: Any | None,
+    ) -> dict[str, Any]:
+        client = slot.client_ref
+        if slot.is_proxy and isinstance(client, ProxyVisionClient):
+            return client.extract_metadata_from_image(
+                image_jpeg_bytes,
+                file_name=file_name,
+                page_count=page_count,
+                stage=stage,
+                cancellation_token=cancellation_token,
+            )
+        if slot.provider_id == "gemini" and isinstance(client, GeminiVisionClient):
+            api_key = str(slot.meta.get("api_key") or "")
+            explicit_mod = slot.meta.get("explicit_model")
+            return client.extract_metadata_from_image(
+                image_jpeg_bytes,
+                file_name=file_name,
+                page_count=page_count,
+                task_type=task_type,
+                cancellation_token=cancellation_token,
+                explicit_model=str(explicit_mod) if explicit_mod else None,
+                explicit_api_key=api_key or None,
+            )
+        if isinstance(client, OpenAICompatibleClient):
+            api_key = str(slot.meta.get("api_key") or "")
+            return client.extract_metadata_from_image(
+                image_jpeg_bytes,
+                file_name=file_name,
+                page_count=page_count,
+                task_type=task_type,
+                cancellation_token=cancellation_token,
+                explicit_api_key=api_key,
+                model_override=slot.model_bucket,
+            )
+        raise CapabilityMismatch(f"Client không hợp lệ cho slot {slot.provider_id}.")
 
     def extract_metadata_from_image(
         self,
@@ -667,47 +1056,114 @@ class MultiProviderAiClient:
         file_name: str = "",
         page_count: int = 1,
         task_type: str | TaskType = TaskType.FAST_SCAN,
+        stage: int = 1,
+        doc_id: int | None = None,
+        budget: AttemptBudget | None = None,
         cancellation_token: Any | None = None,
     ) -> dict[str, Any]:
-        slots = self._ordered_slots(require_vision=True)
-        if not slots:
+        vision_slots = self.scheduler.slots_for(CAPABILITY_VISION)
+        if not vision_slots:
             raise GeminiApiError(
-                "Chưa cấu hình AI Provider hỗ trợ Vision (Gemini / Groq / OpenRouter / Ollama)."
+                "Chưa cấu hình AI Provider hỗ trợ Vision (Gemini / Groq / OpenRouter / Ollama / Free Proxy)."
             )
+
+        active_budget = budget or AttemptBudget(
+            max_attempts=6,
+            deadline=time.monotonic() + 90.0,
+        )
         last_error: Exception | None = None
-        for idx, (_prio, _ord, pid, pname, client) in enumerate(slots):
+        while not active_budget.exhausted():
             try:
-                data = client.extract_metadata_from_image(
+                slot = self.scheduler.acquire(
+                    CAPABILITY_VISION,
+                    active_budget,
+                    cancellation_token,
+                )
+            except AllSlotsCoolingDown:
+                if isinstance(last_error, (NonVisionModelServed, CapabilityMismatch)):
+                    raise last_error
+                raise
+            t0 = time.perf_counter()
+            try:
+                data = self._execute_vision_slot(
+                    slot,
                     image_jpeg_bytes,
                     file_name=file_name,
                     page_count=page_count,
+                    stage=stage,
                     task_type=task_type,
                     cancellation_token=cancellation_token,
                 )
-                self.last_used_provider = pid
-                self.last_used_model = getattr(client, "last_used_model", None)
-                self.last_used_endpoint_type = (
-                    getattr(client, "last_used_endpoint_type", pid)
-                    if pid == "gemini"
-                    else f"openai_compatible:{pid}"
-                )
+                elapsed = time.perf_counter() - t0
+                self.scheduler.record_success(slot, latency_s=elapsed)
+                if slot.is_proxy and isinstance(slot.client_ref, ProxyVisionClient):
+                    self.last_used_provider = slot.client_ref.last_used_provider or "community_proxy"
+                    self.last_used_model = slot.client_ref.last_used_model or "proxy-auto"
+                    self.last_used_endpoint_type = "cloudflare_proxy"
+                else:
+                    self.last_used_provider = slot.provider_id
+                    self.last_used_model = getattr(slot.client_ref, "last_used_model", None) or slot.model_bucket
+                    self.last_used_endpoint_type = (
+                        getattr(slot.client_ref, "last_used_endpoint_type", "ai_studio")
+                        if slot.provider_id == "gemini"
+                        else f"openai_compatible:{slot.provider_id}"
+                    )
                 return data
+            except (OperationCancelled,):
+                raise
+            except (CapabilityMismatch, NonVisionModelServed) as exc:
+                last_error = exc
+                self.scheduler.record_failure(
+                    slot, kind="AUTH", cooldown_s=24.0 * 3600.0, doc_id=doc_id
+                )
+                msg = scrub_secret_text(f"Loại khỏi Vision Pool ({slot.provider_name}): {exc}")
+                self.failover_events.append(msg)
+                logger.warning("%s", msg)
+            except PermanentAiError:
+                raise
+            except (ProxyQuotaError, GeminiRateLimitError) as exc:
+                last_error = exc
+                hdrs = getattr(slot.client_ref, "last_response_headers", {}) or {}
+                kind, cd_s, qid = classify_429(slot.provider_id, hdrs, None)
+                if isinstance(exc, ProxyQuotaError):
+                    cd_s = max(cd_s, exc.retry_after)
+                    kind = "RPD" if exc.remaining == 0 and "RPM" not in exc.scope else "RPM"
+                self.scheduler.record_failure(
+                    slot, kind=kind, cooldown_s=cd_s, doc_id=doc_id, quota_id=qid
+                )
+                msg = scrub_secret_text(
+                    f"Chuyển dự phòng AI ({kind} -> cooldown {cd_s:.0f}s): {slot.provider_name} [{slot.model_bucket}] ({exc})"
+                )
+                self.failover_events.append(msg)
+                logger.warning("%s", msg)
+            except (ProxyUnavailableError, GeminiUnavailableError, TimeoutError) as exc:
+                last_error = exc
+                cd_s = getattr(exc, "retry_after", None)
+                self.scheduler.record_failure(
+                    slot, kind="TIMEOUT", cooldown_s=cd_s, doc_id=doc_id
+                )
+                msg = scrub_secret_text(f"Chuyển dự phòng AI: {slot.provider_name} lỗi ({exc})")
+                self.failover_events.append(msg)
+                logger.warning("%s", msg)
             except GeminiApiError as exc:
                 last_error = exc
-                if cancellation_token is not None and (
-                    getattr(cancellation_token, "should_stop", lambda: False)()
-                    or cancellation_token.is_cancelled()
-                ):
-                    raise
-                if idx + 1 < len(slots):
-                    next_name = slots[idx + 1][3]
-                    msg = f"Chuyển dự phòng AI: {pname} lỗi ({exc}) -> thử {next_name}"
-                    self.failover_events.append(msg)
-                    logger.warning("%s", msg)
-                    continue
-                raise
-        assert last_error is not None
-        raise last_error
+                err_txt = str(exc)
+                is_auth = any(code in err_txt for code in ("401", "402", "403", "AUTH"))
+                self.scheduler.record_failure(
+                    slot,
+                    kind="AUTH" if is_auth else "TRANSIENT",
+                    cooldown_s=(12.0 * 3600.0 if is_auth else None),
+                    doc_id=doc_id,
+                )
+                msg = scrub_secret_text(f"Chuyển dự phòng AI: {slot.provider_name} lỗi ({exc})")
+                self.failover_events.append(msg)
+                logger.warning("%s", msg)
+            finally:
+                self.scheduler.release(slot)
+
+        if last_error is not None:
+            raise last_error
+        raise AllSlotsCoolingDown(None)
 
     def generate_structured_json(
         self,
@@ -719,10 +1175,13 @@ class MultiProviderAiClient:
         temperature: float = 0.1,
         cancellation_token: Any | None = None,
     ) -> dict[str, Any]:
+        # A7: NEVER fall back to TEXT_ONLY providers when image_jpeg_bytes is attached!
         slots = self._ordered_slots(require_vision=bool(image_jpeg_bytes))
-        if not slots and image_jpeg_bytes:
-            slots = self._ordered_slots(require_vision=False)
         if not slots:
+            if image_jpeg_bytes:
+                raise CapabilityMismatch(
+                    "Không có AI Provider hỗ trợ Vision nào cho tác vụ có đính kèm ảnh."
+                )
             raise GeminiApiError("Chưa cấu hình AI Provider nào trong hệ thống.")
         last_error: Exception | None = None
         for idx, (_prio, _ord, pid, pname, client) in enumerate(slots):
@@ -752,7 +1211,9 @@ class MultiProviderAiClient:
                     raise
                 if idx + 1 < len(slots):
                     next_name = slots[idx + 1][3]
-                    msg = f"Chuyển dự phòng AI: {pname} lỗi ({exc}) -> thử {next_name}"
+                    msg = scrub_secret_text(
+                        f"Chuyển dự phòng AI: {pname} lỗi ({exc}) -> thử {next_name}"
+                    )
                     self.failover_events.append(msg)
                     logger.warning("%s", msg)
                     continue
@@ -864,9 +1325,10 @@ def bulk_import_keys_from_text(
     validator_fn: Callable[[str, str], tuple[bool, str]] | None = None,
     validate_live: bool = True,
     save: bool = True,
+    apply_to_config: bool = True,
     timeout_seconds: int = 15,
 ) -> BulkKeyImportResult:
-    """Parse pasted keys (`AQ....`, `AIzaSy...`, `gsk_...`, `sk-or-...`), deduplicate, test live & save."""
+    """Parse pasted keys (`AQ....`, `AIzaSy...`, `gsk_...`, `sk-or-...`), deduplicate, test live & optionally apply/save."""
     parsed = extract_multi_provider_keys(raw_text)
     result = BulkKeyImportResult(
         parsed_by_provider={k: list(v) for k, v in parsed.items() if v},
@@ -874,6 +1336,9 @@ def bulk_import_keys_from_text(
     )
     if result.total_parsed == 0:
         return result
+
+    all_parsed = [k for ks in parsed.values() for k in ks]
+    register_runtime_secrets(all_parsed)
 
     existing_gemini = set(parse_api_keys(app_config.ai.api_keys))
     provider_entries = app_config.ai.get_provider_entries()
@@ -897,6 +1362,7 @@ def bulk_import_keys_from_text(
         )
     )
 
+    validated_to_add: list[tuple[str, str]] = []
     for pid in ("gemini", "groq", "openrouter"):
         keys = parsed.get(pid, [])
         for key in keys:
@@ -908,13 +1374,16 @@ def bulk_import_keys_from_text(
                 try:
                     ok, msg = validate(pid, key)
                 except Exception as exc:
-                    ok, msg = False, str(exc)
+                    ok, msg = False, scrub_secret_text(str(exc))
                 if not ok:
-                    result.invalid_keys.append((pid, mask_api_key(key), msg))
+                    result.invalid_keys.append((pid, mask_api_key(key), scrub_secret_text(msg)))
                     continue
-
             existing_by_provider[pid].add(key)
             result.added_by_provider[pid].append(key)
+            validated_to_add.append((pid, key))
+
+    if apply_to_config and validated_to_add:
+        for pid, key in validated_to_add:
             if pid == "gemini":
                 app_config.ai.api_keys = parse_api_keys([*app_config.ai.api_keys, key])
             else:
@@ -926,8 +1395,6 @@ def bulk_import_keys_from_text(
                     ent = make_provider_from_preset(pid, api_keys=[key], enabled=True)
                     entry_by_id[pid] = ent
                     provider_entries.append(ent)
-
-    if result.total_added > 0:
         app_config.ai.enabled = True
         app_config.ai.set_provider_entries(provider_entries)
         if save:

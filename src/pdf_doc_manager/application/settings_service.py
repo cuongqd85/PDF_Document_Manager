@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import tempfile
+import time
 import unicodedata
 from dataclasses import asdict
 from pathlib import Path
@@ -25,6 +27,10 @@ from pdf_doc_manager.infrastructure.security.crypto_store import (
     decrypt_config_bundle,
     encrypt_config_bundle,
 )
+from pdf_doc_manager.infrastructure.security.secret_scrubber import (
+    register_runtime_secrets,
+    scrub_secret_text,
+)
 from pdf_doc_manager.domain.models import OcrRuntimeStatus, Project, ProjectAlias
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     API_TEST_TIMEOUT_SECONDS,
@@ -37,9 +43,24 @@ from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
     ProviderConnectionStatus,
     bulk_import_keys_from_text,
 )
+from pdf_doc_manager.infrastructure.ai.proxy_vision_client import (
+    ProxyHealthStatus,
+    ProxyVisionClient,
+)
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import ProjectRepository
 from pdf_doc_manager.infrastructure.ocr.factory import OcrEngineFactory
+
+
+class OverwriteConfirmationRequired(ValueError):
+    """Raised before destructive .pdmcfg overwrite unless confirmed_destroy=True (C2)."""
+
+    def __init__(self, local_keys: int, foreign_blobs: int) -> None:
+        self.local_keys = int(local_keys)
+        self.foreign_blobs = int(foreign_blobs)
+        super().__init__(
+            f"Ghi đè sẽ xóa {self.local_keys} key cục bộ và {self.foreign_blobs} key của máy khác."
+        )
 
 
 def _normalize_alias(text: str) -> str:
@@ -72,6 +93,9 @@ class SettingsService:
             "ai": ai_dict,
             "auto_rename": rename_dict,
             "custom_classification_rules": list(self.config.custom_classification_rules),
+            "meta": {
+                "foreign_blobs_not_exported": int(self.config.undecryptable_key_count),
+            },
         }
 
     def export_encrypted_config(
@@ -113,17 +137,34 @@ class SettingsService:
         master_password: str,
         *,
         overwrite: bool = False,
+        confirmed_destroy: bool = False,
     ) -> dict[str, int]:
         """Decrypt `.pdmcfg` with Master Password, merge or overwrite AI config, and re-bind to local DPAPI."""
         source = Path(src_path).expanduser().resolve()
         raw = source.read_bytes()
         payload = decrypt_config_bundle(raw, master_password)
 
+        if overwrite:
+            local_n = len(self.config.ai.api_keys) + sum(
+                len(p.api_keys) for p in self.config.ai.get_provider_entries()
+            )
+            foreign_n = int(self.config.undecryptable_key_count)
+            if (local_n > 0 or foreign_n > 0) and not confirmed_destroy:
+                raise OverwriteConfirmationRequired(local_n, foreign_n)
+            cfg_path = self.config.paths.config_path
+            if cfg_path.exists():
+                with contextlib.suppress(OSError):
+                    shutil.copy2(
+                        cfg_path,
+                        cfg_path.with_name(f"{cfg_path.name}.pre-import-{int(time.time())}.bak"),
+                    )
+
         ai_in = payload.get("ai")
         added_keys = 0
         added_providers = 0
         if isinstance(ai_in, dict):
             incoming_keys = parse_api_keys(ai_in.get("api_keys", []))
+            register_runtime_secrets(incoming_keys)
             if overwrite:
                 self.config.clear_foreign_secret_blobs()
                 self.config.ai.api_keys = list(incoming_keys)
@@ -152,12 +193,28 @@ class SettingsService:
                 self.config.ai.route_non_admin_text_to_vision = bool(
                     ai_in["route_non_admin_text_to_vision"]
                 )
+            if "use_community_free_proxy" in ai_in:
+                self.config.ai.use_community_free_proxy = bool(ai_in["use_community_free_proxy"])
+            if ai_in.get("proxy_consent_status"):
+                st_c = str(ai_in["proxy_consent_status"]).strip().lower()
+                if st_c in ("unset", "accepted", "declined"):
+                    self.config.ai.proxy_consent_status = st_c
+            if "proxy_url" in ai_in:
+                self.config.ai.proxy_url = str(ai_in.get("proxy_url") or "").strip().rstrip("/")
+            if "strict_local_only" in ai_in:
+                self.config.ai.strict_local_only = bool(ai_in["strict_local_only"])
+            if "stage2_header_zoom_enabled" in ai_in:
+                self.config.ai.stage2_header_zoom_enabled = bool(ai_in["stage2_header_zoom_enabled"])
+            if ai_in.get("routing_strategy"):
+                self.config.ai.routing_strategy = str(ai_in["routing_strategy"]).strip().lower()
 
             incoming_providers = [
                 AiProviderEntry.from_dict(p)
                 for p in (ai_in.get("providers") or [])
                 if isinstance(p, dict)
             ]
+            for inc in incoming_providers:
+                register_runtime_secrets(inc.api_keys)
             if overwrite:
                 self.config.ai.set_provider_entries(incoming_providers)
                 added_providers = len(incoming_providers)
@@ -273,12 +330,30 @@ class SettingsService:
             timeout_seconds=eff_timeout
         )
 
+    def check_proxy_health(self, *, timeout_seconds: int = 10) -> ProxyHealthStatus:
+        """Query `GET /v1/health` on configured Free Proxy if enabled and not strict_local_only."""
+        if getattr(self.config.ai, "strict_local_only", False):
+            return ProxyHealthStatus(ok=False, message="Đang bật chế độ Hồ sơ Mật / Chỉ Offline.")
+        url = self.config.ai.effective_proxy_url()
+        if not url:
+            return ProxyHealthStatus(ok=False, message="URL Free Proxy không hợp lệ.")
+        try:
+            client = ProxyVisionClient(
+                url,
+                client_install_id=self.config.ai.ensure_client_install_id(),
+                timeout_seconds=max(5, int(timeout_seconds or 10)),
+            )
+            return client.check_health(timeout_seconds=timeout_seconds)
+        except Exception as exc:
+            return ProxyHealthStatus(ok=False, message=scrub_secret_text(str(exc))[:180])
+
     def bulk_import_clipboard_keys(
         self,
         raw_text: str | None,
         *,
         validate_live: bool = True,
         save: bool = True,
+        apply_to_config: bool = True,
         timeout_seconds: int = 15,
     ) -> BulkKeyImportResult:
         """Parse pasted keys (`AQ....`, `AIzaSy...`, `gsk_...`, `sk-or-...`), validate live & persist."""
@@ -287,6 +362,7 @@ class SettingsService:
             self.config,
             validate_live=validate_live,
             save=save,
+            apply_to_config=apply_to_config,
             timeout_seconds=timeout_seconds,
         )
 

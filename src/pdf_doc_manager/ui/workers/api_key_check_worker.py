@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from PySide6.QtCore import QThread, Signal
@@ -20,34 +20,39 @@ from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
     OpenAICompatibleClient,
 )
 from pdf_doc_manager.infrastructure.ai.quota_tracker import (
+    STATUS_BILLING_REQUIRED,
     STATUS_ERROR,
+    STATUS_PROXY_READY,
     STATUS_RATE_LIMITED,
     STATUS_READY,
+    STATUS_READY_TEXT_ONLY,
+    STATUS_READY_VISION,
     ApiKeyQuotaTracker,
     get_quota_tracker,
     mask_key_short,
 )
+from pdf_doc_manager.infrastructure.security.secret_scrubber import scrub_secret_text
 
 
 @dataclass(slots=True)
 class KeyCheckTarget:
-    """One API key scheduled for live non-blocking validation."""
+    """One API key scheduled for live non-blocking validation (secrets omitted from repr, C6)."""
 
     row_index: int
     provider_id: str
     provider_name: str
-    api_key: str
-    provider_entry: AiProviderEntry | None = None
+    api_key: str = field(repr=False)
+    provider_entry: AiProviderEntry | None = field(default=None, repr=False)
 
 
 @dataclass(slots=True)
 class KeyCheckOutcome:
-    """Incremental per-key check result emitted by `ApiKeyCheckWorker.key_checked`."""
+    """Incremental per-key check result emitted by `ApiKeyCheckWorker.key_checked` (secrets omitted from repr, C6)."""
 
     row_index: int
     provider_id: str
     provider_name: str
-    api_key: str
+    api_key: str = field(repr=False)
     masked_key: str
     ok: bool
     status_label: str
@@ -123,6 +128,7 @@ class ApiKeyCheckWorker(QThread):
         model_routing_mode: str = AUTO_MODEL_ROUTING_MODE,
         timeout_seconds: int = API_TEST_TIMEOUT_SECONDS,
         max_workers: int = 4,
+        verify_vision_canary: bool = True,
         check_fn: KeyCheckFn | None = None,
         quota_tracker: ApiKeyQuotaTracker | None = None,
         parent: Any = None,
@@ -133,6 +139,7 @@ class ApiKeyCheckWorker(QThread):
         self.model_routing_mode = model_routing_mode or AUTO_MODEL_ROUTING_MODE
         self.timeout_seconds = max(3, int(timeout_seconds or API_TEST_TIMEOUT_SECONDS))
         self.max_workers = max(1, min(4, int(max_workers or 4)))
+        self.verify_vision_canary = bool(verify_vision_canary)
         self._check_fn = check_fn
         self._tracker = quota_tracker or get_quota_tracker()
         self._cancel_event = threading.Event()
@@ -169,7 +176,7 @@ class ApiKeyCheckWorker(QThread):
                 timeout_seconds=self.timeout_seconds
             )
             if st.ok:
-                status_lbl = STATUS_READY
+                status_lbl = STATUS_READY_VISION
             elif "429" in st.message or "quota" in st.message.lower():
                 status_lbl = STATUS_RATE_LIMITED
             else:
@@ -183,7 +190,7 @@ class ApiKeyCheckWorker(QThread):
                 ok=st.ok,
                 status_label=status_lbl,
                 model=st.model,
-                message=st.message,
+                message=scrub_secret_text(st.message),
             )
         else:
             entry = target.provider_entry
@@ -212,13 +219,33 @@ class ApiKeyCheckWorker(QThread):
                     supports_vision=entry.supports_vision,
                     requires_api_key=entry.requires_api_key,
                 )
-                pst = OpenAICompatibleClient(
+                client = OpenAICompatibleClient(
                     single_entry,
                     timeout_seconds=self.timeout_seconds,
-                ).test_connection(timeout_seconds=self.timeout_seconds)
+                )
+                pst = client.test_connection(timeout_seconds=self.timeout_seconds)
+                msg = scrub_secret_text(pst.message)
+                ok_flag = pst.ok
                 if pst.ok:
-                    status_lbl = STATUS_READY
-                elif "429" in pst.message or "quota" in pst.message.lower():
+                    if not entry.supports_vision:
+                        status_lbl = STATUS_READY_TEXT_ONLY
+                    elif self.verify_vision_canary:
+                        try:
+                            canary_ok = client.verify_vision_canary(
+                                timeout_seconds=self.timeout_seconds
+                            )
+                        except Exception:
+                            canary_ok = True  # transient/timeout doesn't permanently brand text-only
+                        if canary_ok:
+                            status_lbl = STATUS_READY_VISION
+                        else:
+                            status_lbl = STATUS_READY_TEXT_ONLY
+                            msg = f"{pst.model} không đọc được ảnh Canary -> tách sang Text-only."
+                    else:
+                        status_lbl = STATUS_READY_VISION
+                elif "402" in msg or "credit" in msg.lower():
+                    status_lbl = STATUS_BILLING_REQUIRED
+                elif "429" in msg or "quota" in msg.lower():
                     status_lbl = STATUS_RATE_LIMITED
                 else:
                     status_lbl = STATUS_ERROR
@@ -228,20 +255,32 @@ class ApiKeyCheckWorker(QThread):
                     provider_name=entry.name,
                     api_key=target.api_key,
                     masked_key=mask_key_short(target.api_key),
-                    ok=pst.ok,
+                    ok=ok_flag,
                     status_label=status_lbl,
                     model=pst.model,
-                    message=pst.message,
+                    message=msg,
                 )
 
         # Synchronize live check result into the thread-safe per-key quota tracker
         if out.ok:
             self._tracker.record_success(
-                out.provider_id, out.provider_name, out.api_key, count_call=False
+                out.provider_id,
+                out.provider_name,
+                out.api_key,
+                count_call=False,
+                status_label=out.status_label,
             )
         elif out.status_label == STATUS_RATE_LIMITED or "429" in out.message:
             self._tracker.record_rate_limit(
                 out.provider_id, out.provider_name, out.api_key, out.message
+            )
+        elif out.status_label == STATUS_BILLING_REQUIRED:
+            self._tracker.record_error(
+                out.provider_id,
+                out.provider_name,
+                out.api_key,
+                out.message,
+                status_label=STATUS_BILLING_REQUIRED,
             )
         else:
             self._tracker.record_error(

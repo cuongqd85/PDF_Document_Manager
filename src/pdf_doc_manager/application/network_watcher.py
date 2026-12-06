@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import enum
+import random
 import threading
+import urllib.parse
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -27,20 +30,59 @@ from pdf_doc_manager.constants import (
 from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     GeminiApiError,
+    GeminiRateLimitError,
+    GeminiUnavailableError,
     GeminiVisionClient,
     probe_gemini_tcp_connectivity,
 )
 from pdf_doc_manager.infrastructure.ai.multi_provider_client import MultiProviderAiClient
+from pdf_doc_manager.infrastructure.ai.proxy_vision_client import (
+    ProxyQuotaError,
+    ProxyUnavailableError,
+)
+from pdf_doc_manager.infrastructure.ai.weighted_scheduler import (
+    AllSlotsCoolingDown,
+    PermanentAiError,
+)
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import DocumentRepository
 from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
+from pdf_doc_manager.infrastructure.security.secret_scrubber import scrub_secret_text
 from pdf_doc_manager.logging_setup import get_logger
 
 logger = get_logger("app.network_watcher")
 
+MAX_QUEUE_ATTEMPTS = 8
+
+
+class AiErrorClass(enum.Enum):
+    """Queue retry classification preventing 30s RPD/400 infinite retry storms (A3)."""
+
+    OFFLINE = "OFFLINE"
+    QUOTA = "QUOTA"
+    TRANSIENT = "TRANSIENT"
+    PERMANENT = "PERMANENT"
+
+
+def next_not_before_seconds(
+    error_class: AiErrorClass,
+    attempt: int,
+    earliest_ready_in: float | None = None,
+) -> float:
+    """Compute cooldown delay in seconds before the next queued retry attempt."""
+    if error_class is AiErrorClass.QUOTA:
+        if earliest_ready_in is not None and earliest_ready_in > 0.0:
+            return min(max(float(earliest_ready_in), 60.0), 6.0 * 3600.0)
+        return min(300.0 * (2 ** min(4, max(0, attempt))), 6.0 * 3600.0)
+    return min(60.0 * (2 ** min(6, max(0, attempt))), 3600.0) * random.uniform(0.85, 1.15)
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _utc_future_iso(delay_seconds: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=max(1.0, float(delay_seconds)))).isoformat()
 
 
 @dataclass(slots=True)
@@ -61,6 +103,8 @@ class AiPendingQueueItem:
     enqueued_at: str
     updated_at: str
     processed_at: str | None = None
+    reason_class: str = "OFFLINE"
+    not_before_utc: str | None = None
 
 
 @dataclass(slots=True)
@@ -133,10 +177,24 @@ class AiPendingQueueManager:
                     priority INTEGER NOT NULL DEFAULT 10,
                     enqueued_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
                     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-                    processed_at TEXT
+                    processed_at TEXT,
+                    reason_class TEXT NOT NULL DEFAULT 'OFFLINE',
+                    not_before_utc TEXT
                 )
                 """
             )
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(ai_pending_queue)").fetchall()
+            }
+            if "reason_class" not in cols:
+                conn.execute(
+                    "ALTER TABLE ai_pending_queue ADD COLUMN reason_class TEXT NOT NULL DEFAULT 'OFFLINE'"
+                )
+            if "not_before_utc" not in cols:
+                conn.execute(
+                    "ALTER TABLE ai_pending_queue ADD COLUMN not_before_utc TEXT"
+                )
 
     def enqueue_document(
         self,
@@ -147,20 +205,25 @@ class AiPendingQueueManager:
         defer_auto_rename: bool = True,
         defer_auto_filing: bool = True,
         priority: int = 10,
+        reason_class: str = "OFFLINE",
+        not_before_utc: str | None = None,
     ) -> int:
         """Insert or reset a document in `ai_pending_queue` and mark `documents.ai_status = 'PENDING_AI'`."""
         doc = self.doc_repo.get_by_id(document_id)
         if doc is None or doc.id is None:
             raise KeyError(f"Không tìm thấy document #{document_id} để đưa vào hàng đợi AI.")
         now = _utc_now_iso()
+        safe_err = scrub_secret_text(last_error)[:500] if last_error is not None else None
+        norm_cls = str(reason_class or reason or "OFFLINE").strip().upper()
         with self.db.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO ai_pending_queue (
                     document_id, folder_id, file_path, reason, status,
                     attempts, last_error, defer_auto_rename, defer_auto_filing,
-                    priority, enqueued_at, updated_at, processed_at
-                ) VALUES (?, ?, ?, ?, 'PENDING', 0, ?, ?, ?, ?, ?, ?, NULL)
+                    priority, enqueued_at, updated_at, processed_at,
+                    reason_class, not_before_utc
+                ) VALUES (?, ?, ?, ?, 'PENDING', 0, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
                 ON CONFLICT(document_id) DO UPDATE SET
                     folder_id = excluded.folder_id,
                     file_path = excluded.file_path,
@@ -171,19 +234,23 @@ class AiPendingQueueManager:
                     defer_auto_filing = excluded.defer_auto_filing,
                     priority = MIN(ai_pending_queue.priority, excluded.priority),
                     updated_at = excluded.updated_at,
-                    processed_at = NULL
+                    processed_at = NULL,
+                    reason_class = excluded.reason_class,
+                    not_before_utc = excluded.not_before_utc
                 """,
                 (
                     int(doc.id),
                     doc.folder_id,
                     doc.file_path,
                     str(reason or "OFFLINE"),
-                    last_error,
+                    safe_err,
                     int(bool(defer_auto_rename)),
                     int(bool(defer_auto_filing)),
                     int(priority),
                     now,
                     now,
+                    norm_cls,
+                    not_before_utc,
                 ),
             )
             row = conn.execute(
@@ -233,17 +300,35 @@ class AiPendingQueueManager:
             ).fetchone()
             return int(row[0]) if row else 0
 
-    def list_pending(self, *, limit: int = 200) -> list[AiPendingQueueItem]:
+    def list_pending(
+        self,
+        *,
+        limit: int = 200,
+        include_deferred: bool = False,
+    ) -> list[AiPendingQueueItem]:
+        now = _utc_now_iso()
         with self.db.read_connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM ai_pending_queue
-                WHERE status IN ('PENDING', 'PROCESSING')
-                ORDER BY priority ASC, id ASC
-                LIMIT ?
-                """,
-                (max(1, int(limit)),),
-            ).fetchall()
+            if include_deferred:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM ai_pending_queue
+                    WHERE status IN ('PENDING', 'PROCESSING')
+                    ORDER BY priority ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (max(1, int(limit)),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM ai_pending_queue
+                    WHERE status IN ('PENDING', 'PROCESSING')
+                      AND (not_before_utc IS NULL OR not_before_utc <= ?)
+                    ORDER BY priority ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (now, max(1, int(limit))),
+                ).fetchall()
         return [
             AiPendingQueueItem(
                 id=int(r["id"]),
@@ -260,6 +345,8 @@ class AiPendingQueueManager:
                 enqueued_at=str(r["enqueued_at"]),
                 updated_at=str(r["updated_at"]),
                 processed_at=r["processed_at"],
+                reason_class=str(r["reason_class"] if "reason_class" in r.keys() else "OFFLINE"),
+                not_before_utc=(r["not_before_utc"] if "not_before_utc" in r.keys() else None),
             )
             for r in rows
         ]
@@ -286,7 +373,7 @@ class AiPendingQueueManager:
             conn.execute(
                 """
                 UPDATE ai_pending_queue
-                SET status = 'COMPLETED', last_error = NULL, updated_at = ?, processed_at = ?
+                SET status = 'COMPLETED', last_error = NULL, not_before_utc = NULL, updated_at = ?, processed_at = ?
                 WHERE id = ?
                 """,
                 (now, now, int(queue_id)),
@@ -303,23 +390,63 @@ class AiPendingQueueManager:
         error_message: str,
         *,
         keep_pending: bool = True,
+        error_class: AiErrorClass = AiErrorClass.TRANSIENT,
+        earliest_ready_in: float | None = None,
     ) -> None:
         now = _utc_now_iso()
-        q_status = "PENDING" if keep_pending else "FAILED"
-        d_status = AI_STATUS_PENDING if keep_pending else AI_STATUS_FAILED
+        safe_err = scrub_secret_text(str(error_message))[:500]
         with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT attempts FROM ai_pending_queue WHERE id = ?",
+                (int(queue_id),),
+            ).fetchone()
+            attempts = int(row["attempts"] or 0) if row else 1
+            should_keep = (
+                bool(keep_pending)
+                and error_class is not AiErrorClass.PERMANENT
+                and attempts < MAX_QUEUE_ATTEMPTS
+            )
+            q_status = "PENDING" if should_keep else "FAILED"
+            d_status = AI_STATUS_PENDING if should_keep else AI_STATUS_FAILED
+            not_before = (
+                _utc_future_iso(next_not_before_seconds(error_class, attempts, earliest_ready_in))
+                if should_keep and error_class in (AiErrorClass.QUOTA, AiErrorClass.TRANSIENT)
+                else None
+            )
             conn.execute(
                 """
                 UPDATE ai_pending_queue
-                SET status = ?, last_error = ?, updated_at = ?
+                SET status = ?, last_error = ?, reason_class = ?, not_before_utc = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (q_status, str(error_message)[:500], now, int(queue_id)),
+                (q_status, safe_err, error_class.value, not_before, now, int(queue_id)),
             )
             conn.execute(
                 "UPDATE documents SET ai_status = ?, updated_at = ? WHERE id = ?",
                 (d_status, now, int(document_id)),
             )
+
+
+def _resolve_probe_targets(ai_config: AiConfig) -> list[tuple[str, int]]:
+    targets: list[tuple[str, int]] = []
+    if ai_config.api_keys and not getattr(ai_config, "strict_local_only", False):
+        targets.append(("generativelanguage.googleapis.com", 443))
+    for ent in ai_config.get_provider_entries():
+        if not ent.is_ready():
+            continue
+        parsed = urllib.parse.urlsplit(ent.base_url)
+        if parsed.hostname:
+            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            pair = (parsed.hostname, port)
+            if pair not in targets:
+                targets.append(pair)
+    if hasattr(ai_config, "has_proxy_ready") and ai_config.has_proxy_ready():
+        parsed = urllib.parse.urlsplit(ai_config.effective_proxy_url())
+        if parsed.hostname:
+            pair = (parsed.hostname, parsed.port or 443)
+            if pair not in targets:
+                targets.append(pair)
+    return targets or [("generativelanguage.googleapis.com", 443)]
 
 
 def check_internet_and_gemini_health(
@@ -329,36 +456,46 @@ def check_internet_and_gemini_health(
     gemini_probe_fn: Callable[[AiConfig], tuple[bool, str]] | None = None,
     timeout_seconds: float = 5.0,
 ) -> NetworkHealthResult:
-    """Verify internet connectivity + Gemini API readiness."""
-    probe_tcp = tcp_probe_fn or probe_gemini_tcp_connectivity
-    online = bool(probe_tcp("generativelanguage.googleapis.com", 443, float(timeout_seconds)))
-    if not online:
-        return NetworkHealthResult(
-            online=False,
-            gemini_ready=False,
-            detail="Không có kết nối Internet tới generativelanguage.googleapis.com:443.",
-        )
-
+    """Verify TCP reachability & scheduler readiness without burning generative API quota (A3)."""
     if not ai_config.has_any_active_provider():
         return NetworkHealthResult(
             online=True,
             gemini_ready=False,
-            detail="Đã có mạng nhưng chưa cấu hình API Key / AI Provider nào.",
+            detail="Chưa cấu hình API Key / AI Provider nào.",
+        )
+
+    probe_tcp = tcp_probe_fn or probe_gemini_tcp_connectivity
+    probe_targets = _resolve_probe_targets(ai_config)
+    online = any(
+        bool(probe_tcp(host, port, float(timeout_seconds)))
+        for host, port in probe_targets
+    )
+    if not online:
+        first_h, first_p = probe_targets[0]
+        return NetworkHealthResult(
+            online=False,
+            gemini_ready=False,
+            detail=f"Không có kết nối Internet tới {first_h}:{first_p}.",
         )
 
     if gemini_probe_fn is not None:
         ok, msg = gemini_probe_fn(ai_config)
-        return NetworkHealthResult(online=True, gemini_ready=bool(ok), detail=str(msg))
+        return NetworkHealthResult(online=True, gemini_ready=bool(ok), detail=scrub_secret_text(str(msg)))
 
+    # A3: verify configured scheduler has ready Vision slots without pinging generate_content
     try:
         client = MultiProviderAiClient(ai_config)
-        st = client.test_connection(timeout_seconds=max(5, int(timeout_seconds)))
-        return NetworkHealthResult(online=True, gemini_ready=bool(st.ok), detail=st.message)
+        has_slot = client.scheduler.has_ready_slot("vision")
+        return NetworkHealthResult(
+            online=True,
+            gemini_ready=has_slot,
+            detail="AI Mesh sẵn sàng." if has_slot else "Các cổng Vision đang hồi hạn mức.",
+        )
     except Exception as exc:
         return NetworkHealthResult(
             online=True,
             gemini_ready=False,
-            detail=f"AI Provider chưa sẵn sàng: {exc}",
+            detail=f"AI Provider chưa sẵn sàng: {scrub_secret_text(str(exc))[:180]}",
         )
 
 
@@ -464,14 +601,22 @@ class NetworkRecoveryWatcher:
                 logger.debug("NetworkRecoveryWatcher gặp lỗi tạm thời: %s", exc)
 
     def poll_once(self) -> QueueDrainResult | None:
-        """Check pending queue; only probe internet + Gemini health when `ai_pending_queue` is non-empty."""
-        pending = self.queue_manager.pending_count()
-        if pending <= 0:
+        """Check eligible (non-deferred) pending queue; skip probing & draining when QUOTA items are waiting `not_before_utc`."""
+        total_pending = self.queue_manager.pending_count()
+        if total_pending <= 0:
             if self._is_offline:
                 self._is_offline = False
                 self._gemini_ready = True
                 self.status_changed.emit(self.get_status_snapshot())
             return None
+
+        due_items = self.queue_manager.list_pending(limit=1, include_deferred=False)
+        if not due_items:
+            return QueueDrainResult(
+                remaining_count=total_pending,
+                skipped_offline=True,
+                message=f"Còn {total_pending} văn bản đang chờ hết thời gian hồi hạn mức (not_before_utc).",
+            )
 
         health = check_internet_and_gemini_health(
             self.config.ai,
@@ -486,7 +631,7 @@ class NetworkRecoveryWatcher:
         if health.online and health.gemini_ready:
             return self.drain_queue_now(skip_health_check=True)
         return QueueDrainResult(
-            remaining_count=pending,
+            remaining_count=total_pending,
             skipped_offline=True,
             message=health.detail,
         )
@@ -497,19 +642,25 @@ class NetworkRecoveryWatcher:
         skip_health_check: bool = False,
         force: bool = False,
     ) -> QueueDrainResult:
-        """Process all pending items in `ai_pending_queue`, update SQLite/summary/links, run deferred filing & notify."""
+        """Process eligible pending items in `ai_pending_queue`, respecting `not_before_utc` & error classes."""
         from pdf_doc_manager.application.extraction_service import ExtractionService
         from pdf_doc_manager.application.summary_service import ExecutiveSummaryService
 
         with self._drain_lock:
-            items = self.queue_manager.list_pending()
+            items = self.queue_manager.list_pending(include_deferred=bool(force))
             if not items:
-                self._is_offline = False
-                self._gemini_ready = True
+                total_left = self.queue_manager.pending_count()
+                if total_left == 0:
+                    self._is_offline = False
+                    self._gemini_ready = True
                 self.status_changed.emit(self.get_status_snapshot())
                 return QueueDrainResult(
-                    remaining_count=0,
-                    message="Hàng đợi Chờ AI hiện đang trống.",
+                    remaining_count=total_left,
+                    message=(
+                        "Hàng đợi Chờ AI hiện đang trống."
+                        if total_left == 0
+                        else f"Còn {total_left} văn bản đang tạm hoãn theo lịch hồi hạn mức."
+                    ),
                 )
 
             if not self.config.ai.has_any_active_provider() and self._ai_client_factory is None:
@@ -517,7 +668,7 @@ class NetworkRecoveryWatcher:
                 self._last_detail = "Chưa cấu hình API Key / AI Provider nào."
                 self.status_changed.emit(self.get_status_snapshot())
                 return QueueDrainResult(
-                    remaining_count=len(items),
+                    remaining_count=self.queue_manager.pending_count(),
                     skipped_offline=True,
                     message=self._last_detail,
                 )
@@ -534,7 +685,7 @@ class NetworkRecoveryWatcher:
                 if not (health.online and health.gemini_ready):
                     self.status_changed.emit(self.get_status_snapshot())
                     return QueueDrainResult(
-                        remaining_count=len(items),
+                        remaining_count=self.queue_manager.pending_count(),
                         skipped_offline=True,
                         message=health.detail,
                     )
@@ -606,18 +757,55 @@ class NetworkRecoveryWatcher:
                                 self.config.auto_rename,
                                 suppress_cb=self._suppress_cb,
                             )
-                    except GeminiApiError as exc:
-                        self._is_offline = True
+                    except PermanentAiError as exc:
+                        self._last_detail = scrub_secret_text(str(exc))[:300]
+                        self.queue_manager.mark_failed(
+                            item.id,
+                            item.document_id,
+                            str(exc),
+                            keep_pending=False,
+                            error_class=AiErrorClass.PERMANENT,
+                        )
+                        failed_ids.append(item.document_id)
+                        continue
+                    except (AllSlotsCoolingDown, ProxyQuotaError, GeminiRateLimitError) as exc:
                         self._gemini_ready = False
-                        self._last_detail = str(exc)
+                        self._last_detail = scrub_secret_text(str(exc))[:300]
+                        ready_in = getattr(exc, "earliest_ready_in", None) or getattr(exc, "retry_after", None)
                         self.queue_manager.mark_failed(
                             item.id,
                             item.document_id,
                             str(exc),
                             keep_pending=True,
+                            error_class=AiErrorClass.QUOTA,
+                            earliest_ready_in=ready_in,
                         )
                         failed_ids.append(item.document_id)
-                        # Stop remaining items if network/API went down again
+                        break
+                    except (ProxyUnavailableError, GeminiUnavailableError) as exc:
+                        self._is_offline = True
+                        self._gemini_ready = False
+                        self._last_detail = scrub_secret_text(str(exc))[:300]
+                        self.queue_manager.mark_failed(
+                            item.id,
+                            item.document_id,
+                            str(exc),
+                            keep_pending=True,
+                            error_class=AiErrorClass.OFFLINE,
+                        )
+                        failed_ids.append(item.document_id)
+                        break
+                    except GeminiApiError as exc:
+                        self._gemini_ready = False
+                        self._last_detail = scrub_secret_text(str(exc))[:300]
+                        self.queue_manager.mark_failed(
+                            item.id,
+                            item.document_id,
+                            str(exc),
+                            keep_pending=True,
+                            error_class=AiErrorClass.TRANSIENT,
+                        )
+                        failed_ids.append(item.document_id)
                         break
                     except Exception as exc:
                         self.queue_manager.mark_failed(
@@ -625,6 +813,7 @@ class NetworkRecoveryWatcher:
                             item.document_id,
                             str(exc),
                             keep_pending=False,
+                            error_class=AiErrorClass.PERMANENT,
                         )
                         failed_ids.append(item.document_id)
             finally:

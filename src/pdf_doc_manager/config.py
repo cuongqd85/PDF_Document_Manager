@@ -5,16 +5,27 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import sys
 import tempfile
+import threading
+import time
+import urllib.parse
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from pdf_doc_manager.infrastructure.security.crypto_store import (
     DpapiBlobCache,
+    is_allowed_provider_base_url,
+    is_dpapi_token,
     load_secret_list,
     persist_secret_list,
+)
+from pdf_doc_manager.infrastructure.security.secret_scrubber import (
+    register_runtime_secrets,
+    scrub_secret_text,
 )
 
 from pdf_doc_manager.constants import (
@@ -33,6 +44,7 @@ from pdf_doc_manager.constants import (
     DEFAULT_LOG_MAX_BYTES,
     DEFAULT_NETWORK_POLL_INTERVAL_SECONDS,
     DEFAULT_PDF_ENGINE,
+    DEFAULT_PROXY_URL,
     DEFAULT_READINESS_DELAY_SECONDS,
     DEFAULT_READINESS_RETRIES,
     DEFAULT_RENAME_TOKENS,
@@ -59,6 +71,17 @@ RENAME_MODE_MANUAL = "MANUAL_ONLY"
 RENAME_MODE_AUTO = "AUTO"
 SUPPORTED_RENAME_MODES = (RENAME_MODE_OFF, RENAME_MODE_MANUAL, RENAME_MODE_AUTO)
 DEFAULT_POLLING_FALLBACK_SECONDS = 180.0
+SUPPORTED_PROXY_CONSENT_STATES = ("unset", "accepted", "declined")
+_CONFIG_SAVE_LOCK = threading.RLock()
+
+
+def _is_local_provider_url(url: str | None) -> bool:
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    parsed = urllib.parse.urlsplit(raw)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return host in {"localhost", "127.0.0.1", "::1"}
 
 
 def parse_api_keys(raw: str | list[str] | None) -> list[str]:
@@ -370,6 +393,13 @@ class AiConfig:
     max_parallel_workers: int = 8
     offline_policy: str = OFFLINE_POLICY_DEFER_AI
     network_poll_interval_seconds: float = DEFAULT_NETWORK_POLL_INTERVAL_SECONDS
+    use_community_free_proxy: bool = True
+    proxy_consent_status: str = "unset"
+    proxy_url: str = ""
+    strict_local_only: bool = False
+    stage2_header_zoom_enabled: bool = True
+    routing_strategy: str = "weighted_striping"
+    client_install_id: str = ""
     _foreign_api_key_blobs: list[str] = field(default_factory=list, repr=False)
     _foreign_provider_key_blobs: dict[str, list[str]] = field(default_factory=dict, repr=False)
 
@@ -395,6 +425,13 @@ class AiConfig:
             "max_parallel_workers": int(self.max_parallel_workers),
             "offline_policy": self.offline_policy,
             "network_poll_interval_seconds": float(self.network_poll_interval_seconds),
+            "use_community_free_proxy": bool(self.use_community_free_proxy),
+            "proxy_consent_status": self.proxy_consent_status,
+            "proxy_url": self.proxy_url,
+            "strict_local_only": bool(self.strict_local_only),
+            "stage2_header_zoom_enabled": bool(self.stage2_header_zoom_enabled),
+            "routing_strategy": self.routing_strategy,
+            "client_install_id": self.client_install_id,
         }
 
     def __post_init__(self) -> None:
@@ -417,6 +454,35 @@ class AiConfig:
         self.network_poll_interval_seconds = max(
             1.0, float(self.network_poll_interval_seconds or DEFAULT_NETWORK_POLL_INTERVAL_SECONDS)
         )
+        consent = (self.proxy_consent_status or "unset").strip().lower()
+        self.proxy_consent_status = (
+            consent if consent in SUPPORTED_PROXY_CONSENT_STATES else "unset"
+        )
+        self.proxy_url = (self.proxy_url or "").strip().rstrip("/")
+        self.use_community_free_proxy = bool(self.use_community_free_proxy)
+        self.strict_local_only = bool(self.strict_local_only)
+        self.stage2_header_zoom_enabled = bool(self.stage2_header_zoom_enabled)
+        self.routing_strategy = (self.routing_strategy or "weighted_striping").strip().lower()
+        self.client_install_id = (self.client_install_id or "").strip()
+
+    def ensure_client_install_id(self) -> str:
+        """Return persistent per-installation anonymous X-Client-ID (16-64 safe chars)."""
+        cleaned = (self.client_install_id or "").strip()
+        if len(cleaned) < 16:
+            cleaned = uuid.uuid4().hex
+            self.client_install_id = cleaned
+        return cleaned
+
+    def effective_proxy_url(self) -> str:
+        """Resolve validated HTTPS community proxy URL (explicit -> env -> DEFAULT_PROXY_URL)."""
+        candidate = (
+            self.proxy_url
+            or os.environ.get("PDM_PROXY_URL", "").strip()
+            or DEFAULT_PROXY_URL
+        ).strip().rstrip("/")
+        if candidate and is_allowed_provider_base_url(candidate):
+            return candidate
+        return ""
 
     def get_provider_entries(self) -> list[AiProviderEntry]:
         """Return typed external provider entries sorted by priority."""
@@ -427,13 +493,34 @@ class AiConfig:
     def set_provider_entries(self, entries: list[AiProviderEntry]) -> None:
         self.providers = [e.to_dict() for e in entries]
 
-    def has_any_active_provider(self) -> bool:
-        """Return True if Gemini or any enabled external OpenAI-compatible provider is ready."""
+    def has_personal_or_local_provider(self) -> bool:
+        """Return True if Gemini BYOK keys or any enabled external/local provider is ready."""
         if not self.enabled:
             return False
+        if self.strict_local_only:
+            return any(
+                e.is_ready() and _is_local_provider_url(e.base_url)
+                for e in self.get_provider_entries()
+            )
         if self.api_keys:
             return True
         return any(e.is_ready() for e in self.get_provider_entries())
+
+    def has_proxy_ready(self) -> bool:
+        """Return True when Zero-Key Community Free Proxy is allowed, consented, and valid HTTPS."""
+        return bool(
+            self.enabled
+            and not self.strict_local_only
+            and self.use_community_free_proxy
+            and self.proxy_consent_status == "accepted"
+            and bool(self.effective_proxy_url())
+        )
+
+    def has_any_active_provider(self) -> bool:
+        """Return True if local/personal AI OR consented community free proxy is ready."""
+        if not self.enabled:
+            return False
+        return self.has_personal_or_local_provider() or self.has_proxy_ready()
 
     def recommended_workers(self) -> int:
         """Scale parallel AI workers as `min(8, max(4, total_active_slots * 3))` (1 when no provider)."""
@@ -564,6 +651,8 @@ class AppConfig:
     custom_classification_rules: list[dict[str, Any]] = field(default_factory=list)
     config_schema_version: int = 2
     needs_dpapi_migration: bool = field(default=False, repr=False)
+    recovered_from_backup: bool = field(default=False, repr=False)
+    load_error: str | None = field(default=None, repr=False)
     _dpapi_cache: DpapiBlobCache = field(default_factory=DpapiBlobCache, repr=False)
 
     @property
@@ -698,55 +787,88 @@ class AppConfig:
 
     def to_persisted_dict(self) -> dict[str, Any]:
         """Serialize configuration for disk storage, protecting all API keys via Windows DPAPI
-        and preserving any opaque foreign-machine DPAPI blobs verbatim (P2.1-A)."""
-        data = self.to_dict()
-        ai_data = dict(data["ai"])
-        if sys.platform == "win32":
-            ai_data["api_keys"] = persist_secret_list(
-                self.ai.api_keys,
-                self.ai._foreign_api_key_blobs,
-                self._dpapi_cache,
-            )
-            protected_providers: list[dict[str, Any]] = []
-            for p_item in ai_data.get("providers") or []:
-                if not isinstance(p_item, dict):
-                    continue
-                p_copy = dict(p_item)
-                pid = str(p_copy.get("id") or "custom").strip().lower()
-                foreign_p_blobs = self.ai._foreign_provider_key_blobs.get(pid, [])
-                p_copy["api_keys"] = persist_secret_list(
-                    parse_api_keys(p_copy.get("api_keys", [])),
-                    foreign_p_blobs,
+        and preserving both in-list and orphaned foreign-machine DPAPI blobs verbatim (P2.1-A / C1)."""
+        with _CONFIG_SAVE_LOCK:
+            data = self.to_dict()
+            ai_data = dict(data["ai"])
+            if sys.platform == "win32":
+                ai_data["api_keys"] = persist_secret_list(
+                    self.ai.api_keys,
+                    self.ai._foreign_api_key_blobs,
                     self._dpapi_cache,
                 )
-                protected_providers.append(p_copy)
-            ai_data["providers"] = protected_providers
-        data["ai"] = ai_data
-        return data
+                protected_providers: list[dict[str, Any]] = []
+                present_pids: set[str] = set()
+                for p_item in ai_data.get("providers") or []:
+                    if not isinstance(p_item, dict):
+                        continue
+                    p_copy = dict(p_item)
+                    pid = str(p_copy.get("id") or "custom").strip().lower()
+                    present_pids.add(pid)
+                    foreign_p_blobs = self.ai._foreign_provider_key_blobs.get(pid, [])
+                    p_copy["api_keys"] = persist_secret_list(
+                        parse_api_keys(p_copy.get("api_keys", [])),
+                        foreign_p_blobs,
+                        self._dpapi_cache,
+                    )
+                    protected_providers.append(p_copy)
+                ai_data["providers"] = protected_providers
+                orphans: dict[str, list[str]] = {}
+                for pid, blobs in self.ai._foreign_provider_key_blobs.items():
+                    if pid not in present_pids and blobs:
+                        valid = [b for b in blobs if isinstance(b, str) and is_dpapi_token(b)]
+                        if valid:
+                            orphans[pid] = valid
+                if orphans:
+                    ai_data["orphan_provider_key_blobs"] = orphans
+            else:
+                orphans = {
+                    pid: [b for b in blobs if isinstance(b, str) and is_dpapi_token(b)]
+                    for pid, blobs in self.ai._foreign_provider_key_blobs.items()
+                    if blobs
+                }
+                if orphans:
+                    ai_data["orphan_provider_key_blobs"] = orphans
+            data["ai"] = ai_data
+            return data
+
+    def register_secrets_for_redaction(self) -> None:
+        """Register all decrypted runtime API keys with the global SecretScrubber."""
+        secrets_list: list[str] = list(self.ai.api_keys)
+        for ent in self.ai.get_provider_entries():
+            secrets_list.extend(ent.api_keys)
+        register_runtime_secrets(secrets_list)
 
     def save(self, path: Path | None = None) -> Path:
-        """Persist configuration atomically to JSON with DPAPI-encrypted secrets."""
-        self.validate()
-        self.ensure_directories()
-        target = path or self.paths.config_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self.to_persisted_dict(), indent=2, ensure_ascii=False)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=target.name + ".",
-            suffix=".tmp",
-            dir=str(target.parent),
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp_name, target)
-            self.needs_dpapi_migration = False
-        finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(tmp_name)
-        return target
+        """Persist configuration atomically to JSON with last-known-good .bak & DPAPI secrets."""
+        with _CONFIG_SAVE_LOCK:
+            self.validate()
+            self.ensure_directories()
+            self.register_secrets_for_redaction()
+            target = path or self.paths.config_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                with contextlib.suppress(OSError, ValueError):
+                    existing = json.loads(target.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        shutil.copy2(target, target.with_name(target.name + ".bak"))
+            payload = json.dumps(self.to_persisted_dict(), indent=2, ensure_ascii=False)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=target.name + ".",
+                suffix=".tmp",
+                dir=str(target.parent),
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, target)
+                self.needs_dpapi_migration = False
+            finally:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(tmp_name)
+            return target
 
     def apply_persisted_dict(self, raw: dict[str, Any]) -> None:
         """Apply persisted JSON configuration fields without altering resolved storage paths."""
@@ -910,10 +1032,24 @@ class AppConfig:
                         had_plaintext_on_disk = had_plaintext_on_disk or had_plain_p
                     else:
                         p_copy["api_keys"] = parse_api_keys(p_list)
+                    # Migrate legacy paid OpenRouter slug -> free vision router (v1.4.0)
+                    if pid == "openrouter" and str(p_copy.get("model") or "").strip() == "google/gemini-2.5-flash-lite":
+                        p_copy["model"] = "openrouter/free"
                     decoded_providers.append(p_copy)
             else:
                 decoded_providers = list(self.ai.providers)
                 foreign_prov_blobs = dict(self.ai._foreign_provider_key_blobs)
+
+            raw_orphans = a_raw.get("orphan_provider_key_blobs")
+            if isinstance(raw_orphans, dict):
+                for opid, oblobs in raw_orphans.items():
+                    if not isinstance(oblobs, list):
+                        continue
+                    norm_opid = str(opid or "custom").strip().lower()
+                    bucket = foreign_prov_blobs.setdefault(norm_opid, [])
+                    for blob in oblobs:
+                        if isinstance(blob, str) and is_dpapi_token(blob) and blob not in bucket:
+                            bucket.append(blob)
 
             self.needs_dpapi_migration = had_plaintext_on_disk
             self.ai = AiConfig(
@@ -962,6 +1098,25 @@ class AppConfig:
                         "network_poll_interval_seconds",
                         self.ai.network_poll_interval_seconds,
                     )
+                ),
+                use_community_free_proxy=bool(
+                    a_raw.get("use_community_free_proxy", self.ai.use_community_free_proxy)
+                ),
+                proxy_consent_status=str(
+                    a_raw.get("proxy_consent_status", self.ai.proxy_consent_status) or "unset"
+                ),
+                proxy_url=str(a_raw.get("proxy_url", self.ai.proxy_url) or ""),
+                strict_local_only=bool(
+                    a_raw.get("strict_local_only", self.ai.strict_local_only)
+                ),
+                stage2_header_zoom_enabled=bool(
+                    a_raw.get("stage2_header_zoom_enabled", self.ai.stage2_header_zoom_enabled)
+                ),
+                routing_strategy=str(
+                    a_raw.get("routing_strategy", self.ai.routing_strategy) or "weighted_striping"
+                ),
+                client_install_id=str(
+                    a_raw.get("client_install_id", self.ai.client_install_id) or ""
                 ),
                 _foreign_api_key_blobs=foreign_main,
                 _foreign_provider_key_blobs=foreign_prov_blobs,
@@ -1044,6 +1199,7 @@ class AppConfig:
                 dict(r) for r in raw["custom_classification_rules"] if isinstance(r, dict)
             ]
         self.validate()
+        self.register_secrets_for_redaction()
 
     @classmethod
     def load(
@@ -1052,11 +1208,24 @@ class AppConfig:
         portable: bool | None = None,
         app_root: Path | None = None,
     ) -> AppConfig:
-        """Load persisted JSON configuration if present, else return defaults."""
+        """Load persisted JSON configuration, quarantining corrupt files and recovering from .bak (C3)."""
         cfg = cls.create(base_dir=base_dir, portable=portable, app_root=app_root)
-        if not cfg.paths.config_path.exists():
-            return cfg
-
-        raw = json.loads(cfg.paths.config_path.read_text(encoding="utf-8"))
-        cfg.apply_persisted_dict(raw)
+        path = cfg.paths.config_path
+        bak = path.with_name(path.name + ".bak")
+        for candidate in (path, bak):
+            if not candidate.exists():
+                continue
+            try:
+                raw = json.loads(candidate.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    raise ValueError("Cấu trúc gốc config.json không phải JSON object.")
+                cfg.apply_persisted_dict(raw)
+                cfg.recovered_from_backup = candidate is bak
+                return cfg
+            except (OSError, ValueError) as exc:
+                if candidate is path:
+                    quarantine = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+                    with contextlib.suppress(OSError):
+                        os.replace(path, quarantine)
+                cfg.load_error = scrub_secret_text(str(exc))[:300]
         return cfg

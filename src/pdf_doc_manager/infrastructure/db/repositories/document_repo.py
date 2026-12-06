@@ -251,8 +251,14 @@ class DocumentRepository:
         if exclude_doc_id is not None:
             extra += " AND id != ?"
             params.append(int(exclude_doc_id))
+        ai_engine_predicate = (
+            "(ocr_engine LIKE 'gemini:%' OR ocr_engine LIKE 'groq:%' "
+            "OR ocr_engine LIKE 'mistral:%' OR ocr_engine LIKE 'openrouter:%' "
+            "OR ocr_engine LIKE 'ollama:%' OR ocr_engine LIKE 'openai_compatible:%' "
+            "OR ocr_engine LIKE 'proxy:%')"
+        )
         if require_ai:
-            extra += " AND ocr_engine LIKE 'gemini:%'"
+            extra += f" AND {ai_engine_predicate}"
         with self.db.read_connection() as conn:
             row = conn.execute(
                 f"""
@@ -262,7 +268,7 @@ class DocumentRepository:
                   AND review_status NOT IN ('NEEDS_REVIEW', 'ERROR')
                   {extra}
                 ORDER BY
-                  CASE WHEN ocr_engine LIKE 'gemini:%' THEN 0 ELSE 1 END,
+                  CASE WHEN {ai_engine_predicate} THEN 0 ELSE 1 END,
                   overall_confidence DESC,
                   id ASC
                 LIMIT 1

@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v1.3.2."""
+"""Application-wide constants for PDF Document Manager v1.4.0."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.4.0"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -23,11 +23,16 @@ AUTO_MODEL_ROUTING_LABEL = "Tự động theo tính chất công việc (Khuyên
 MANUAL_MODEL_ROUTING_LABEL = "Chọn thủ công 1 model cố định"
 
 DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
+# Default Zero-Key Community Free Proxy (Cloudflare Worker Free Tier; overridable via PDM_PROXY_URL / AiConfig.proxy_url)
+DEFAULT_PROXY_URL = "https://pdm-free-vision-proxy.workers.dev/v1"
+# Public free multimodal bucket in Google AI Studio with independent RPD/RPM limits
+GEMMA_FREE_VISION_MODEL = "gemma-3-27b-it"
 FAST_SCAN_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-flash-lite-latest",
     "gemini-2.5-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-flash",
+    "gemma-3-27b-it",
 )
 REASONING_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-flash-latest",
@@ -41,6 +46,7 @@ SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-flash-latest",
     "gemini-2.5-flash",
     "gemini-3-flash-preview",
+    "gemma-3-27b-it",
 )
 CUSTOM_SELECTABLE_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-flash-lite-latest",
@@ -72,6 +78,7 @@ DEPRECATED_GEMINI_MODEL_PREFIXES: tuple[str, ...] = (
 AI_STUDIO_APIKEY_URL = "https://aistudio.google.com/apikey"
 GROQ_APIKEY_URL = "https://console.groq.com/keys"
 OPENROUTER_APIKEY_URL = "https://openrouter.ai/keys"
+MISTRAL_APIKEY_URL = "https://console.mistral.ai/api-keys/"
 
 # Built-in 1-click OpenAI-Compatible AI Provider Presets
 OPENAI_COMPATIBLE_PRESETS: dict[str, dict[str, object]] = {
@@ -89,10 +96,10 @@ OPENAI_COMPATIBLE_PRESETS: dict[str, dict[str, object]] = {
     },
     "openrouter": {
         "id": "openrouter",
-        "name": "OpenRouter",
+        "name": "OpenRouter (Free Router)",
         "provider_type": "openai_compatible",
         "base_url": "https://openrouter.ai/api/v1",
-        "model": "google/gemini-2.5-flash-lite",
+        "model": "openrouter/free",
         "supports_vision": True,
         "requires_api_key": True,
         "key_prefix": "sk-or-",
@@ -104,11 +111,11 @@ OPENAI_COMPATIBLE_PRESETS: dict[str, dict[str, object]] = {
         "name": "Mistral AI",
         "provider_type": "openai_compatible",
         "base_url": "https://api.mistral.ai/v1",
-        "model": "pixtral-12b-2409",
+        "model": "mistral-small-latest",
         "supports_vision": True,
         "requires_api_key": True,
         "key_prefix": "",
-        "keys_url": "https://console.mistral.ai/api-keys/",
+        "keys_url": MISTRAL_APIKEY_URL,
         "priority": 4,
     },
     "deepseek": {

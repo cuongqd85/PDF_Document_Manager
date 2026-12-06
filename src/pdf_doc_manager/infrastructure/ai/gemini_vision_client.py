@@ -79,6 +79,7 @@ from pdf_doc_manager.infrastructure.extraction.project_matcher import match_proj
 from pdf_doc_manager.infrastructure.extraction.summary_parser import (
     clean_summary_ocr_artifacts,
 )
+from pdf_doc_manager.infrastructure.security.secret_scrubber import scrub_secret_text
 from pdf_doc_manager.logging_setup import get_logger
 
 DEFAULT_AI_RENDER_DPI = 140
@@ -521,11 +522,28 @@ class KeepAliveHttpsPool:
         body: bytes,
         timeout_seconds: int,
     ) -> tuple[int, str]:
+        status, _resp_headers, text = self.post_json_with_headers(
+            url, headers, body, timeout_seconds
+        )
+        return status, text
+
+    def post_json_with_headers(
+        self,
+        url: str,
+        headers: dict[str, str],
+        body: bytes,
+        timeout_seconds: int,
+    ) -> tuple[int, dict[str, str], str]:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme.lower() != "https" or not parsed.hostname:
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-                return int(getattr(resp, "status", 200)), resp.read().decode("utf-8", errors="replace")
+                resp_hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                return (
+                    int(getattr(resp, "status", 200)),
+                    resp_hdrs,
+                    resp.read().decode("utf-8", errors="replace"),
+                )
 
         host = parsed.hostname
         port = parsed.port or 443
@@ -561,6 +579,7 @@ class KeepAliveHttpsPool:
                     conn.sock.settimeout(timeout_seconds)
                 conn.request("POST", path, body=body, headers=req_headers)
                 resp = conn.getresponse()
+                resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
                 raw_bytes = resp.read()
                 status = int(resp.status)
                 if reused:
@@ -573,7 +592,7 @@ class KeepAliveHttpsPool:
                         conn.close()
                 else:
                     conn.close()
-                return status, raw_bytes.decode("utf-8", errors="replace")
+                return status, resp_hdrs, raw_bytes.decode("utf-8", errors="replace")
             except (
                 http.client.RemoteDisconnected,
                 http.client.CannotSendRequest,
@@ -588,7 +607,7 @@ class KeepAliveHttpsPool:
                 if reused and attempt == 0:
                     continue
                 raise GeminiUnavailableError(
-                    f"Không thể kết nối mạng tới Gemini API: {exc}"
+                    f"Không thể kết nối mạng tới AI API: {scrub_secret_text(str(exc))[:180]}"
                 ) from exc
             except (TimeoutError, socket.timeout, OSError, http.client.HTTPException) as exc:
                 try:
@@ -596,10 +615,10 @@ class KeepAliveHttpsPool:
                 except Exception:
                     pass
                 raise GeminiUnavailableError(
-                    f"Không thể kết nối mạng tới Gemini API: {exc}"
+                    f"Không thể kết nối mạng tới AI API: {scrub_secret_text(str(exc))[:180]}"
                 ) from exc
 
-        raise GeminiUnavailableError("Không thể thiết lập kết nối Keep-Alive tới Gemini API.")
+        raise GeminiUnavailableError("Không thể thiết lập kết nối Keep-Alive tới AI API.")
 
 
 _KEEPALIVE_POOL = KeepAliveHttpsPool(max_idle_per_host=12)
@@ -1069,6 +1088,39 @@ class GeminiVisionClient:
                 raise GeminiApiError("Đã hủy/tạm dừng tác vụ gọi Gemini API.")
             time.sleep(min(0.20, max(0.0, end_wait - time.monotonic())))
 
+    def _prepare_payload_for_model(
+        self,
+        payload: dict[str, Any],
+        model_id: str,
+    ) -> dict[str, Any]:
+        """Strip responseMimeType/responseSchema for open-weight Gemma models on AI Studio."""
+        if not (model_id or "").strip().lower().startswith("gemma-"):
+            return payload
+        out = dict(payload)
+        gcfg = dict(out.get("generationConfig") or {})
+        gcfg.pop("responseMimeType", None)
+        gcfg.pop("responseSchema", None)
+        if gcfg:
+            out["generationConfig"] = gcfg
+        return out
+
+    @staticmethod
+    def _strip_json_fences(raw_text: str) -> str:
+        txt = (raw_text or "").strip()
+        if txt.startswith("```"):
+            lines = txt.splitlines()
+            if lines and lines[0].strip().startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            txt = "\n".join(lines).strip()
+        if not txt.startswith("{"):
+            first = txt.find("{")
+            last = txt.rfind("}")
+            if first != -1 and last != -1 and last > first:
+                txt = txt[first : last + 1]
+        return txt
+
     def _call_with_rotation(
         self,
         payload: dict[str, Any],
@@ -1079,8 +1131,13 @@ class GeminiVisionClient:
         use_live_discovery: bool = False,
         explicit_model_chain: list[str] | None = None,
         use_vertex: bool = False,
+        explicit_candidates: list[tuple[int, str]] | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        candidates = self.rotator.acquire_ordered_candidates()
+        candidates = (
+            list(explicit_candidates)
+            if explicit_candidates is not None
+            else self.rotator.acquire_ordered_candidates()
+        )
         if not candidates:
             raise GeminiApiError("Chưa cấu hình Gemini API Key.")
 
@@ -1149,6 +1206,7 @@ class GeminiVisionClient:
 
                     url = _resolve_generate_url(active_model, api_key, use_vertex=use_vertex)
                     key_kind = classify_api_key(api_key, use_vertex=use_vertex)
+                    model_payload = self._prepare_payload_for_model(payload, active_model)
                     headers = {
                         "Content-Type": "application/json",
                         "Connection": "keep-alive",
@@ -1158,7 +1216,7 @@ class GeminiVisionClient:
                         status_code, raw_body = self._http_post(
                             url,
                             headers,
-                            payload,
+                            model_payload,
                             eff_timeout,
                         )
                     except GeminiApiError as exc:
@@ -1276,7 +1334,7 @@ class GeminiVisionClient:
                         continue
 
                     last_error = GeminiApiError(
-                        f"Gemini API trả lỗi HTTP {status_code}: {raw_body[:240]}"
+                        f"Gemini API trả lỗi HTTP {status_code}: {scrub_secret_text(raw_body)[:240]}"
                     )
                     break
 
@@ -1477,6 +1535,8 @@ class GeminiVisionClient:
         page_count: int = 1,
         task_type: str | TaskType = TaskType.FAST_SCAN,
         cancellation_token: Any | None = None,
+        explicit_model: str | None = None,
+        explicit_api_key: str | None = None,
     ) -> dict[str, Any]:
         """Call Gemini Vision API using binary `types.Part.from_bytes` + HTTP Keep-Alive."""
         image_part = types.Part.from_bytes(data=image_jpeg_bytes, mime_type="image/jpeg")
@@ -1512,8 +1572,10 @@ class GeminiVisionClient:
             payload,
             task_type=task_type,
             cancellation_token=cancellation_token,
+            explicit_model_chain=[explicit_model] if explicit_model else None,
+            explicit_candidates=[(1, explicit_api_key)] if explicit_api_key else None,
         )
-        raw_text = self._extract_candidate_text(resp_json)
+        raw_text = self._strip_json_fences(self._extract_candidate_text(resp_json))
         try:
             data = json.loads(raw_text)
         except json.JSONDecodeError as exc:

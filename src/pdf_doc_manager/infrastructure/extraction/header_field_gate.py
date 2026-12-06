@@ -189,3 +189,100 @@ def overlaps_header_field_lines(
             if ry0 <= 0.38 and ry1 >= 0.12:
                 return True
     return False
+
+
+def evaluate_stage1_needs_header_zoom(result: Any) -> tuple[bool, tuple[str, ...]]:
+    """Return `(should_escalate, reasons)` deciding if Stage 1 needs Stage 2 240-DPI Header Zoom (A9/D2)."""
+    rev = getattr(result, "review_status", None)
+    if rev is not None and getattr(rev, "value", "") == "SKIPPED_NON_TEXT":
+        return False, ()
+
+    traces = getattr(result, "field_traces", {}) or {}
+    dn = getattr(result, "doc_number", None)
+    dt = getattr(result, "issue_date", None)
+    iss = getattr(result, "issuer_name", None)
+    dtype = getattr(result, "doc_type", None)
+
+    has_admin_cues = bool(iss or dtype or dn)
+    if not has_admin_cues:
+        return False, ()
+
+    reasons: list[str] = []
+    dn_str = str(dn or "").strip()
+    dn_trace = traces.get("doc_number")
+    dn_conf = float(getattr(dn_trace, "confidence_score", 0.0) or 0.0) if dn_trace else 0.0
+    if not dn_str or "?" in dn_str or "..." in dn_str:
+        reasons.append("STAGE1_MISSING_DOC_NUMBER")
+    elif not is_valid_doc_number_structure(dn_str)[0]:
+        reasons.append("STAGE1_INVALID_DOC_NUMBER")
+    elif dn_conf < 0.80:
+        reasons.append("STAGE1_LOW_CONF_DOC_NUMBER")
+
+    dt_str = str(dt or "").strip()
+    dt_trace = traces.get("issue_date")
+    dt_conf = float(getattr(dt_trace, "confidence_score", 0.0) or 0.0) if dt_trace else 0.0
+    if not dt_str:
+        reasons.append("STAGE1_MISSING_ISSUE_DATE")
+    elif not is_plausible_issue_date(dt_str):
+        reasons.append("STAGE1_IMPLAUSIBLE_ISSUE_DATE")
+    elif dt_conf < 0.80:
+        reasons.append("STAGE1_LOW_CONF_ISSUE_DATE")
+
+    return bool(reasons), tuple(reasons)
+
+
+_STAGE2_HEADER_ATTRS: tuple[str, ...] = (
+    "doc_number",
+    "issue_date",
+    "doc_type",
+    "issuer_name",
+    "summary",
+)
+
+
+def merge_stage2_header_result(
+    stage1_result: Any,
+    stage2_result: Any,
+    *,
+    locked_set: set[str] | frozenset[str] = frozenset(),
+) -> Any:
+    """Field-Scoped Safe Merge: accept improved Stage 2 header fields while strictly preserving Stage 1 Footer & locks."""
+    if stage2_result is None:
+        return stage1_result
+
+    traces1 = dict(getattr(stage1_result, "field_traces", {}) or {})
+    traces2 = dict(getattr(stage2_result, "field_traces", {}) or {})
+
+    # 1. doc_number: adopt if Stage 1 invalid/missing and Stage 2 is structurally valid
+    if "doc_number" not in locked_set:
+        dn1 = str(getattr(stage1_result, "doc_number", None) or "").strip()
+        dn2 = str(getattr(stage2_result, "doc_number", None) or "").strip()
+        dn1_ok = bool(dn1 and "?" not in dn1 and "..." not in dn1 and is_valid_doc_number_structure(dn1)[0])
+        dn2_ok = bool(dn2 and "?" not in dn2 and "..." not in dn2 and is_valid_doc_number_structure(dn2)[0])
+        if dn2_ok and not dn1_ok:
+            stage1_result.doc_number = stage2_result.doc_number
+            if "doc_number" in traces2:
+                traces1["doc_number"] = traces2["doc_number"]
+
+    # 2. issue_date: adopt if Stage 1 missing/implausible and Stage 2 is plausible
+    if "issue_date" not in locked_set:
+        dt1 = str(getattr(stage1_result, "issue_date", None) or "").strip()
+        dt2 = str(getattr(stage2_result, "issue_date", None) or "").strip()
+        if dt2 and is_plausible_issue_date(dt2) and not (dt1 and is_plausible_issue_date(dt1)):
+            stage1_result.issue_date = stage2_result.issue_date
+            if "issue_date" in traces2:
+                traces1["issue_date"] = traces2["issue_date"]
+
+    # 3. Fill other header-only gaps if Stage 1 left them empty (NEVER touch signer_name / signer_title / recipients_to)
+    for fname in ("issuer_name", "doc_type", "summary"):
+        if fname in locked_set:
+            continue
+        v1 = getattr(stage1_result, fname, None)
+        v2 = getattr(stage2_result, fname, None)
+        if not v1 and v2:
+            setattr(stage1_result, fname, v2)
+            if fname in traces2:
+                traces1[fname] = traces2[fname]
+
+    stage1_result.field_traces = traces1
+    return stage1_result

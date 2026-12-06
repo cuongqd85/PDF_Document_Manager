@@ -92,7 +92,7 @@ def test_v131_gemini_35_defaults_and_priority_list(
     qtbot,
     initialized_db: DatabaseManager,
 ) -> None:
-    assert APP_VERSION == "1.3.2"
+    assert APP_VERSION == "1.4.0"
     assert DEFAULT_GEMINI_MODEL == "gemini-flash-lite-latest"
     assert CONST_DEFAULT_GEMINI_MODEL == "gemini-flash-lite-latest"
     assert SUPPORTED_GEMINI_MODELS[:4] == (

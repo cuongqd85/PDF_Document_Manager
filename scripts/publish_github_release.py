@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.3.2.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.0.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -13,6 +13,7 @@ import json
 import os
 import re
 import ssl
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -22,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.3.2"
-RELEASE_TITLE = "PDF Document Manager v1.3.2 (Security, Concurrency & Portable DPAPI Edition)"
+TAG_NAME = "v1.4.0"
+RELEASE_TITLE = "PDF Document Manager v1.4.0 (Zero-Key Free Vision Proxy, Multi-Provider Weighted Striping & Portable DPAPI)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -79,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.3.2",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.0",
             "Content-Type": content_type,
         }
 
@@ -143,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.3.2")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.0")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -192,7 +193,7 @@ def collect_clean_source_files(root: Path) -> list[tuple[str, Path]]:
 
 
 def resolve_github_token() -> str:
-    """Read GITHUB_TOKEN from Process environment first, then Windows User environment (HKCU\\Environment)."""
+    """Read GITHUB_TOKEN from Process/HKCU env, falling back cleanly to `gh auth token`."""
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if token:
         return token
@@ -206,6 +207,18 @@ def resolve_github_token() -> str:
                     return val.strip()
         except OSError:
             pass
+    try:
+        proc = subprocess.run(
+            ["gh", "auth", "token"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except OSError:
+        pass
     return ""
 
 
@@ -218,30 +231,23 @@ def build_release_notes(
     p_mb = portable_zip.stat().st_size / (1024 * 1024)
     s_mb = source_zip.stat().st_size / (1024 * 1024)
     return (
-        "## PDF Document Manager v1.3.1 (Slim, High-Speed & Multi-Provider Edition)\n\n"
-        "Phiên bản nâng cấp toàn diện tập trung vào **hiệu năng lõi SQLite WAL + khởi động siêu nhanh (< 1,5s)**, "
-        "**AI Hub đa nhà cung cấp + kiểm tra toàn bộ API Key không đơ UI + Bảng theo dõi Quota từng Key**, "
-        "**bản Slim Portable gọn nhẹ (loại bỏ hoàn toàn Playwright)**, **giao diện chống cuộn nhầm WheelGuard + khung xem trước PDF rộng rãi**, "
-        "và **Gộp nhiều thư mục Local & Google Drive vào cùng 1 Dự án hợp nhất**.\n\n"
-        "### Các nâng cấp nổi bật trong v1.3.1\n"
-        "1. **Hiệu năng Lõi, SQLite WAL & Smart Watchdog (`connection.py`, `folder_watcher_service.py`, `extraction_service.py`):**\n"
-        "   - Áp dụng đồng bộ `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-32000; PRAGMA temp_store=MEMORY;` trên mọi kết nối, ghi theo lô 25 file và bổ sung chỉ mục phức hợp `(project_id, review_status, issue_date)`.\n"
-        "   - Trì hoãn nạp thư viện nặng (`cv2`, `PIL`, `fitz`, `google.genai`, `openai`) cho đến khi chạy tác vụ quét/xem trước/AI đầu tiên.\n"
-        "   - Tối ưu `WatchdogService` ưu tiên sự kiện hệ điều hành (OS filesystem events) kèm chu kỳ quét dự phòng nhẹ mặc định **180 giây** (tùy chỉnh được).\n"
-        "   - Tách rời **Liên kết chuỗi văn bản (Hỏi – Trả lời & Căn cứ)** khỏi bước quét ban đầu (tùy chọn mặc định **TẮT** trong Cài đặt) và giữ nút **`Quét & Liên kết chuỗi VB`** theo nhu cầu (toàn bộ dự án hoặc các dòng tích chọn `[✓]`) trong `ReviewView` để tiết kiệm quota AI.\n"
-        "2. **Universal Multi-Provider AI Hub, Kiểm tra toàn bộ Key không chặn & Bảng theo dõi Quota (`multi_provider_client.py`, `api_key_check_worker.py`, `quota_tracker.py`, `settings_view.py`):**\n"
-        "   - **Google Gemini mặc định `gemini-flash-lite-latest`** (dự phòng `gemini-2.5-flash-lite` / `gemini-flash-latest`) cho cả khóa `AQ....` và `AIzaSy...`, kết hợp 7 mẫu 1 chạm chuẩn OpenAI-Compatible (**Groq**, **OpenRouter**, **Mistral AI**, **DeepSeek**, **Qwen / DashScope**, **Ollama Local**, **Custom Base URL + Model + Key**) trong chuỗi dự phòng ưu tiên.\n"
-        "   - Kiểm tra **100% toàn bộ API Key đã dán** trên luồng nền `ApiKeyCheckWorker(QThread)` + `ThreadPoolExecutor(max_workers=4)` cập nhật tiến độ từng key, không còn giới hạn hay đơ giao diện (`Not Responding`).\n"
-        "   - Khôi phục **Bảng theo dõi Quota & Trạng thái từng API Key** hiển thị `STT / Key (ẩn bớt)`, `Nhà cung cấp`, `Trạng thái (Sẵn sàng / Hết quota 429 / Lỗi)`, `Đã gọi hôm nay`, `Quota còn lại / Giới hạn`, `Lần lỗi gần nhất`, kèm nút **`Kiểm tra toàn bộ Key`** và **`Đặt lại bộ đếm Quota`**.\n"
-        "   - Loại bỏ Playwright nặng nề, thay bằng cụm **'Lấy & Nhập nhanh nhiều API Key'** mở trực tiếp Google AI Studio / Groq Console / OpenRouter + **`Dán & Kiểm tra hàng loạt từ Clipboard`**.\n"
-        "3. **Khởi động UI Lười (Lazy Startup), WheelGuard, Khung Xem trước Rộng & Gộp Dự án Đa Thư mục (`main_window.py`, `wheel_guard.py`, `documents_view.py`, `review_view.py`, `rename_view.py`, `folders_view.py`):**\n"
-        "   - **Lazy View Instantiation:** Chỉ khởi tạo `DashboardView` lúc mở app (`< 1,5s`), các tab khác khởi tạo lười khi bấm; gộp tab `Tìm kiếm` vào thanh lọc hợp nhất FTS5 + metadata của `Danh mục văn bản`; phân trang nhanh **100 mục/trang** ở cả `Danh mục văn bản` và `Review`.\n"
-        "   - **WheelGuard:** Ngăn cuộn chuột vô tình đổi giá trị trên mọi `QComboBox`, `QSpinBox`, `QDoubleSpinBox`, `QSlider` khi chưa focus và chuyển tiếp cuộn lên `QScrollArea` cha.\n"
-        "   - **Khung xem trước rộng & Pop-out Đổi tên:** Khôi phục khung xem trước PDF rộng rãi (`>= 340px`, `QSplitter` cân bằng >= 45–50%) tại `ReviewView` & `DocumentsView`; mở rộng bảng đổi tên `RenameView` (`>= 260px`) kèm mục `Smart Project Filing` thu gọn mặc định và cửa sổ **`Mở cửa sổ xem toàn bộ văn bản (Toàn màn hình)`**.\n"
-        "   - **Gộp Nhiều Thư mục vào Cùng 1 Dự án:** Gán nhiều thư mục (Local + Google Drive) vào chung 1 Tên / Mã Dự án hợp nhất để tổng hợp văn bản, KPI, biểu đồ Dashboard, Review & thông báo System Tray.\n"
-        "4. **Cổng Kiểm định QA Tự động Pre-Release & Bản Slim Portable Sạch 100% (`scripts/qa_preflight_audit.py`, `tests/test_ui_ux_preflight.py`):**\n"
-        "   - Kiểm định tự động ở `1280×720` và `1366×768`: 0 nút cắt chữ, 0 thanh cuộn ngang, chiều cao khung xem trước/bảng đạt chuẩn, WheelGuard an toàn, kiểm tra 10 key bất đồng bộ `< 100ms`, 0 dữ liệu riêng tư/tên cơ quan thật.\n"
-        "   - Loại bỏ `playwright`, `tkinter`, `unittest`, `matplotlib`, `scipy` khỏi gói đóng gói; `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, `providers = []`).\n\n"
+        "## PDF Document Manager v1.4.0 (Zero-Key Free Vision Proxy, Multi-Provider Weighted Striping & Portable DPAPI)\n\n"
+        "Phiên bản nâng cấp lớn cho phép người dùng mới **quét & trích xuất PDF scan bằng AI ngay lập tức chưa cần tự tạo API Key**, "
+        "kết hợp **điều phối đa nhà cung cấp phân tải đan xen (Weighted Striping)**, **chống vòng lặp `PENDING_AI`**, "
+        "và **bảo mật DPAPI Portable `A -> B -> A` không mất key giữa các máy**.\n\n"
+        "### Các nâng cấp nổi bật trong v1.4.0\n"
+        "1. **Zero-Key Out-of-the-Box qua Free Vision Proxy (`proxy_vision_client.py`, `cloudflare_proxy/`, `FreeProxyConsentDialog`):**\n"
+        "   - Khi chưa có API Key cá nhân hoặc Ollama cục bộ, hộp thoại xác nhận một lần `FreeProxyConsentDialog` cho phép chạy ngay qua Free Vision Proxy (hoặc chuyển sang nhập key riêng / chạy Offline), kèm cảnh báo không gửi tài liệu mật.\n"
+        "   - Giới hạn 2 tầng nguyên tử bằng Cloudflare Durable Object SQLite (`50` lượt/ngày & `8 RPM` theo `X-Client-ID`, `300` lượt/ngày & `24 RPM` theo IP chuẩn hóa `IPv6 /64`), tối ưu ảnh `<= 180 KB` trước khi gửi và chặn tuyệt đối văn bản sạch / phi hành chính / trùng `SHA-256` để tiết kiệm quota.\n"
+        "2. **Multi-Provider Weighted Striping, Stage 2 Header Zoom & Ollama Discovery (`weighted_scheduler.py`, `multi_provider_client.py`, `ollama_discovery.py`, `header_field_gate.py`):**\n"
+        "   - Tách cứng bể `VISION_POOL` và `TEXT_ONLY_POOL`, hậu kiểm **Vision Canary** & danh sách model `:free` OpenRouter để tuyệt đối không gửi ảnh scan sang model chỉ hỗ trợ chữ.\n"
+        "   - Hỗ trợ đầy đủ Google Gemini (`gemini-flash-lite-latest`, `gemini-2.5-flash`, `gemma-3-27b-it`), Groq, OpenRouter (`openrouter/free`), Mistral, và dò ngầm không chặn Ollama (`127.0.0.1:11434`, timeout tuyệt đối `250ms` + kiểm tra `/api/show` đa phiên bản).\n"
+        "   - Tự động leo thang Pha 2 **Header Zoom `240 DPI`** (tối đa 1 lần/hồ sơ) khi Pha 1 trượt kiểm định cấu trúc Số/Ngày.\n"
+        "3. **Chống Vòng Lặp Hàng Đợi & Bảo Toàn DPAPI Portable (`network_watcher.py`, `secret_scrubber.py`, `crypto_store.py`, `config.py`, `settings_service.py`):**\n"
+        "   - Phân loại lỗi `AiErrorClass` (`OFFLINE` / `QUOTA` / `TRANSIENT` / `PERMANENT`), áp dụng `not_before_utc` và dừng thử lại sau `MAX_QUEUE_ATTEMPTS = 8`.\n"
+        "   - Bảo toàn `orphan_provider_key_blobs` khi xóa provider trên máy khác, sao lưu tự động `config.json.bak` / `.pre-import-*.bak`, cảnh báo ghi đè `.pdmcfg`, và bộ lọc che 100% API Key (`SecretScrubber`) trên toàn bộ log & thông báo lỗi.\n\n"
+        "### Nền tảng bảo mật & hiệu năng kế thừa từ v1.3.2\n"
+        "- Chặn chèn công thức CSV/Excel (`=`, `+`, `-`, `@`) khi xuất `.xlsx`, xác minh `SHA-256` + chữ ký updater an toàn, gom tác vụ AI/Hash/OCR về `SharedWorkerPoolManager` và `threading.local()` cho kết nối SQLite.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
         "| :--- | ---: | :--- |\n"
@@ -254,7 +260,9 @@ def build_release_notes(
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    release_only = "--release-only" in args
     token = resolve_github_token()
     if not token:
         print(
@@ -299,93 +307,100 @@ def main() -> int:
     else:
         print(f"[2/5] Repository ready: {repo_info.get('html_url')}")
 
-    # 3. Collect clean source tree & push commit via GitHub Git Data API
-    files = collect_clean_source_files(REPO_ROOT)
-    print(f"[3/5] Collected {len(files)} clean source files (0 secrets detected).")
-
-    ref_status, ref_data = client.request(
-        "GET", f"/repos/{owner}/{REPO_NAME}/git/ref/heads/{DEFAULT_BRANCH}", allow_404=True
-    )
-    parent_commit_sha: str | None = None
-    existing_blob_by_path: dict[str, str] = {}
-    if ref_status == 200 and isinstance(ref_data, dict):
-        parent_commit_sha = str(ref_data["object"]["sha"])
-        _, commit_obj = client.request(
-            "GET", f"/repos/{owner}/{REPO_NAME}/git/commits/{parent_commit_sha}"
+    if release_only:
+        _, ref_data = client.request(
+            "GET", f"/repos/{owner}/{REPO_NAME}/git/ref/heads/{DEFAULT_BRANCH}"
         )
-        base_tree_sha = str(commit_obj["tree"]["sha"])
-        _, tree_obj = client.request(
-            "GET", f"/repos/{owner}/{REPO_NAME}/git/trees/{base_tree_sha}?recursive=1"
-        )
-        for entry in tree_obj.get("tree") or []:
-            if entry.get("type") == "blob":
-                existing_blob_by_path[str(entry["path"])] = str(entry["sha"])
-
-    tree_entries: list[dict[str, str]] = []
-    uploaded_blobs = 0
-    reused_blobs = 0
-    for rel_posix, fpath in files:
-        raw_bytes = fpath.read_bytes()
-        local_sha = _git_blob_sha1(raw_bytes)
-        if existing_blob_by_path.get(rel_posix) == local_sha:
-            blob_sha = local_sha
-            reused_blobs += 1
-        else:
-            b64 = base64.b64encode(raw_bytes).decode("ascii")
-            _, blob_res = client.request(
-                "POST",
-                f"/repos/{owner}/{REPO_NAME}/git/blobs",
-                {"content": b64, "encoding": "base64"},
-            )
-            blob_sha = str(blob_res["sha"])
-            uploaded_blobs += 1
-        tree_entries.append(
-            {
-                "path": rel_posix,
-                "mode": "100644",
-                "type": "blob",
-                "sha": blob_sha,
-            }
-        )
-
-    print(
-        f"      Git blobs prepared: {uploaded_blobs} uploaded, {reused_blobs} unchanged reused."
-    )
-
-    _, new_tree = client.request(
-        "POST",
-        f"/repos/{owner}/{REPO_NAME}/git/trees",
-        {"tree": tree_entries},
-    )
-    new_tree_sha = str(new_tree["sha"])
-
-    commit_payload: dict[str, Any] = {
-        "message": f"Release {TAG_NAME}: Slim, High-Speed & Multi-Provider Edition (SQLite WAL, Lazy UI, WheelGuard, Async All-Keys Quota Monitor, Pre-Release QA Gate)",
-        "tree": new_tree_sha,
-    }
-    if parent_commit_sha:
-        commit_payload["parents"] = [parent_commit_sha]
-
-    _, new_commit = client.request(
-        "POST",
-        f"/repos/{owner}/{REPO_NAME}/git/commits",
-        commit_payload,
-    )
-    new_commit_sha = str(new_commit["sha"])
-
-    if parent_commit_sha:
-        client.request(
-            "PATCH",
-            f"/repos/{owner}/{REPO_NAME}/git/refs/heads/{DEFAULT_BRANCH}",
-            {"sha": new_commit_sha, "force": False},
-        )
+        head_sha = str((ref_data.get("object") or {}).get("sha") or "")
+        print(f"[3/5] Release-only mode: reusing {DEFAULT_BRANCH} HEAD {head_sha[:10]}.")
     else:
-        client.request(
-            "POST",
-            f"/repos/{owner}/{REPO_NAME}/git/refs",
-            {"ref": f"refs/heads/{DEFAULT_BRANCH}", "sha": new_commit_sha},
+        # 3. Collect clean source tree & push commit via GitHub Git Data API
+        files = collect_clean_source_files(REPO_ROOT)
+        print(f"[3/5] Collected {len(files)} clean source files (0 secrets detected).")
+
+        ref_status, ref_data = client.request(
+            "GET", f"/repos/{owner}/{REPO_NAME}/git/ref/heads/{DEFAULT_BRANCH}", allow_404=True
         )
-    print(f"      Pushed commit {new_commit_sha[:10]} to {DEFAULT_BRANCH}.")
+        parent_commit_sha: str | None = None
+        existing_blob_by_path: dict[str, str] = {}
+        if ref_status == 200 and isinstance(ref_data, dict):
+            parent_commit_sha = str(ref_data["object"]["sha"])
+            _, commit_obj = client.request(
+                "GET", f"/repos/{owner}/{REPO_NAME}/git/commits/{parent_commit_sha}"
+            )
+            base_tree_sha = str(commit_obj["tree"]["sha"])
+            _, tree_obj = client.request(
+                "GET", f"/repos/{owner}/{REPO_NAME}/git/trees/{base_tree_sha}?recursive=1"
+            )
+            for entry in tree_obj.get("tree") or []:
+                if entry.get("type") == "blob":
+                    existing_blob_by_path[str(entry["path"])] = str(entry["sha"])
+
+        tree_entries: list[dict[str, str]] = []
+        uploaded_blobs = 0
+        reused_blobs = 0
+        for rel_posix, fpath in files:
+            raw_bytes = fpath.read_bytes()
+            local_sha = _git_blob_sha1(raw_bytes)
+            if existing_blob_by_path.get(rel_posix) == local_sha:
+                blob_sha = local_sha
+                reused_blobs += 1
+            else:
+                b64 = base64.b64encode(raw_bytes).decode("ascii")
+                _, blob_res = client.request(
+                    "POST",
+                    f"/repos/{owner}/{REPO_NAME}/git/blobs",
+                    {"content": b64, "encoding": "base64"},
+                )
+                blob_sha = str(blob_res["sha"])
+                uploaded_blobs += 1
+            tree_entries.append(
+                {
+                    "path": rel_posix,
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": blob_sha,
+                }
+            )
+
+        print(
+            f"      Git blobs prepared: {uploaded_blobs} uploaded, {reused_blobs} unchanged reused."
+        )
+
+        _, new_tree = client.request(
+            "POST",
+            f"/repos/{owner}/{REPO_NAME}/git/trees",
+            {"tree": tree_entries},
+        )
+        new_tree_sha = str(new_tree["sha"])
+
+        commit_payload: dict[str, Any] = {
+            "message": f"Release {TAG_NAME}: Zero-Key Free Vision Proxy, Weighted Striping & Portable DPAPI",
+            "tree": new_tree_sha,
+        }
+        if parent_commit_sha:
+            commit_payload["parents"] = [parent_commit_sha]
+
+        _, new_commit = client.request(
+            "POST",
+            f"/repos/{owner}/{REPO_NAME}/git/commits",
+            commit_payload,
+        )
+        new_commit_sha = str(new_commit["sha"])
+
+        if parent_commit_sha:
+            client.request(
+                "PATCH",
+                f"/repos/{owner}/{REPO_NAME}/git/refs/heads/{DEFAULT_BRANCH}",
+                {"sha": new_commit_sha, "force": False},
+            )
+        else:
+            client.request(
+                "POST",
+                f"/repos/{owner}/{REPO_NAME}/git/refs",
+                {"ref": f"refs/heads/{DEFAULT_BRANCH}", "sha": new_commit_sha},
+            )
+        print(f"      Pushed commit {new_commit_sha[:10]} to {DEFAULT_BRANCH}.")
 
     # 4. Create or update GitHub Release v1.3.1
     portable_sha = _sha256_file(portable_zip)

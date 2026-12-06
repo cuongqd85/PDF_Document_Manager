@@ -31,6 +31,14 @@ from pdf_doc_manager.infrastructure.security.crypto_store import (
     parse_bundle,
     persist_secret_list,
 )
+from pdf_doc_manager.infrastructure.security.secret_scrubber import (
+    RedactingFormatter,
+    SecretScrubber,
+    get_secret_scrubber,
+    install_log_redaction,
+    register_runtime_secrets,
+    scrub_secret_text,
+)
 
 __all__ = [
     "CngError",
@@ -46,7 +54,9 @@ __all__ = [
     "MIN_ITER",
     "PDMCFG_FORMAT",
     "PdmcfgAuthError",
+    "RedactingFormatter",
     "SecretList",
+    "SecretScrubber",
     "aes_gcm_decrypt",
     "aes_gcm_encrypt",
     "canonical_aad",
@@ -57,9 +67,13 @@ __all__ = [
     "dpapi_unprotect",
     "dpapi_unprotect_str",
     "encrypt_config_bundle",
+    "get_secret_scrubber",
+    "install_log_redaction",
     "is_allowed_provider_base_url",
     "is_dpapi_token",
     "load_secret_list",
     "parse_bundle",
     "persist_secret_list",
+    "register_runtime_secrets",
+    "scrub_secret_text",
 ]

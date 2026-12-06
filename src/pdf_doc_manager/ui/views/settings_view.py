@@ -38,7 +38,10 @@ from PySide6.QtWidgets import (
 )
 
 from pdf_doc_manager.application.backup_service import BackupError, BackupService
-from pdf_doc_manager.application.settings_service import SettingsService
+from pdf_doc_manager.application.settings_service import (
+    OverwriteConfirmationRequired,
+    SettingsService,
+)
 from pdf_doc_manager.config import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_POLLING_FALLBACK_SECONDS,
@@ -84,10 +87,14 @@ from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
     make_provider_from_preset,
 )
 from pdf_doc_manager.infrastructure.ai.quota_tracker import (
+    STATUS_BILLING_REQUIRED,
     STATUS_CHECKING,
     STATUS_ERROR,
+    STATUS_PROXY_READY,
     STATUS_RATE_LIMITED,
     STATUS_READY,
+    STATUS_READY_TEXT_ONLY,
+    STATUS_READY_VISION,
     KeyQuotaEntry,
     get_quota_tracker,
 )
@@ -450,6 +457,69 @@ class MasterPasswordDialog(QDialog):
         return bool(self.rad_overwrite is not None and self.rad_overwrite.isChecked())
 
 
+class FreeProxyConsentDialog(QDialog):
+    """One-time transparency & consent prompt before using Zero-Key Community Free Proxy (E1)."""
+
+    CHOICE_ACCEPT = "accept"
+    CHOICE_BYOK = "byok"
+    CHOICE_OFFLINE = "offline"
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.choice: str = self.CHOICE_OFFLINE
+        self.setWindowTitle("Chế độ Quét Nhanh Miễn Phí (Free Vision Proxy)")
+        self.setMinimumWidth(520)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        title = QLabel("Chạy ngay với Free Proxy hay nhập API Key riêng?")
+        title.setStyleSheet("font-size: 11pt; font-weight: 700; color: #1B3A5C;")
+        root.addWidget(title)
+
+        body = QLabel(
+            "Bạn chưa nhập API Key cá nhân và máy hiện chưa bật Ollama cục bộ.<br><br>"
+            "• <b>Đồng ý tiếp tục (Free Proxy):</b> Ứng dụng gửi ảnh vùng đầu/cuối trang của file PDF scan "
+            "(tối đa 50 lượt/ngày cho mỗi bản cài đặt, 300 lượt/ngày theo IP cơ quan) tới máy chủ Proxy trung gian "
+            "để trích xuất ngay với độ chính xác AI cao.<br>"
+            "• <b>Lưu ý bảo mật (Quan trọng):</b> Gói Free dùng chung <b>KHÔNG phù hợp</b> cho tài liệu đóng dấu "
+            "<i>Mật / Tối mật / Tuyệt mật</i>. Với hồ sơ mật, vui lòng chọn <b>Chỉ chạy Offline</b> hoặc dùng Ollama nội bộ.<br>"
+            "• Bạn cũng có thể bấm <b>Nhập API Key riêng</b> (miễn phí 1.000+ lượt/ngày tại Groq / Google AI Studio)."
+        )
+        body.setWordWrap(True)
+        body.setTextFormat(Qt.TextFormat.RichText)
+        body.setStyleSheet("color: #1E293B; line-height: 1.4;")
+        root.addWidget(body)
+
+        btn_row = QHBoxLayout()
+        self.btn_offline = QPushButton("Chỉ chạy Offline")
+        self.btn_byok = QPushButton("Nhập API Key riêng")
+        self.btn_accept = QPushButton("Đồng ý tiếp tục (Free Proxy)")
+        self.btn_accept.setProperty("primary", True)
+        btn_row.addWidget(self.btn_offline)
+        btn_row.addWidget(self.btn_byok)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.btn_accept)
+        root.addLayout(btn_row)
+
+        self.btn_accept.clicked.connect(self._on_accept)
+        self.btn_byok.clicked.connect(self._on_byok)
+        self.btn_offline.clicked.connect(self._on_offline)
+
+    def _on_accept(self) -> None:
+        self.choice = self.CHOICE_ACCEPT
+        self.accept()
+
+    def _on_byok(self) -> None:
+        self.choice = self.CHOICE_BYOK
+        self.accept()
+
+    def _on_offline(self) -> None:
+        self.choice = self.CHOICE_OFFLINE
+        self.reject()
+
+
 class SettingsView(QWidget):
     """System configuration, OCR runtime check, AI Router & Key Wizard, Custom Rules, Backup/Restore & Projects."""
 
@@ -641,8 +711,8 @@ class SettingsView(QWidget):
         fo.addRow(self.box_ocr_diagnostics)
         root.addWidget(gb_ocr)
 
-        # Group 2B: Universal Multi-Provider AI Hub (Gemini flash-lite + OpenAI-Compatible Pool + Clipboard Bulk Import)
-        gb_ai = QGroupBox("Cấu hình AI Hub (v1.3.2 — Gemini & OpenAI-Compatible)")
+        # Group 2B: Universal Multi-Provider AI Hub (v1.4.0 Zero-Key Proxy + Weighted Striping + DPAPI)
+        gb_ai = QGroupBox("Cấu hình AI Hub (v1.4.0 — Free Proxy & Multi-Cloud Vision Mesh)")
         fa = QFormLayout(gb_ai)
         _configure_form(fa)
         self.chk_ai_enabled = QCheckBox("Bật trích xuất AI thông minh khi có mạng (ưu tiên AI)")
@@ -656,6 +726,20 @@ class SettingsView(QWidget):
             "Tắt (khuyên dùng): giữ bản vẽ CAD / thuyết minh kỹ thuật có text sạch ở luồng native "
             "để tiết kiệm quota AI và xử lý nhanh khi offline.\n"
             "Bật: gửi cả nhóm này sang Vision AI để phân loại/trích yếu, tốn thêm quota."
+        )
+        self.chk_use_free_proxy = QCheckBox(
+            "Cho phép dùng Free Proxy cộng đồng khi chưa có Key cá nhân (50 lượt/ngày)"
+        )
+        self.chk_use_free_proxy.setToolTip(
+            "Mặc định bật (sau khi xác nhận lần đầu): giúp file scan chạy được ngay mà chưa cần tạo API Key. "
+            "Tự động nhường quyền 100% khi bạn đã nhập API Key cá nhân hoặc bật Ollama Local."
+        )
+        self.chk_strict_local_only = QCheckBox(
+            "Chế độ Hồ sơ Mật / Nội bộ — Khóa cứng Cloud API (chỉ Offline & Ollama nội bộ)"
+        )
+        self.chk_strict_local_only.setToolTip(
+            "Khi bật: chặn tuyệt đối mọi kết nối ra Internet (cả Key cá nhân lẫn Free Proxy). "
+            "Chỉ sử dụng OCR Offline và Ollama Localhost (127.0.0.1)."
         )
 
         # v1.3.0 Offline handling policy selector
@@ -773,10 +857,20 @@ class SettingsView(QWidget):
             "border-radius: 5px; padding: 6px 8px; font-size: 8.5pt;"
         )
         self.lbl_dpapi_foreign_warning.setVisible(False)
+        self.btn_clear_foreign_keys = QPushButton("🗑 Xóa key máy khác")
+        self.btn_clear_foreign_keys.setVisible(False)
+        self.btn_clear_foreign_keys.setToolTip(
+            "Chỉ dùng khi muốn xóa vĩnh viễn các key được mã hóa DPAPI từ máy tính cũ trong config.json."
+        )
+        foreign_warn_row = QHBoxLayout()
+        foreign_warn_row.setContentsMargins(0, 0, 0, 0)
+        foreign_warn_row.setSpacing(6)
+        foreign_warn_row.addWidget(self.lbl_dpapi_foreign_warning, 1)
+        foreign_warn_row.addWidget(self.btn_clear_foreign_keys, 0)
 
         ai_keys_col = QVBoxLayout()
         ai_keys_col.setSpacing(6)
-        ai_keys_col.addWidget(self.lbl_dpapi_foreign_warning)
+        ai_keys_col.addLayout(foreign_warn_row)
         ai_keys_col.addWidget(self.txt_ai_keys)
         ai_keys_col.addWidget(quick_keys_box)
 
@@ -908,6 +1002,8 @@ class SettingsView(QWidget):
         fa.addRow(self.chk_ai_enabled)
         fa.addRow(self.chk_ai_first_bypass)
         fa.addRow(self.chk_route_non_admin_vision)
+        fa.addRow(self.chk_use_free_proxy)
+        fa.addRow(self.chk_strict_local_only)
         fa.addRow("Khi mất mạng / lỗi:", self.cmb_offline_policy)
         fa.addRow("Chế độ chọn Model:", self.cmb_ai_routing_mode)
         fa.addRow("Model Gemini chính:", model_row)
@@ -1189,6 +1285,7 @@ class SettingsView(QWidget):
         self.btn_paste_bulk_keys.clicked.connect(self._paste_and_validate_clipboard_keys)
         self.btn_export_encrypted_cfg.clicked.connect(self._export_encrypted_config_bundle)
         self.btn_import_encrypted_cfg.clicked.connect(self._import_encrypted_config_bundle)
+        self.btn_clear_foreign_keys.clicked.connect(self._clear_foreign_dpapi_keys)
         self.btn_api_key_guide.clicked.connect(self._show_api_key_guide)
         self.btn_check_ai.clicked.connect(self._check_gemini_api)
         self.btn_check_all_keys.clicked.connect(lambda: self.start_check_all_keys())
@@ -1252,6 +1349,12 @@ class SettingsView(QWidget):
         self.chk_route_non_admin_vision.setChecked(
             bool(getattr(cfg.ai, "route_non_admin_text_to_vision", False))
         )
+        self.chk_use_free_proxy.setChecked(
+            bool(getattr(cfg.ai, "use_community_free_proxy", True))
+        )
+        self.chk_strict_local_only.setChecked(
+            bool(getattr(cfg.ai, "strict_local_only", False))
+        )
         foreign_cnt = int(getattr(cfg, "undecryptable_key_count", 0) or 0)
         if foreign_cnt > 0:
             self.lbl_dpapi_foreign_warning.setText(
@@ -1260,8 +1363,11 @@ class SettingsView(QWidget):
                 "Hãy bấm '🔓 Nhập cấu hình USB (Master Password)...' hoặc dán thêm Key cho máy này."
             )
             self.lbl_dpapi_foreign_warning.setVisible(True)
+            self.btn_clear_foreign_keys.setText(f"🗑 Xóa {foreign_cnt} key máy khác")
+            self.btn_clear_foreign_keys.setVisible(True)
         else:
             self.lbl_dpapi_foreign_warning.setVisible(False)
+            self.btn_clear_foreign_keys.setVisible(False)
         idx_off = self.cmb_offline_policy.findData(
             getattr(cfg.ai, "offline_policy", OFFLINE_POLICY_DEFER_AI)
         )
@@ -1449,11 +1555,57 @@ class SettingsView(QWidget):
         row = self.tbl_providers.currentRow()
         if not (0 <= row < len(self._provider_entries)):
             return
+        target_ent = self._provider_entries[row]
+        cfg = self.settings_service.get_config()
+        foreign_for_pid = list(cfg.ai._foreign_provider_key_blobs.get(target_ent.id, []))
+        drop_foreign = False
+        if foreign_for_pid:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("Provider có key của máy tính khác")
+            box.setText(
+                f"Provider '{target_ent.name}' đang chứa {len(foreign_for_pid)} API Key "
+                "được mã hóa DPAPI từ máy tính khác.\n\n"
+                "Bạn muốn giữ lại các key máy cũ trong config.json (khuyên dùng cho USB Portable) "
+                "hay xóa vĩnh viễn?"
+            )
+            btn_keep = box.addButton("Giữ lại cho máy khác (Mặc định)", QMessageBox.ButtonRole.AcceptRole)
+            btn_purge = box.addButton("Xóa vĩnh viễn", QMessageBox.ButtonRole.DestructiveRole)
+            btn_cancel = box.addButton("Hủy", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_keep)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is btn_cancel:
+                return
+            drop_foreign = clicked is btn_purge
+
         removed = self._provider_entries.pop(row)
+        if drop_foreign:
+            cfg.ai._foreign_provider_key_blobs.pop(removed.id, None)
         self._persist_providers_to_config()
         self._reload_providers_table()
         self.lbl_provider_status.setStyleSheet("color: #475569;")
         self.lbl_provider_status.setText(f"Đã gỡ Provider '{removed.name}' khỏi chuỗi dự phòng.")
+        self.settings_saved.emit()
+
+    def _clear_foreign_dpapi_keys(self) -> None:
+        cfg = self.settings_service.get_config()
+        cnt = cfg.undecryptable_key_count
+        if cnt <= 0:
+            return
+        reply = QMessageBox.warning(
+            self,
+            "Xác nhận xóa key của máy khác",
+            f"Bạn có chắc muốn xóa vĩnh viễn {cnt} API Key được mã hóa DPAPI từ máy tính cũ?\n"
+            "Khi cắm USB về lại máy cũ, các key này sẽ không còn tự khôi phục nữa.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        cfg.clear_foreign_secret_blobs()
+        self.settings_service.save_config()
+        self.reload()
         self.settings_saved.emit()
 
     def _test_selected_provider(self) -> None:
@@ -1505,15 +1657,37 @@ class SettingsView(QWidget):
         self.lbl_ai_status.setStyleSheet("color: #1B5E9E; font-weight: 600;")
         self.lbl_ai_status.setText("Đang tách key & kiểm tra kết nối trực tiếp từ Clipboard...")
 
+        # C4: only validate keys in background (save=False, apply_to_config=False); mutate & save strictly on UI thread
         def _work() -> BulkKeyImportResult:
             return self.settings_service.bulk_import_clipboard_keys(
-                raw_text, validate_live=True, save=True, timeout_seconds=15
+                raw_text, validate_live=True, save=False, apply_to_config=False, timeout_seconds=15
             )
 
         def _on_done(res: BulkKeyImportResult) -> None:
             self.btn_paste_bulk_keys.setEnabled(True)
             self.btn_paste_bulk_keys.setText("📋 Dán & Kiểm tra hàng loạt từ Clipboard")
             cfg_now = self.settings_service.get_config()
+            if res.total_added > 0:
+                entries_now = cfg_now.ai.get_provider_entries()
+                by_id = {e.id: e for e in entries_now}
+                for pid, keys in res.added_by_provider.items():
+                    if not keys:
+                        continue
+                    if pid == "gemini":
+                        cfg_now.ai.api_keys = parse_api_keys([*cfg_now.ai.api_keys, *keys])
+                    else:
+                        if pid in by_id:
+                            ent = by_id[pid]
+                            ent.api_keys = parse_api_keys([*ent.api_keys, *keys])
+                            ent.enabled = True
+                        else:
+                            ent = make_provider_from_preset(pid, api_keys=list(keys), enabled=True)
+                            by_id[pid] = ent
+                            entries_now.append(ent)
+                cfg_now.ai.enabled = True
+                cfg_now.ai.set_provider_entries(entries_now)
+                self.settings_service.save_config()
+                res.saved = True
             self.txt_ai_keys.setPlainText("\n".join(cfg_now.ai.api_keys))
             self._provider_entries = cfg_now.ai.get_provider_entries()
             self._reload_providers_table()
@@ -1834,17 +2008,26 @@ class SettingsView(QWidget):
         self.btn_export_encrypted_cfg.setEnabled(False)
         self.btn_import_encrypted_cfg.setEnabled(False)
 
+        foreign_cnt = int(self.settings_service.get_config().undecryptable_key_count)
+
         def _work() -> Path:
             return self.settings_service.export_encrypted_config(dest_path, password)
 
         def _on_done(saved_path: Path) -> None:
             self.btn_export_encrypted_cfg.setEnabled(True)
             self.btn_import_encrypted_cfg.setEnabled(True)
+            warn_note = (
+                f"\n\n⚠ Lưu ý: Có {foreign_cnt} key DPAPI thuộc máy tính khác không thể giải mã "
+                "trên máy này nên không nằm trong tệp xuất (hãy xuất từ máy gốc)."
+                if foreign_cnt > 0
+                else ""
+            )
             QMessageBox.information(
                 self,
                 "Xuất cấu hình mã hóa thành công",
                 f"Đã mã hóa AES-256-GCM và xuất cấu hình tại:\n{saved_path}\n\n"
-                "Bạn có thể chép tệp này sang máy tính khác và nhập lại bằng Master Password.",
+                "Bạn có thể chép tệp này sang máy tính khác và nhập lại bằng Master Password."
+                + warn_note,
             )
 
         def _on_err(err_msg: str) -> None:
@@ -1869,6 +2052,26 @@ class SettingsView(QWidget):
             return
         password = dlg.password()
         overwrite = dlg.overwrite_mode()
+        confirmed_destroy = False
+        if overwrite:
+            cfg_cur = self.settings_service.get_config()
+            local_n = len(cfg_cur.ai.api_keys) + sum(
+                len(p.api_keys) for p in cfg_cur.ai.get_provider_entries()
+            )
+            foreign_n = int(cfg_cur.undecryptable_key_count)
+            if local_n > 0 or foreign_n > 0:
+                reply = QMessageBox.warning(
+                    self,
+                    "Xác nhận ghi đè cấu hình AI",
+                    f"Chế độ Ghi đè sẽ xóa {local_n} key cục bộ và {foreign_n} key của máy khác "
+                    "trên máy này trước khi nạp tệp mới.\n\nBạn có chắc muốn tiếp tục?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return
+                confirmed_destroy = True
+
         src_path = Path(src_str)
         self.btn_export_encrypted_cfg.setEnabled(False)
         self.btn_import_encrypted_cfg.setEnabled(False)
@@ -1878,6 +2081,7 @@ class SettingsView(QWidget):
                 src_path,
                 password,
                 overwrite=overwrite,
+                confirmed_destroy=confirmed_destroy,
             )
 
         def _on_done(summary: dict[str, int]) -> None:
@@ -1944,11 +2148,11 @@ class SettingsView(QWidget):
                 it.setText(val)
             it.setToolTip(val)
             if c == 2:
-                if ent.status == STATUS_READY:
+                if ent.status in (STATUS_READY, STATUS_READY_VISION, STATUS_PROXY_READY):
                     it.setForeground(Qt.GlobalColor.darkGreen)
-                elif ent.status == STATUS_RATE_LIMITED:
+                elif ent.status in (STATUS_RATE_LIMITED, STATUS_READY_TEXT_ONLY):
                     it.setForeground(Qt.GlobalColor.darkYellow)
-                elif ent.status == STATUS_ERROR:
+                elif ent.status in (STATUS_ERROR, STATUS_BILLING_REQUIRED):
                     it.setForeground(Qt.GlobalColor.red)
 
     def _reset_quota_counters(self) -> None:
@@ -2148,6 +2352,8 @@ class SettingsView(QWidget):
         cfg.ai.enabled = self.chk_ai_enabled.isChecked()
         cfg.ai.ai_first_bypass = self.chk_ai_first_bypass.isChecked()
         cfg.ai.route_non_admin_text_to_vision = self.chk_route_non_admin_vision.isChecked()
+        cfg.ai.use_community_free_proxy = self.chk_use_free_proxy.isChecked()
+        cfg.ai.strict_local_only = self.chk_strict_local_only.isChecked()
         cfg.ai.offline_policy = str(
             self.cmb_offline_policy.currentData() or OFFLINE_POLICY_DEFER_AI
         )

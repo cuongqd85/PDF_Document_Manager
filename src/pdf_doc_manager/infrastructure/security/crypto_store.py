@@ -353,7 +353,7 @@ def load_secret_list(
             continue
         try:
             plain = dpapi_unprotect_str(cleaned).strip()
-        except DpapiForeignBlobError:
+        except DpapiError:
             if cleaned not in seen_foreign:
                 seen_foreign.add(cleaned)
                 out.foreign_blobs.append(cleaned)
@@ -660,6 +660,13 @@ def validate_decrypted_bundle_payload(payload: object) -> dict[str, Any]:
             not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)
         ):
             raise PdmcfgAuthError("Danh sách API Key trong tệp không hợp lệ.")
+        proxy_url = ai_block.get("proxy_url")
+        if proxy_url is not None and (
+            not isinstance(proxy_url, str) or not is_allowed_provider_base_url(proxy_url)
+        ):
+            raise PdmcfgAuthError(
+                f"Proxy URL không hợp lệ hoặc bị chặn SSRF: {proxy_url!r}"
+            )
         providers = ai_block.get("providers")
         if providers is not None:
             if not isinstance(providers, list):
@@ -686,7 +693,7 @@ def encrypt_config_bundle(
     payload: dict[str, Any],
     master_password: str,
     *,
-    app_version: str = "1.3.2",
+    app_version: str = "1.4.0",
     iterations: int = DEFAULT_ITER,
 ) -> bytes:
     """Serialize & encrypt a portable configuration payload into UTF-8 ``.pdmcfg`` JSON bytes."""

@@ -18,6 +18,7 @@ from pdf_doc_manager.application.main_doc_ocr_orchestrator import (
 from pdf_doc_manager.config import AiConfig, OcrConfig
 from pdf_doc_manager.constants import (
     AI_STATUS_COMPLETED,
+    AI_STATUS_FAILED,
     AI_STATUS_OCR_FALLBACK,
     AI_STATUS_PENDING,
     EXTRACTION_PIPELINE_VERSION,
@@ -65,6 +66,7 @@ from pdf_doc_manager.infrastructure.db.repositories import (
 )
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     GeminiApiError,
+    GeminiRateLimitError,
     GeminiVisionClient,
     build_extraction_result_from_ai_payload,
     build_header_footer_composite_jpeg,
@@ -73,6 +75,17 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
 from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
     MultiProviderAiClient,
 )
+from pdf_doc_manager.infrastructure.ai.proxy_vision_client import ProxyQuotaError
+from pdf_doc_manager.infrastructure.ai.scan_image_optimizer import (
+    build_optimized_scan_jpeg,
+    build_stage2_header_zoom_jpeg,
+)
+from pdf_doc_manager.infrastructure.ai.weighted_scheduler import (
+    AllSlotsCoolingDown,
+    AttemptBudget,
+    PermanentAiError,
+)
+from pdf_doc_manager.infrastructure.security.secret_scrubber import scrub_secret_text
 from pdf_doc_manager.infrastructure.extraction.date_parser import extract_issue_date
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     extract_blank_doc_number_suffix,
@@ -82,7 +95,9 @@ from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
 from pdf_doc_manager.infrastructure.extraction.header_field_gate import (
     Tier1Verdict,
     evaluate_native_header_fields,
+    evaluate_stage1_needs_header_zoom,
     has_nd30_header_markers,
+    merge_stage2_header_result,
     overlaps_header_field_lines,
 )
 from pdf_doc_manager.infrastructure.extraction.doc_type_classifier import (
@@ -352,7 +367,18 @@ class ExtractionService:
         if donor_meta.get(META_PIPELINE_VERSION_KEY) != EXTRACTION_PIPELINE_VERSION:
             return None
         if ai_requested:
-            donor_used_ai = str(donor.ocr_engine or "").startswith("gemini:")
+            donor_engine = str(donor.ocr_engine or "").strip().lower()
+            donor_used_ai = donor_engine.startswith(
+                (
+                    "gemini:",
+                    "groq:",
+                    "mistral:",
+                    "openrouter:",
+                    "ollama:",
+                    "openai_compatible:",
+                    "proxy:",
+                )
+            )
             donor_is_non_admin = donor.review_status == ReviewStatus.SKIPPED_NON_TEXT
             donor_clean_text = (
                 donor.pdf_type == PdfType.TEXT
@@ -895,24 +921,37 @@ class ExtractionService:
             page_count,
             pages=existing_pages,
         )
-        jpeg_bytes = build_header_footer_composite_jpeg(
+        jpeg_bytes = build_optimized_scan_jpeg(
             pdf_engine,
             file_path,
             page_count,
             dpi=ai_config.render_dpi,
             header_ratio=ai_config.header_crop_ratio,
             footer_ratio=ai_config.footer_crop_ratio,
-            max_width_px=ai_config.max_width_px,
+            max_width_px=min(1024, int(ai_config.max_width_px or 1024)),
             footer_page_number=footer_page_num,
             pages=existing_pages,
             jpeg_quality=int(getattr(ai_config, "jpeg_quality", 78) or 78),
         )
-        payload = client.extract_metadata_from_image(
-            jpeg_bytes,
-            file_name=doc.file_name,
-            page_count=page_count,
-            cancellation_token=cancellation_token,
-        )
+        try:
+            payload = client.extract_metadata_from_image(
+                jpeg_bytes,
+                file_name=doc.file_name,
+                page_count=page_count,
+                stage=1,
+                doc_id=doc.id,
+                cancellation_token=cancellation_token,
+            )
+        except TypeError:
+            payload = client.extract_metadata_from_image(
+                jpeg_bytes,
+                file_name=doc.file_name,
+                page_count=page_count,
+                cancellation_token=cancellation_token,
+            )
+        actual_provider = getattr(client, "last_used_provider", None) or "gemini"
+        actual_model = getattr(client, "last_used_model", None) or ai_config.model
+
         if _preloaded_context is not None:
             folder, projects, aliases_by_project = _preloaded_context
         else:
@@ -937,6 +976,90 @@ class ExtractionService:
             locked_project_id=locked_project_id,
             locked_fields=locked_set,
         )
+
+        # Stage 2: 240-DPI Header Zoom (max_escalations=1, A9) when Stage 1 fails header gate
+        stage2_applied = False
+        proxy_client = getattr(client, "proxy_client", None)
+        proxy_rem = getattr(proxy_client, "last_daily_remaining", None)
+        allow_stage2 = (
+            bool(getattr(ai_config, "stage2_header_zoom_enabled", True))
+            and not (str(actual_provider).startswith("proxy") and proxy_rem is not None and proxy_rem <= 3)
+            and not (
+                cancellation_token is not None
+                and (
+                    getattr(cancellation_token, "should_stop", lambda: False)()
+                    or cancellation_token.is_cancelled()
+                )
+            )
+        )
+        if allow_stage2:
+            needs_zoom, zoom_reasons = evaluate_stage1_needs_header_zoom(result)
+            if needs_zoom:
+                try:
+                    zoom_bytes = build_stage2_header_zoom_jpeg(
+                        pdf_engine,
+                        file_path,
+                        dpi=240,
+                        header_ratio=max(0.35, float(getattr(ai_config, "header_crop_ratio", 0.35))),
+                    )
+                    stage2_budget = AttemptBudget(
+                        max_attempts=2,
+                        deadline=time.monotonic() + 30.0,
+                    )
+                    try:
+                        payload2 = client.extract_metadata_from_image(
+                            zoom_bytes,
+                            file_name=doc.file_name,
+                            page_count=page_count,
+                            stage=2,
+                            doc_id=doc.id,
+                            budget=stage2_budget,
+                            cancellation_token=cancellation_token,
+                        )
+                    except TypeError:
+                        payload2 = client.extract_metadata_from_image(
+                            zoom_bytes,
+                            file_name=doc.file_name,
+                            page_count=page_count,
+                            cancellation_token=cancellation_token,
+                        )
+                    result2 = build_extraction_result_from_ai_payload(
+                        payload2,
+                        file_path=file_path,
+                        page_count=page_count,
+                        scorer=self.pipeline.scorer,
+                        projects=projects,
+                        aliases_by_project=aliases_by_project,
+                        folder_context=folder,
+                        locked_project_id=locked_project_id,
+                        locked_fields=locked_set,
+                    )
+                    result = merge_stage2_header_result(
+                        result, result2, locked_set=locked_set
+                    )
+                    stage2_applied = True
+                    s2_prov = getattr(client, "last_used_provider", None) or actual_provider
+                    s2_mod = getattr(client, "last_used_model", None) or actual_model
+                    logger.info(
+                        "Stage 2 Header 240-DPI hoàn tất cho doc #%d (%s, reasons=%s) qua %s:%s",
+                        doc.id,
+                        doc.file_name,
+                        zoom_reasons,
+                        s2_prov,
+                        s2_mod,
+                    )
+                except Exception as exc:
+                    # A9: Stage 2 error NEVER triggers PENDING_AI; keep valid Stage 1 result cleanly
+                    warn_codes = list(getattr(result, "warning_codes", []) or [])
+                    if "STAGE2_ZOOM_SKIPPED" not in warn_codes:
+                        warn_codes.append("STAGE2_ZOOM_SKIPPED")
+                    result.warning_codes = warn_codes
+                    logger.debug(
+                        "Bỏ qua Stage 2 Header Zoom cho doc #%d (%s), giữ kết quả Stage 1: %s",
+                        doc.id,
+                        doc.file_name,
+                        scrub_secret_text(str(exc))[:180],
+                    )
 
         # AI + Red-Stamp Synergy (skipped when v1.3.0 ai_first_bypass=True so scanned PDFs never touch Tesseract)
         if (
@@ -1012,7 +1135,7 @@ class ExtractionService:
         self._apply_result_to_document(doc, result, locked_set)
         doc.needs_ocr = False
         doc.ai_status = AI_STATUS_COMPLETED
-        doc.ocr_engine = f"gemini:{ai_config.model}"
+        doc.ocr_engine = f"{actual_provider}:{actual_model}" + ("+zoom" if stage2_applied else "")
         doc.processing_ms = int((time.perf_counter() - started) * 1000)
         doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
         doc.pdf_metadata[META_EXTRACTED_SHA256_KEY] = doc.sha256
@@ -1025,7 +1148,7 @@ class ExtractionService:
             document_id=doc.id,
             field_name="ALL_EXTRACTED_FIELDS",
             action_type=AuditActionType.EXTRACT,
-            new_value=f"status={doc.review_status.value}, model={ai_config.model}, conf={doc.overall_confidence:.2f}",
+            new_value=f"status={doc.review_status.value}, engine={doc.ocr_engine}, conf={doc.overall_confidence:.2f}",
             changed_by="SYSTEM",
             reason=audit_reason,
         )
@@ -1165,9 +1288,15 @@ class ExtractionService:
         if ai_enabled and ocr_mode != OcrMode.FORCE_ALL and doc.file_sync_state == FileSyncState.READY and Path(doc.file_path).is_file():
             existing_pages = self.doc_repo.get_pages(document_id)
             verdict, _tier1_reasons = self._evaluate_tier1(doc, existing_pages, shared_pdf)
+            # Proxy Quota Shield: only route NON_ADMIN_NATIVE to Vision when user has BYOK or local provider
+            proxy_only_mode = bool(
+                active_ai_cfg is not None
+                and not active_ai_cfg.has_personal_or_local_provider()
+                and active_ai_cfg.has_proxy_ready()
+            )
             route_non_admin = bool(
                 getattr(active_ai_cfg, "route_non_admin_text_to_vision", False)
-            )
+            ) and not proxy_only_mode
             needs_ai = verdict in (
                 Tier1Verdict.REJECT,
                 Tier1Verdict.NEEDS_HEADER_RECOVERY,
@@ -1196,22 +1325,54 @@ class ExtractionService:
                         ocr_config=cfg,
                         ocr_engine=ocr_engine,
                         cancellation_token=cancellation_token,
-                        audit_reason=f"Tier 2 smart Gemini Vision AI extraction ({eff_ai_cfg.model})",
+                        audit_reason=f"Tier 2 smart Vision AI extraction ({eff_ai_cfg.model})",
                         auto_link_references=auto_link_references,
                         _preloaded_context=_preloaded_context,
                     )
                     return ai_result, None
+                except PermanentAiError as exc:
+                    safe_msg = scrub_secret_text(str(exc))[:400]
+                    doc.ai_status = AI_STATUS_FAILED
+                    doc.review_status = ReviewStatus.NEEDS_REVIEW
+                    reasons = list(doc.review_reasons)
+                    if "PERMANENT_AI_ERROR" not in reasons:
+                        reasons.append("PERMANENT_AI_ERROR")
+                    doc.review_reasons = reasons
+                    doc.last_error_message = safe_msg
+                    self.doc_repo.upsert_document(doc, pages=None, sync_fts=True)
+                    logger.warning(
+                        "Lỗi vĩnh viễn khi trích xuất AI doc #%d (%s) — không đưa vào PENDING_AI: %s",
+                        document_id,
+                        doc.file_name,
+                        safe_msg,
+                    )
+                    ai_failed_for_ocr_fallback = True
                 except GeminiApiError as exc:
+                    safe_msg = scrub_secret_text(str(exc))[:400]
                     if eff_offline_policy == OFFLINE_POLICY_DEFER_AI:
                         from pdf_doc_manager.application.network_watcher import (
+                            AiErrorClass,
                             AiPendingQueueManager,
+                            _utc_future_iso,
+                            next_not_before_seconds,
                         )
 
+                        is_quota = isinstance(
+                            exc, (AllSlotsCoolingDown, ProxyQuotaError, GeminiRateLimitError)
+                        )
+                        err_cls = AiErrorClass.QUOTA if is_quota else AiErrorClass.OFFLINE
+                        ready_in = getattr(exc, "earliest_ready_in", None) or getattr(exc, "retry_after", None)
+                        not_before = (
+                            _utc_future_iso(next_not_before_seconds(err_cls, 0, ready_in))
+                            if is_quota
+                            else None
+                        )
                         logger.warning(
-                            "Gemini Vision AI mất mạng/lỗi API cho doc #%d (%s): %s -> đưa vào Hàng đợi Chờ AI (PENDING_AI, hoãn đổi tên & xếp thư mục).",
+                            "Vision AI %s cho doc #%d (%s): %s -> đưa vào Hàng đợi Chờ AI (PENDING_AI).",
+                            err_cls.value,
                             document_id,
                             doc.file_name,
-                            exc,
+                            safe_msg,
                         )
                         doc.ai_status = AI_STATUS_PENDING
                         doc.review_status = ReviewStatus.NEEDS_REVIEW
@@ -1219,12 +1380,14 @@ class ExtractionService:
                         if "PENDING_AI_OFFLINE" not in reasons:
                             reasons.append("PENDING_AI_OFFLINE")
                         doc.review_reasons = reasons
-                        doc.last_error_message = str(exc)[:400]
+                        doc.last_error_message = safe_msg
                         self.doc_repo.upsert_document(doc, pages=None, sync_fts=True)
                         AiPendingQueueManager(self.db).enqueue_document(
                             document_id,
-                            reason="OFFLINE",
-                            last_error=str(exc)[:400],
+                            reason=err_cls.value,
+                            reason_class=err_cls.value,
+                            not_before_utc=not_before,
+                            last_error=safe_msg,
                             defer_auto_rename=True,
                             defer_auto_filing=True,
                         )
@@ -1238,18 +1401,18 @@ class ExtractionService:
                         )
                     ai_failed_for_ocr_fallback = True
                     logger.warning(
-                        "Gemini Vision AI lỗi/mất mạng cho doc #%d (%s): %s -> fallback tự động sang Tesseract Offline.",
+                        "Vision AI lỗi/mất mạng cho doc #%d (%s): %s -> fallback tự động sang OCR Offline.",
                         document_id,
                         doc.file_name,
-                        exc,
+                        safe_msg,
                     )
                 except Exception as exc:
                     ai_failed_for_ocr_fallback = True
                     logger.warning(
-                        "Gemini Vision AI fallback cho doc #%d (%s): %s",
+                        "Vision AI fallback cho doc #%d (%s): %s",
                         document_id,
                         doc.file_name,
-                        exc,
+                        scrub_secret_text(str(exc))[:300],
                     )
 
         shared_ocr = ocr_engine or OcrEngineFactory.create(cfg)

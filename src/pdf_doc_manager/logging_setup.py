@@ -10,6 +10,11 @@ from typing import Any
 
 from pdf_doc_manager.config import AppConfig
 from pdf_doc_manager.constants import APP_NAME, APP_VERSION
+from pdf_doc_manager.infrastructure.security.secret_scrubber import (
+    RedactingFormatter,
+    install_log_redaction,
+    scrub_secret_text,
+)
 
 ROOT_LOGGER_NAME = "pdf_doc_manager"
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
@@ -37,7 +42,9 @@ def setup_logging(config: AppConfig) -> logging.Logger:
     logger.setLevel(level)
     logger.propagate = False
 
-    formatter = logging.Formatter(fmt=LOG_FORMAT, datefmt=DATE_FORMAT)
+    formatter = RedactingFormatter(
+        logging.Formatter(fmt=LOG_FORMAT, datefmt=DATE_FORMAT)
+    )
 
     app_handler = RotatingFileHandler(
         filename=config.paths.app_log_path,
@@ -70,6 +77,7 @@ def setup_logging(config: AppConfig) -> logging.Logger:
         console_handler.setFormatter(formatter)
         logger.addHandler(console_handler)
 
+    install_log_redaction([logger])
     return logger
 
 
@@ -93,11 +101,14 @@ def install_exception_hooks(logger: logging.Logger) -> None:
         if issubclass(exc_type, KeyboardInterrupt):
             prev_sys_hook(exc_type, exc_value, exc_traceback)
             return
+        install_log_redaction([logger])
         logger.critical(
-            "Lỗi không mong muốn (unhandled exception)",
+            "Lỗi không mong muốn (unhandled exception): %s",
+            scrub_secret_text(f"{exc_type.__name__}: {exc_value}"),
             exc_info=(exc_type, exc_value, exc_traceback),
         )
-        prev_sys_hook(exc_type, exc_value, exc_traceback)
+        if prev_sys_hook is not sys.__excepthook__:
+            prev_sys_hook(exc_type, exc_value, exc_traceback)
 
     def _threading_excepthook(args: Any) -> None:
         exc_type = getattr(args, "exc_type", Exception)
@@ -109,12 +120,14 @@ def install_exception_hooks(logger: logging.Logger) -> None:
             return
         thread_obj = getattr(args, "thread", None)
         thread_name = getattr(thread_obj, "name", "unknown")
+        install_log_redaction([logger])
         logger.critical(
-            "Lỗi không mong muốn trong luồng nền '%s'",
+            "Lỗi không mong muốn trong luồng nền '%s': %s",
             thread_name,
+            scrub_secret_text(f"{getattr(exc_type, '__name__', 'Error')}: {exc_value}"),
             exc_info=(exc_type, exc_value, exc_traceback),
         )
-        if callable(prev_thread_hook):
+        if prev_thread_hook not in (None, getattr(threading, "__excepthook__", None)):
             prev_thread_hook(args)
 
     sys.excepthook = _sys_excepthook

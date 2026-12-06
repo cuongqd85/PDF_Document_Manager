@@ -108,12 +108,14 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
         "gemini-2.5-flash-lite",
         "gemini-flash-latest",
         "gemini-2.5-flash",
+        "gemma-3-27b-it",
     )
     assert build_model_fallback_chain("gemini-flash-lite-latest") == [
         "gemini-flash-lite-latest",
         "gemini-2.5-flash-lite",
         "gemini-flash-latest",
         "gemini-2.5-flash",
+        "gemma-3-27b-it",
     ]
 
     called_urls: list[str] = []
@@ -450,7 +452,7 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
     initialized_db: DatabaseManager,
 ) -> None:
     # Version & pyproject consistency
-    assert APP_VERSION == "1.3.2"
+    assert APP_VERSION == "1.4.0"
     assert APP_COPYRIGHT_FULL == "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
     assert DONATE_ACCOUNT_OWNER == "NGUYỄN HOÀNG CƯỜNG"
     assert DONATE_ACCOUNT_NUMBER == "PSP2632619700000020"
@@ -458,9 +460,9 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
 
     repo_root = Path(__file__).resolve().parents[2]
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "1.3.2"
+    assert pyproject["project"]["version"] == "1.4.0"
     donate_txt = (repo_root / "GIOI_THIEU_VA_UNG_HO.txt").read_text(encoding="utf-8")
-    assert "v1.3.2" in donate_txt
+    assert "v1.4.0" in donate_txt
     assert "NGUYỄN HOÀNG CƯỜNG" in donate_txt
     assert "PSP2632619700000020" in donate_txt
 
@@ -489,7 +491,7 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
     win.show()
     qtbot.waitUntil(lambda: not win.is_ui_loading(), timeout=5000)
 
-    assert win.windowTitle() == f"{APP_NAME} v1.3.2"
+    assert win.windowTitle() == f"{APP_NAME} v1.4.0"
     tbl = win.dashboard_view.tbl_recent_jobs
     assert tbl.rowCount() >= 1
     assert tbl.item(0, 2).text().startswith("2026-12-03 ")

@@ -1,6 +1,6 @@
 # UTF-8
 #
-# PyInstaller Windows VersionInfo for PDF Document Manager v1.3.2
+# PyInstaller Windows VersionInfo for PDF Document Manager v1.4.0
 VSVersionInfo(
   ffi=FixedFileInfo(
     filevers=(1, 3, 2, 0),
@@ -20,12 +20,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'Nguyễn Hoàng Cường'),
             StringStruct('FileDescription', 'PDF Document Manager - Quản lý & Trích xuất văn bản PDF'),
-            StringStruct('FileVersion', '1.3.2'),
+            StringStruct('FileVersion', '1.4.0'),
             StringStruct('InternalName', 'PDFDocumentManager'),
             StringStruct('LegalCopyright', 'Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.'),
             StringStruct('OriginalFilename', 'PDFDocumentManager.exe'),
             StringStruct('ProductName', 'PDF Document Manager'),
-            StringStruct('ProductVersion', '1.3.2'),
+            StringStruct('ProductVersion', '1.4.0'),
           ]
         )
       ]

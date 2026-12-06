@@ -1,0 +1,29 @@
+name = "pdm-free-vision-proxy"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# BẢO MẬT: TUYỆT ĐỐI KHÔNG đưa API Key hoặc IP_HASH_PEPPER vào mục [vars] này!
+# Sử dụng `wrangler secret put <TEN_BIEN>` để lưu toàn bộ khóa bí mật.
+[vars]
+DAILY_CLIENT_LIMIT = "50"
+RPM_CLIENT_LIMIT = "8"
+DAILY_IP_LIMIT = "300"
+RPM_IP_LIMIT = "24"
+# Công thức khuyến nghị (B9): GLOBAL_DAILY_LIMIT = floor(0.8 * tổng RPD của các upstream key trong Secrets)
+GLOBAL_DAILY_LIMIT = "2000"
+MAX_BODY_BYTES = "262144"
+MAX_B64_CHARS = "240000"
+UPSTREAM_TIMEOUT_MS = "25000"
+TOTAL_DEADLINE_MS = "45000"
+MAX_REFUNDS_PER_IP = "5"
+
+[durable_objects]
+bindings = [
+  { name = "QUOTA_LIMITER", class_name = "QuotaLimiterDO" }
+]
+
+# SQLite-backed Durable Objects (hoạt động 100% trên gói Cloudflare Workers Free!)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["QuotaLimiterDO"]
