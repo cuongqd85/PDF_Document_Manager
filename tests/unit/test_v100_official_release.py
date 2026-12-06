@@ -108,6 +108,8 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
         "gemini-2.5-flash-lite",
         "gemini-flash-latest",
         "gemini-2.5-flash",
+        "gemini-3.8-flash-lite",
+        "gemini-3.5-flash-lite",
         "gemma-3-27b-it",
     )
     assert build_model_fallback_chain("gemini-flash-lite-latest") == [
@@ -115,6 +117,8 @@ def test_v100_gemini_503_and_429_retries_then_model_fallback() -> None:
         "gemini-2.5-flash-lite",
         "gemini-flash-latest",
         "gemini-2.5-flash",
+        "gemini-3.8-flash-lite",
+        "gemini-3.5-flash-lite",
         "gemma-3-27b-it",
     ]
 

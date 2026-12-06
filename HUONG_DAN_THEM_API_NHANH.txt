@@ -1,46 +1,70 @@
 ======================================================================
-PDF DOCUMENT MANAGER v1.3.1 (SLIM PORTABLE) — HƯỚNG DẪN LẤY API KEY NHANH
+PDF DOCUMENT MANAGER v1.4.0 (SLIM PORTABLE) — HƯỚNG DẪN LẤY & NHẬP API KEY NHANH
 Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.
 ======================================================================
 
-Ứng dụng mặc định bật sẵn Universal Multi-Provider AI Hub (`ai.enabled = True`,
-model chính `gemini-flash-lite-latest`, tự dự phòng `gemini-2.5-flash-lite` /
-`gemini-flash-latest` và chuỗi OpenAI-Compatible Provider: Groq, OpenRouter,
-Mistral, DeepSeek, Qwen/DashScope, Ollama Local hoặc Custom Base URL).
+Ứng dụng mặc định bật sẵn Universal Multi-Provider AI Hub (`ai.enabled = True`)
+với kiến trúc **Zero-Key Free Proxy + Weighted Striping Vision Mesh**:
+người dùng mới có thể quét PDF scan bằng AI ngay khi vừa mở app chưa cần tự tạo Key,
+hoặc tự nhập pool API Key cá nhân đa hãng để đạt hạn mức 1.000+ lượt/ngày.
 
 ----------------------------------------------------------------------
-1. LẤY & NHẬP NHANH NHIỀU API KEY TỪ CLIPBOARD (30 GIÂY)
+0. CHẠY NGAY KHÔNG CẦN API KEY (FREE VISION PROXY)
 ----------------------------------------------------------------------
-- Mở tab "CÀI ĐẶT" -> bấm trực tiếp các nút mở trình duyệt mặc định:
-  + Google AI Studio (Gemini — AQ.... / AIzaSy...): https://aistudio.google.com/apikey
-  + Groq Console (gsk_...):                         https://console.groq.com/keys
-  + OpenRouter Keys (sk-or-...):                    https://openrouter.ai/keys
-
-- Mẹo nhân 3–5x hạn mức miễn phí trên Gemini:
-  + Tại Google AI Studio, bấm "Create API key" -> chọn "Create API key in new project"
-    lặp lại ở 3–5 Google Cloud Project riêng biệt.
-  + Có thể copy đồng thời cả key Gemini (`AQ....` / `AIzaSy...`), Groq (`gsk_...`)
-    và OpenRouter (`sk-or-...`) vào Clipboard.
-
-- Quay lại tab "CÀI ĐẶT" -> bấm nút "Dán & Kiểm tra hàng loạt từ Clipboard":
-  + Phần mềm tự động tách toàn bộ key hợp lệ, lọc trùng, kiểm tra kết nối trực tiếp
-    và lưu ngay các key đang hoạt động vào cấu hình.
+- Khi máy chưa nhập API Key cá nhân và chưa bật Ollama Local, lần đầu quét PDF
+  scan ứng dụng hiển thị hộp thoại xác nhận một lần `FreeProxyConsentDialog`:
+  + **Đồng ý tiếp tục (Free Proxy):** Tự động gửi ảnh tối ưu vùng đầu/cuối của
+    PDF scan tới Proxy cộng đồng (`<= 180 KB`/trang, miễn phí tối đa 50 lượt/ngày
+    mỗi bản cài, 300 lượt/ngày mỗi IP văn phòng). Văn bản text sạch, bản vẽ
+    phi hành chính và tệp trùng SHA-256 được lọc bỏ hoàn toàn trước khi gọi Proxy.
+  + **Nhập API Key riêng:** Mở ngay trình hướng dẫn tự nhập key bên dưới.
+  + **Chỉ chạy Offline:** Dùng WinRT / Tesseract 5 OCR hoặc Ollama cục bộ.
+- **Cảnh báo bảo mật:** Không dùng Free Proxy dùng chung cho tài liệu *Mật / Tuyệt mật*.
+  Với hồ sơ mật, hãy bật **"Chế độ Hồ sơ Mật / Nội bộ — Khóa cứng Cloud API"**
+  trong tab **CÀI ĐẶT** để chỉ chạy Offline OCR & Ollama nội bộ (`127.0.0.1:11434`).
 
 ----------------------------------------------------------------------
-2. CHUỖI DỰ PHÒNG ĐA NHÀ CUNG CẤP (MULTI-PROVIDER FALLBACK POOL)
+1. LẤY & NHẬP NHANH NHIỀU API KEY CÁ NHÂN TỪ CLIPBOARD (30 GIÂY)
 ----------------------------------------------------------------------
-- Trong tab "CÀI ĐẶT" -> mục "Chuỗi Dự phòng Đa Nhà cung cấp":
-  + Chọn mẫu 1 chạm (Groq, OpenRouter, Mistral AI, DeepSeek, Qwen / DashScope,
-    Ollama Local, hoặc Custom OpenAI-Compatible) -> bấm "+ Thêm Provider (1-click)".
-  + Dùng nút "Tăng ưu tiên" / "Giảm ưu tiên" và "Kiểm tra kết nối API" cho từng Provider.
-  + Khi Provider ưu tiên cao gặp HTTP 429 / 403 / 503 hoặc timeout, hệ thống tự động
-    xoay vòng Round-Robin các key và chuyển dự phòng sang Provider tiếp theo mà không
-    gián đoạn quá trình quét.
+- Mở tab "CÀI ĐẶT" -> nhóm "Cấu hình AI Hub (v1.4.0)" -> bấm mở trình duyệt:
+  + **Google Gemini** (`AIzaSy...` / `AQ....`):     https://aistudio.google.com/apikey
+    (Mặc định `gemini-flash-lite-latest`, nút **Cập nhật Model (Live)** tự nạp
+    cả `gemini-3.8-flash-lite`, `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`
+    và dự phòng khẩn cấp `gemma-3-27b-it` — hỗ trợ 14.400 lượt miễn phí/ngày).
+  + **Groq** (`gsk_...` — `qwen/qwen3.8-27b`):       https://console.groq.com/keys
+  + **OpenRouter** (`sk-or-...` — `openrouter/free`): https://openrouter.ai/keys
+  + **Mistral AI** (`mistral-small-latest`):        https://console.mistral.ai/api-keys/
+
+- **Các nguồn miễn phí bổ sung (thêm qua mẫu "Custom OpenAI-Compatible"):**
+  + **GitHub Models** (`https://models.github.ai/inference` — dùng GitHub Token,
+    hỗ trợ Vision như `gpt-4o-mini` / `Phi-4-multimodal`).
+  + **NVIDIA NIM** (`https://integrate.api.nvidia.com/v1` — credit miễn phí tại `build.nvidia.com`).
+  + **Ollama Local** (`http://127.0.0.1:11434/v1` — miễn phí không giới hạn với `qwen2.5vl:7b`
+    hoặc `gemma3:4b`; app tự dò ngầm sau 250ms nếu bạn đã bật Ollama trên máy).
+  + **Mẹo nhân 3–5x hạn mức Google Gemini:** Tạo key trên nhiều Google Cloud Project
+    riêng biệt (chọn *"Create API key in new project"*), copy tất cả (có thể trộn
+    lẫn key Gemini, Groq, OpenRouter) vào Clipboard rồi quay lại Cài đặt bấm
+    **"📋 Dán & Kiểm tra hàng loạt từ Clipboard"**.
 
 ----------------------------------------------------------------------
-3. LƯU Ý BẢO MẬT QUAN TRỌNG
+2. PHÂN TẢI ĐAN XEN (WEIGHTED STRIPING) & BẢO VỆ TEXT-ONLY
 ----------------------------------------------------------------------
-- KHÔNG chia sẻ công khai API Key lên nhóm chat, GitHub hoặc chụp ảnh màn hình.
-- Bản đóng gói Slim Portable luôn đảm bảo `portable_data/config.json` sạch hoàn toàn
-  (`api_keys = []`, `providers = []` — 0 rò rỉ key). Key bạn nhập chỉ lưu cục bộ
-  trên máy tại `portable_data\config.json`.
+- Các hãng hỗ trợ đọc ảnh (`VISION_POOL`: Gemini, Groq, OpenRouter, Mistral, Ollama Vision)
+  tự động phân tải đan xen song song (Weighted Striping + xoay vòng Round-Robin các key)
+  và trượt dự phòng sang nhau ngay trong lô khi gặp `429`/timeout.
+- Các hãng chỉ đọc chữ (`TEXT_ONLY_POOL`: DeepSeek, Cerebras...) được tách cứng —
+  app dùng kiểm định **Vision Canary** để tuyệt đối không gửi ảnh scan sang model Text-only.
+- Khi nhập key cá nhân xong, app ưu tiên 100% key cá nhân của bạn và tự động dừng tiêu tốn quota Proxy.
+
+----------------------------------------------------------------------
+3. BẢO MẬT PORTABLE DPAPI (`A -> B -> A`) & CHUYỂN KEY QUA TỆP `.pdmcfg`
+----------------------------------------------------------------------
+- Mọi key lưu trong `portable_data\config.json` được mã hóa bằng **Windows DPAPI**
+  gắn chặt với máy hiện tại và **bị che 100% khỏi mọi file log / thông báo lỗi**.
+- Khi mang USB Portable cắm sang máy B rồi mang lại máy A: key của máy A được giữ
+  nguyên (không bị xóa mất ngay cả khi bạn xóa/đổi provider trên máy B).
+- Để mang toàn bộ Key & cấu hình sang máy Windows mới an toàn: trong **CÀI ĐẶT** dùng
+  chức năng **Xuất cấu hình mã hóa (`.pdmcfg`)** đặt **Master Password**, sau đó **Nhập `.pdmcfg`**
+  trên máy mới (app tự tạo bản sao lưu `.pre-import-*.bak` trước khi ghi đè).
+- Bản đóng gói Slim Portable luôn xuất xưởng với `portable_data/config.json` sạch hoàn toàn
+  (`api_keys = []`, `providers = []` — 0 rò rỉ key).

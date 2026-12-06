@@ -32,6 +32,8 @@ FAST_SCAN_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-2.5-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-flash",
+    "gemini-3.8-flash-lite",
+    "gemini-3.5-flash-lite",
     "gemma-3-27b-it",
 )
 REASONING_GEMINI_MODELS: tuple[str, ...] = (
@@ -45,6 +47,8 @@ SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-2.5-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-flash",
+    "gemini-3.8-flash-lite",
+    "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
     "gemma-3-27b-it",
 )
@@ -57,6 +61,7 @@ CUSTOM_SELECTABLE_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
+    "gemini-3.8-flash-lite",
     "gemini-4-hydrogen",
     "gemini-4-neon",
 )
@@ -65,6 +70,8 @@ CONNECTION_TEST_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-2.5-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-flash",
+    "gemini-3.8-flash-lite",
+    "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
 )
 VERTEX_EXPRESS_FALLBACK_MODELS: tuple[str, ...] = CONNECTION_TEST_FALLBACK_MODELS

@@ -248,6 +248,8 @@ def test_aq_key_authenticates_via_standard_ai_studio_with_model_fallback() -> No
         "gemini-2.5-flash-lite",
         "gemini-flash-latest",
         "gemini-2.5-flash",
+        "gemini-3.8-flash-lite",
+        "gemini-3.5-flash-lite",
         "gemini-3-flash-preview",
     ]
 
