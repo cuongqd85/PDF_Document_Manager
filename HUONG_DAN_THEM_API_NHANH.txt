@@ -9,14 +9,14 @@ người dùng mới có thể quét PDF scan bằng AI ngay khi vừa mở app 
 hoặc tự nhập pool API Key cá nhân đa hãng để đạt hạn mức 1.000+ lượt/ngày.
 
 ----------------------------------------------------------------------
-0. CHẠY NGAY KHÔNG CẦN API KEY (FREE VISION PROXY)
+0. CHẠY NGAY KHÔNG CẦN API KEY (CLOUDFLARE FREE PROXY + WORKERS AI)
 ----------------------------------------------------------------------
 - Khi máy chưa nhập API Key cá nhân và chưa bật Ollama Local, lần đầu quét PDF
   scan ứng dụng hiển thị hộp thoại xác nhận một lần `FreeProxyConsentDialog`:
-  + **Đồng ý tiếp tục (Free Proxy):** Tự động gửi ảnh tối ưu vùng đầu/cuối của
-    PDF scan tới Proxy cộng đồng (`<= 180 KB`/trang, miễn phí tối đa 50 lượt/ngày
-    mỗi bản cài, 300 lượt/ngày mỗi IP văn phòng). Văn bản text sạch, bản vẽ
-    phi hành chính và tệp trùng SHA-256 được lọc bỏ hoàn toàn trước khi gọi Proxy.
+  + **Đồng ý tiếp tục (Free Proxy):** Tự động gửi ảnh nén tối ưu (`<= 180 KB`/trang)
+    tới Proxy cộng đồng (tích hợp sẵn tầng dự phòng Cloudflare Workers AI `10.000`
+    Neurons/ngày), miễn phí tối đa `50` lượt/ngày mỗi bản cài, `300` lượt/ngày mỗi IP.
+    Văn bản text sạch, bản vẽ phi hành chính và tệp trùng `SHA-256` được lọc bỏ hoàn toàn.
   + **Nhập API Key riêng:** Mở ngay trình hướng dẫn tự nhập key bên dưới.
   + **Chỉ chạy Offline:** Dùng WinRT / Tesseract 5 OCR hoặc Ollama cục bộ.
 - **Cảnh báo bảo mật:** Không dùng Free Proxy dùng chung cho tài liệu *Mật / Tuyệt mật*.
@@ -24,40 +24,64 @@ hoặc tự nhập pool API Key cá nhân đa hãng để đạt hạn mức 1.0
   trong tab **CÀI ĐẶT** để chỉ chạy Offline OCR & Ollama nội bộ (`127.0.0.1:11434`).
 
 ----------------------------------------------------------------------
-1. LẤY & NHẬP NHANH NHIỀU API KEY CÁ NHÂN TỪ CLIPBOARD (30 GIÂY)
+1. CÁC DỊCH VỤ MIỄN PHÍ DỄ LẤY TẠI VIỆT NAM (ĐĂNG KÝ BẰNG EMAIL/GMAIL)
 ----------------------------------------------------------------------
-- Mở tab "CÀI ĐẶT" -> nhóm "Cấu hình AI Hub (v1.4.0)" -> bấm mở trình duyệt:
-  + **Google Gemini** (`AIzaSy...` / `AQ....`):     https://aistudio.google.com/apikey
-    (Mặc định `gemini-flash-lite-latest`, nút **Cập nhật Model (Live)** tự nạp
-    cả `gemini-3.8-flash-lite`, `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`
-    và dự phòng khẩn cấp `gemma-3-27b-it` — hỗ trợ 14.400 lượt miễn phí/ngày).
-  + **Groq** (`gsk_...` — `qwen/qwen3.8-27b`):       https://console.groq.com/keys
-  + **OpenRouter** (`sk-or-...` — `openrouter/free`): https://openrouter.ai/keys
-  + **Mistral AI** (`mistral-small-latest`):        https://console.mistral.ai/api-keys/
+Mở tab **CÀI ĐẶT -> Cấu hình AI Hub (v1.4.0)**, copy các Key sau rồi bấm
+**"📋 Dán & Kiểm tra hàng loạt từ Clipboard"**:
 
-- **Các nguồn miễn phí bổ sung (thêm qua mẫu "Custom OpenAI-Compatible"):**
-  + **GitHub Models** (`https://models.github.ai/inference` — dùng GitHub Token,
-    hỗ trợ Vision như `gpt-4o-mini` / `Phi-4-multimodal`).
-  + **NVIDIA NIM** (`https://integrate.api.nvidia.com/v1` — credit miễn phí tại `build.nvidia.com`).
-  + **Ollama Local** (`http://127.0.0.1:11434/v1` — miễn phí không giới hạn với `qwen2.5vl:7b`
-    hoặc `gemma3:4b`; app tự dò ngầm sau 250ms nếu bạn đã bật Ollama trên máy).
-  + **Mẹo nhân 3–5x hạn mức Google Gemini:** Tạo key trên nhiều Google Cloud Project
-    riêng biệt (chọn *"Create API key in new project"*), copy tất cả (có thể trộn
-    lẫn key Gemini, Groq, OpenRouter) vào Clipboard rồi quay lại Cài đặt bấm
-    **"📋 Dán & Kiểm tra hàng loạt từ Clipboard"**.
+1) **Google Gemini** (`AIzaSy...` / `AQ....` — khuyên dùng nhất)
+   - Trang lấy Key: https://aistudio.google.com/apikey
+   - Mặc định `gemini-flash-lite-latest`, nút **Cập nhật Model (Live)** tự nạp
+     cả `gemini-3.8-flash-lite`, `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`
+     và dự phòng khẩn cấp `gemma-3-27b-it` (`14.400` lượt miễn phí/ngày riêng).
+   - **Mẹo nhân 3–5x hạn mức:** Chọn *"Create API key in new project"* trên nhiều
+     Google Cloud Project khác nhau rồi dán toàn bộ vào ô Gemini.
+
+2) **Groq** (`gsk_...` — tốc độ phản hồi ~0,5 giây)
+   - Trang lấy Key: https://console.groq.com/keys
+   - Preset trong app: `qwen/qwen3.8-27b` (Base URL: `https://api.groq.com/openai/v1`).
+
+3) **OpenRouter Free Router** (`sk-or-v1-...` — gom nhiều model miễn phí)
+   - Trang lấy Key: https://openrouter.ai/keys
+   - Preset trong app: `openrouter/free` (tự hậu kiểm để chỉ nhận model hỗ trợ Vision).
+
+4) **Hugging Face Inference Providers** (`hf_...` — đăng ký bằng Email, dùng qua `Custom`)
+   - Trang lấy Token (chọn quyền *Inference Providers*): https://huggingface.co/settings/tokens
+   - Điền vào Preset **Custom OpenAI-Compatible** trong app:
+     + **Base URL:** `https://router.huggingface.co/v1` *(chỉ dùng trong app, không mở trực tiếp bằng trình duyệt)*
+     + **Model:** `Qwen/Qwen2.5-VL-7B-Instruct`
+
+5) **Ollama Local** (Miễn phí không giới hạn trên máy cá nhân & an toàn Hồ sơ Mật)
+   - Tải tại: https://ollama.com (cài model Vision `qwen2.5vl:7b` hoặc `gemma3:4b`).
+   - App tự dò ngầm `http://127.0.0.1:11434/v1` sau `250ms` mà không tốn quota Cloud.
 
 ----------------------------------------------------------------------
-2. PHÂN TẢI ĐAN XEN (WEIGHTED STRIPING) & BẢO VỆ TEXT-ONLY
+2. NGUỒN MỞ RỘNG BỔ SUNG (THÊM QUA PRESET / CUSTOM TRONG APP)
 ----------------------------------------------------------------------
-- Các hãng hỗ trợ đọc ảnh (`VISION_POOL`: Gemini, Groq, OpenRouter, Mistral, Ollama Vision)
+*(Lưu ý: Một số dịch vụ dưới đây có thể yêu cầu xác minh SĐT hoặc credit tùy thời điểm)*
+- **Mistral AI:** Lấy key tại https://console.mistral.ai/api-keys/ (Model `mistral-small-latest`).
+- **GitHub Models:**
+  + Xem catalog: https://github.com/marketplace/models
+  + Tạo Token (`Models: Read`): https://github.com/settings/tokens?type=beta
+  + **Base URL dán vào app:** `https://models.github.ai/inference` | Model: `openai/gpt-4o-mini`
+- **NVIDIA NIM:**
+  + Đăng nhập & bấm **Get API Key** (`nvapi-...`) tại: https://build.nvidia.com
+  + **Base URL dán vào app:** `https://integrate.api.nvidia.com/v1` | Model: `nvidia/nemotron-3.5-super-vl-120b-a12b`
+- **Nguồn chỉ đọc Text (không đọc ảnh scan — tắt tick `Hỗ trợ Vision` trong app):**
+  **DeepSeek** (`api.deepseek.com/v1`), **Cerebras**, **SambaNova** dùng xử lý PDF có text sạch để nhường quota Vision cho file scan.
+
+----------------------------------------------------------------------
+3. PHÂN TẢI ĐAN XEN (WEIGHTED STRIPING) & BẢO VỆ TEXT-ONLY
+----------------------------------------------------------------------
+- Các hãng hỗ trợ đọc ảnh (`VISION_POOL`: Gemini, Groq, OpenRouter, Hugging Face, Mistral, Ollama Vision)
   tự động phân tải đan xen song song (Weighted Striping + xoay vòng Round-Robin các key)
   và trượt dự phòng sang nhau ngay trong lô khi gặp `429`/timeout.
-- Các hãng chỉ đọc chữ (`TEXT_ONLY_POOL`: DeepSeek, Cerebras...) được tách cứng —
-  app dùng kiểm định **Vision Canary** để tuyệt đối không gửi ảnh scan sang model Text-only.
+- Các hãng chỉ đọc chữ (`TEXT_ONLY_POOL`) được tách cứng — app dùng kiểm định
+  **Vision Canary** để tuyệt đối không gửi ảnh scan sang model Text-only.
 - Khi nhập key cá nhân xong, app ưu tiên 100% key cá nhân của bạn và tự động dừng tiêu tốn quota Proxy.
 
 ----------------------------------------------------------------------
-3. BẢO MẬT PORTABLE DPAPI (`A -> B -> A`) & CHUYỂN KEY QUA TỆP `.pdmcfg`
+4. BẢO MẬT PORTABLE DPAPI (`A -> B -> A`) & CHUYỂN KEY QUA TỆP `.pdmcfg`
 ----------------------------------------------------------------------
 - Mọi key lưu trong `portable_data\config.json` được mã hóa bằng **Windows DPAPI**
   gắn chặt với máy hiện tại và **bị che 100% khỏi mọi file log / thông báo lỗi**.

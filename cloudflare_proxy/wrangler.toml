@@ -27,3 +27,7 @@ bindings = [
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["QuotaLimiterDO"]
+
+# Cloudflare Workers AI — 10.000 Neurons/ngày miễn phí vĩnh viễn làm tầng dự phòng cuối (không cần API key ngoài)
+[ai]
+binding = "AI"

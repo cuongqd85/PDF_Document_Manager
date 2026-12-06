@@ -46,8 +46,15 @@ wrangler secret put IP_HASH_PEPPER
 wrangler secret put GROQ_API_KEYS
 wrangler secret put GEMINI_API_KEYS
 wrangler secret put OPENROUTER_API_KEYS
+# Tùy chọn mở rộng thêm nguồn dự phòng miễn phí (nạp biến nào kích hoạt hãng đó):
 wrangler secret put MISTRAL_API_KEYS
+wrangler secret put HF_API_KEYS           # Hugging Face Inference (token hf_...)
+wrangler secret put GITHUB_MODELS_KEYS    # GitHub Models PAT (github_pat_...)
+wrangler secret put NVIDIA_API_KEYS       # NVIDIA NIM (nvapi-...)
 ```
+
+> [!TIP]
+> **Cloudflare Workers AI (`[ai]` — 10.000 Neurons/ngày miễn phí vĩnh viễn):** Đã gắn sẵn binding `AI` trong `wrangler.toml` để tự động làm tầng dự phòng cuối cùng bằng `@cf/meta/llama-3.2-11b-vision-instruct` khi các key ngoài bị hết hạn mức hoặc lỗi mạng — **không cần tạo thêm API key hay xác minh SĐT**.
 
 ### Bước 3: Deploy lên Cloudflare Workers
 ```powershell

@@ -144,6 +144,8 @@ function scrubMessage(text) {
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED]")
     .replace(/gsk_[0-9A-Za-z_-]{16,}/g, "[REDACTED]")
     .replace(/sk-or-[0-9A-Za-z_-]{16,}/g, "[REDACTED]")
+    .replace(/nvapi-[0-9A-Za-z_-]{16,}/g, "[REDACTED]")
+    .replace(/hf_[0-9A-Za-z_-]{16,}/g, "[REDACTED]")
     .replace(/Bearer\s+[^\s"',;]+/gi, "Bearer [REDACTED]")
     .slice(0, 200);
 }
@@ -234,6 +236,30 @@ function buildUpstreamCandidates(env, stage) {
       models: ["mistral-small-latest"],
       makeHeaders: (k) => ({ Authorization: `Bearer ${k}`, "Content-Type": "application/json" }),
     },
+    {
+      id: "huggingface",
+      kind: "openai",
+      keys: parseKeyPool(env.HF_API_KEYS, env.HF_API_KEY, env.HF_TOKEN),
+      url: "https://router.huggingface.co/v1/chat/completions",
+      models: ["Qwen/Qwen2.5-VL-7B-Instruct"],
+      makeHeaders: (k) => ({ Authorization: `Bearer ${k}`, "Content-Type": "application/json" }),
+    },
+    {
+      id: "github_models",
+      kind: "openai",
+      keys: parseKeyPool(env.GITHUB_MODELS_KEYS, env.GITHUB_MODELS_KEY),
+      url: "https://models.github.ai/inference/chat/completions",
+      models: ["openai/gpt-4o-mini"],
+      makeHeaders: (k) => ({ Authorization: `Bearer ${k}`, "Content-Type": "application/json" }),
+    },
+    {
+      id: "nvidia",
+      kind: "openai",
+      keys: parseKeyPool(env.NVIDIA_API_KEYS, env.NVIDIA_API_KEY),
+      url: "https://integrate.api.nvidia.com/v1/chat/completions",
+      models: ["nvidia/nemotron-3.5-super-vl-120b-a12b"],
+      makeHeaders: (k) => ({ Authorization: `Bearer ${k}`, "Content-Type": "application/json" }),
+    },
   ];
 
   const now = Date.now();
@@ -257,6 +283,17 @@ function buildUpstreamCandidates(env, stage) {
       }
     }
   }
+  if (env.AI && typeof env.AI.run === "function") {
+    const cfSlotId = "cf_ai:llama32_vision";
+    if ((isolateCooldowns.get(cfSlotId) || 0) <= now) {
+      candidates.push({
+        slotId: cfSlotId,
+        id: "cloudflare_ai",
+        kind: "cf_ai",
+        model: "@cf/meta/llama-3.2-11b-vision-instruct",
+      });
+    }
+  }
   return candidates;
 }
 
@@ -266,11 +303,59 @@ async function callUpstreams(env, candidates, promptText, dataUrl, mime, imageB6
   let lastCode = "NO_UPSTREAM";
   let clientFault = false;
 
-  for (const up of candidates.slice(0, 6)) {
+  for (const up of candidates.slice(0, 7)) {
     const remaining = deadline - Date.now();
     if (remaining < 3000) {
       lastCode = "UPSTREAM_DEADLINE";
       break;
+    }
+    if (up.kind === "cf_ai") {
+      try {
+        const cfMessages = [
+          { role: "system", content: SYSTEM_PROMPT },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: promptText },
+              { type: "image_url", image_url: { url: dataUrl } },
+            ],
+          },
+        ];
+        const runCfAi = () =>
+          env.AI.run(up.model, {
+            messages: cfMessages,
+            max_tokens: 1024,
+            temperature: 0.0,
+          });
+        let cfRes;
+        try {
+          cfRes = await runCfAi();
+        } catch (cfErr) {
+          const msg = String(cfErr?.message || cfErr || "").toLowerCase();
+          if (msg.includes("agree") || msg.includes("license") || msg.includes("5016")) {
+            await env.AI.run(up.model, { prompt: "agree" });
+            cfRes = await runCfAi();
+          } else {
+            throw cfErr;
+          }
+        }
+        const rawOut = cfRes?.response ?? cfRes?.choices?.[0]?.message?.content ?? "";
+        const content = typeof rawOut === "string" ? rawOut : JSON.stringify(rawOut || "");
+        if (content.trim().length > 0 && content !== "{}") {
+          return {
+            ok: true,
+            provider: up.id,
+            model: up.model,
+            content: content.slice(0, 8000),
+          };
+        }
+        lastCode = "UPSTREAM_EMPTY";
+        isolateCooldowns.set(up.slotId, Date.now() + 15000);
+      } catch (_cfFail) {
+        lastCode = "CF_AI_ERROR";
+        isolateCooldowns.set(up.slotId, Date.now() + 20000);
+      }
+      continue;
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort("timeout"), Math.min(remaining, perTryCap));
