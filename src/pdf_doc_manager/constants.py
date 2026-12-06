@@ -24,7 +24,7 @@ MANUAL_MODEL_ROUTING_LABEL = "Chọn thủ công 1 model cố định"
 
 DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
 # Default Zero-Key Community Free Proxy (Cloudflare Worker Free Tier; overridable via PDM_PROXY_URL / AiConfig.proxy_url)
-DEFAULT_PROXY_URL = "https://pdm-free-vision-proxy.workers.dev/v1"
+DEFAULT_PROXY_URL = "https://pdm-free-vision-proxy.cuongqd.workers.dev/v1"
 # Public free multimodal bucket in Google AI Studio with independent RPD/RPM limits
 GEMMA_FREE_VISION_MODEL = "gemma-3-27b-it"
 FAST_SCAN_GEMINI_MODELS: tuple[str, ...] = (
