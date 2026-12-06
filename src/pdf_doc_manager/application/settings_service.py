@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import tempfile
 import unicodedata
+from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 from pdf_doc_manager.config import (
@@ -13,6 +18,12 @@ from pdf_doc_manager.config import (
     AppConfig,
     OcrConfig,
     parse_api_keys,
+)
+from pdf_doc_manager.constants import APP_VERSION
+from pdf_doc_manager.infrastructure.security.crypto_store import (
+    DEFAULT_ITER,
+    decrypt_config_bundle,
+    encrypt_config_bundle,
 )
 from pdf_doc_manager.domain.models import OcrRuntimeStatus, Project, ProjectAlias
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
@@ -51,6 +62,152 @@ class SettingsService:
 
     def save_config(self) -> None:
         self.config.save()
+
+    def build_portable_export_payload(self) -> dict[str, Any]:
+        """Build portable-safe decrypted payload for `.pdmcfg` export (excludes machine-local paths)."""
+        ai_dict = self.config.ai.to_dict()
+        rename_dict = asdict(self.config.auto_rename)
+        rename_dict["target_dir"] = None
+        return {
+            "ai": ai_dict,
+            "auto_rename": rename_dict,
+            "custom_classification_rules": list(self.config.custom_classification_rules),
+        }
+
+    def export_encrypted_config(
+        self,
+        dest_path: Path,
+        master_password: str,
+        *,
+        iterations: int = DEFAULT_ITER,
+    ) -> Path:
+        """Encrypt portable AI & rules configuration into `.pdmcfg` using Master Password (AES-256-GCM)."""
+        target = Path(dest_path).expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = self.build_portable_export_payload()
+        raw = encrypt_config_bundle(
+            payload,
+            master_password,
+            app_version=APP_VERSION,
+            iterations=iterations,
+        )
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=target.name + ".",
+            suffix=".tmp",
+            dir=str(target.parent),
+        )
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp_name)
+        return target
+
+    def import_encrypted_config(
+        self,
+        src_path: Path,
+        master_password: str,
+        *,
+        overwrite: bool = False,
+    ) -> dict[str, int]:
+        """Decrypt `.pdmcfg` with Master Password, merge or overwrite AI config, and re-bind to local DPAPI."""
+        source = Path(src_path).expanduser().resolve()
+        raw = source.read_bytes()
+        payload = decrypt_config_bundle(raw, master_password)
+
+        ai_in = payload.get("ai")
+        added_keys = 0
+        added_providers = 0
+        if isinstance(ai_in, dict):
+            incoming_keys = parse_api_keys(ai_in.get("api_keys", []))
+            if overwrite:
+                self.config.clear_foreign_secret_blobs()
+                self.config.ai.api_keys = list(incoming_keys)
+                added_keys = len(incoming_keys)
+            else:
+                merged = list(self.config.ai.api_keys)
+                for k in incoming_keys:
+                    if k not in merged:
+                        merged.append(k)
+                        added_keys += 1
+                self.config.ai.api_keys = merged
+
+            if "enabled" in ai_in:
+                self.config.ai.enabled = bool(ai_in["enabled"])
+            if ai_in.get("model"):
+                self.config.ai.model = str(ai_in["model"]).strip()
+            if ai_in.get("model_routing_mode"):
+                self.config.ai.model_routing_mode = str(ai_in["model_routing_mode"]).strip().lower()
+            if ai_in.get("offline_policy"):
+                self.config.ai.offline_policy = str(ai_in["offline_policy"]).strip().upper()
+            if "request_delay_seconds" in ai_in:
+                self.config.ai.request_delay_seconds = float(ai_in["request_delay_seconds"])
+            if "ai_first_bypass" in ai_in:
+                self.config.ai.ai_first_bypass = bool(ai_in["ai_first_bypass"])
+            if "route_non_admin_text_to_vision" in ai_in:
+                self.config.ai.route_non_admin_text_to_vision = bool(
+                    ai_in["route_non_admin_text_to_vision"]
+                )
+
+            incoming_providers = [
+                AiProviderEntry.from_dict(p)
+                for p in (ai_in.get("providers") or [])
+                if isinstance(p, dict)
+            ]
+            if overwrite:
+                self.config.ai.set_provider_entries(incoming_providers)
+                added_providers = len(incoming_providers)
+            else:
+                existing_entries = self.config.ai.get_provider_entries()
+                by_id = {e.id: e for e in existing_entries}
+                for inc in incoming_providers:
+                    if inc.id in by_id:
+                        cur = by_id[inc.id]
+                        for k in inc.api_keys:
+                            if k not in cur.api_keys:
+                                cur.api_keys.append(k)
+                                added_keys += 1
+                        cur.enabled = cur.enabled or inc.enabled
+                        if inc.base_url and not cur.base_url:
+                            cur.base_url = inc.base_url
+                        if inc.model and not cur.model:
+                            cur.model = inc.model
+                    else:
+                        existing_entries.append(inc)
+                        by_id[inc.id] = inc
+                        added_providers += 1
+                self.config.ai.set_provider_entries(existing_entries)
+
+        rules_in = payload.get("custom_classification_rules")
+        if isinstance(rules_in, list):
+            if overwrite:
+                self.config.custom_classification_rules = [
+                    dict(r) for r in rules_in if isinstance(r, dict)
+                ]
+            else:
+                existing_codes = {
+                    str(r.get("code") or "").strip().upper()
+                    for r in self.config.custom_classification_rules
+                }
+                for r in rules_in:
+                    if isinstance(r, dict):
+                        code = str(r.get("code") or "").strip().upper()
+                        if code and code not in existing_codes:
+                            self.config.custom_classification_rules.append(dict(r))
+                            existing_codes.add(code)
+
+        # Save immediately so imported secrets are encrypted under THIS machine's Windows DPAPI
+        self.save_config()
+        return {
+            "added_keys": added_keys,
+            "added_providers": added_providers,
+            "total_keys": len(self.config.ai.api_keys),
+            "total_providers": len(self.config.ai.providers),
+        }
 
     def check_tesseract(self, *, engine: str | None = None) -> OcrRuntimeStatus:
         """Inspect readiness of configured OCR engine (WinRT/Auto/Tesseract)."""

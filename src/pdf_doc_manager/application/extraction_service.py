@@ -51,6 +51,10 @@ from pdf_doc_manager.domain.models import (
     PageContent,
     ProjectAlias,
 )
+from pdf_doc_manager.infrastructure.concurrency import (
+    SharedWorkerPoolManager,
+    get_default_pool_manager,
+)
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.db.repositories import (
     AuditRepository,
@@ -69,10 +73,17 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
 from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
     MultiProviderAiClient,
 )
+from pdf_doc_manager.infrastructure.extraction.date_parser import extract_issue_date
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     extract_blank_doc_number_suffix,
     extract_doc_number,
     is_valid_doc_number_structure,
+)
+from pdf_doc_manager.infrastructure.extraction.header_field_gate import (
+    Tier1Verdict,
+    evaluate_native_header_fields,
+    has_nd30_header_markers,
+    overlaps_header_field_lines,
 )
 from pdf_doc_manager.infrastructure.extraction.doc_type_classifier import (
     apply_bid_dossier_override,
@@ -121,8 +132,10 @@ class ExtractionService:
         *,
         confidence_config: ConfidenceConfig | None = None,
         pipeline: AdminDocumentExtractionPipeline | None = None,
+        pool_manager: SharedWorkerPoolManager | None = None,
     ) -> None:
         self.db = db
+        self.pool_manager = pool_manager
         self.doc_repo = DocumentRepository(db)
         self.folder_repo = FolderRepository(db)
         self.project_repo = ProjectRepository(db)
@@ -486,6 +499,7 @@ class ExtractionService:
         cancellation_token: CancellationToken | None = None,
         allow_non_admin_fast_skip: bool = True,
         auto_link_references: bool = False,
+        extra_review_reasons: list[str] | tuple[str, ...] | None = None,
         _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
     ) -> ExtractionResult:
         """Run Phase 3 extraction on the first main document while honoring Field Locking."""
@@ -571,6 +585,12 @@ class ExtractionService:
                 boundary=skip_boundary,
             )
             self._apply_result_to_document(doc, result, locked_set)
+            if extra_review_reasons:
+                merged_reasons = list(doc.review_reasons)
+                for r_code in extra_review_reasons:
+                    if r_code and r_code not in merged_reasons:
+                        merged_reasons.append(r_code)
+                doc.review_reasons = merged_reasons
             doc.needs_ocr = False
             doc.processing_ms = int((time.perf_counter() - started) * 1000)
             doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
@@ -721,6 +741,12 @@ class ExtractionService:
 
         # Apply extracted values strictly to unlocked fields only
         self._apply_result_to_document(doc, result, locked_set)
+        if extra_review_reasons:
+            merged_reasons = list(doc.review_reasons)
+            for r_code in extra_review_reasons:
+                if r_code and r_code not in merged_reasons:
+                    merged_reasons.append(r_code)
+            doc.review_reasons = merged_reasons
         doc.processing_ms = int((time.perf_counter() - started) * 1000)
         doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
         doc.pdf_metadata[META_EXTRACTED_SHA256_KEY] = doc.sha256
@@ -773,50 +799,75 @@ class ExtractionService:
         return result
 
     @staticmethod
+    def _evaluate_tier1(
+        doc: DocumentRecord,
+        pages: list[PageContent],
+        pdf_engine: IPdfEngine,
+    ) -> tuple[Tier1Verdict, tuple[str, ...]]:
+        """Evaluate Page 1 native text quality and header completeness using the shared gate."""
+        if doc.pdf_type != PdfType.TEXT or doc.needs_ocr or not pages:
+            return Tier1Verdict.REJECT, ("NON_TEXT_OR_NEEDS_OCR",)
+        checker = TextQualityChecker()
+        for p in pages:
+            if p.text_source != TextSource.PDF_TEXT:
+                return Tier1Verdict.REJECT, ("NON_NATIVE_TEXT_SOURCE",)
+            rep = checker.evaluate_text(p.raw_text, page_count=1)
+            if rep.status != TextQualityStatus.GOOD or rep.needs_ocr:
+                return Tier1Verdict.REJECT, ("POOR_TEXT_QUALITY",)
+
+        p1_text = pages[0].raw_text or ""
+        blank_suffix = extract_blank_doc_number_suffix(p1_text)
+        layout1 = analyze_document_layout([pages[0]])
+        dn_tr = extract_doc_number(layout1)
+        iss_tr = extract_issuer(layout1)
+        dt_tr = extract_issue_date(layout1)
+
+        gate = evaluate_native_header_fields(
+            p1_text,
+            dn_tr,
+            iss_tr,
+            dt_tr,
+            blank_suffix=blank_suffix,
+        )
+        if not gate.all_valid:
+            if has_nd30_header_markers(p1_text):
+                return Tier1Verdict.NEEDS_HEADER_RECOVERY, gate.reasons
+            return Tier1Verdict.NON_ADMIN_NATIVE, ("TIER1_NON_ADMIN_NATIVE",)
+
+        # P0.1-D: Never touch filesystem / hydrate Google Drive ONLINE_ONLY placeholders
+        if doc.file_sync_state != FileSyncState.READY:
+            return Tier1Verdict.ACCEPT, ()
+
+        inspect_annots = getattr(pdf_engine, "inspect_page_annotations", None)
+        if callable(inspect_annots) and doc.file_path:
+            try:
+                file_path = Path(doc.file_path)
+                if file_path.is_file():
+                    info = inspect_annots(file_path, 1)
+                    if int(info.get("header_annot_count", 0) or 0) > 0:
+                        rects = info.get("header_annot_rects")
+                        if rects is not None and overlaps_header_field_lines(rects, layout1):
+                            return (
+                                Tier1Verdict.NEEDS_HEADER_RECOVERY,
+                                ("PDF_HAS_HEADER_ANNOTATIONS",),
+                            )
+            except Exception as exc:
+                logger.debug(
+                    "inspect_page_annotations lỗi doc #%s: %s",
+                    doc.id,
+                    exc,
+                )
+        return Tier1Verdict.ACCEPT, ()
+
+    @staticmethod
     def _is_clean_tier1_text_document(
         doc: DocumentRecord,
         pages: list[PageContent],
         pdf_engine: IPdfEngine,
     ) -> bool:
-        """Tier 1 check: keep clean UTF-8 & clean _signed.pdf with valid doc_number + issuer at Fast Path."""
-        if doc.pdf_type != PdfType.TEXT or doc.needs_ocr or not pages:
-            return False
-        checker = TextQualityChecker()
-        for p in pages:
-            if p.text_source != TextSource.PDF_TEXT:
-                return False
-            rep = checker.evaluate_text(p.raw_text, page_count=1)
-            if rep.status != TextQualityStatus.GOOD or rep.needs_ocr:
-                return False
-        if extract_blank_doc_number_suffix(pages[0].raw_text) is not None:
-            return False
-
-        # Quick check that native Page 1 text already yields valid doc_number + issuer_name
-        layout1 = analyze_document_layout([pages[0]])
-        dn_tr = extract_doc_number(layout1)
-        iss_tr = extract_issuer(layout1)
-        has_valid_dn = bool(
-            dn_tr.normalized_value
-            and dn_tr.extraction_rule != "blank_doc_number_placeholder"
-            and re.match(r"^\d+", dn_tr.normalized_value)
-            and is_valid_doc_number_structure(dn_tr.normalized_value)[0]
-            and dn_tr.confidence_score >= 0.85
-        )
-        has_valid_iss = bool(
-            iss_tr.current_value
-            and len(iss_tr.current_value.strip()) >= 4
-            and iss_tr.confidence_score >= 0.70
-        )
-
-        inspect_annots = getattr(pdf_engine, "inspect_page_annotations", None)
-        if callable(inspect_annots) and Path(doc.file_path).is_file():
-            try:
-                info = inspect_annots(Path(doc.file_path), 1)
-                if int(info.get("header_annot_count", 0) or 0) > 0:
-                    return has_valid_dn and has_valid_iss
-            except Exception:
-                pass
-        return True
+        """Legacy boolean wrapper: True for ACCEPT or NON_ADMIN_NATIVE (default native path)."""
+        verdict, _ = ExtractionService._evaluate_tier1(doc, pages, pdf_engine)
+        return verdict in (Tier1Verdict.ACCEPT, Tier1Verdict.NON_ADMIN_NATIVE)
 
     def _run_gemini_vision_tier(
         self,
@@ -1110,9 +1161,25 @@ class ExtractionService:
             if inherited is not None:
                 return inherited, None
         ai_failed_for_ocr_fallback = False
-        if ai_enabled and ocr_mode != OcrMode.FORCE_ALL and Path(doc.file_path).is_file():
+        extra_review_reasons: list[str] = []
+        if ai_enabled and ocr_mode != OcrMode.FORCE_ALL and doc.file_sync_state == FileSyncState.READY and Path(doc.file_path).is_file():
             existing_pages = self.doc_repo.get_pages(document_id)
-            if not self._is_clean_tier1_text_document(doc, existing_pages, shared_pdf):
+            verdict, _tier1_reasons = self._evaluate_tier1(doc, existing_pages, shared_pdf)
+            route_non_admin = bool(
+                getattr(active_ai_cfg, "route_non_admin_text_to_vision", False)
+            )
+            needs_ai = verdict in (
+                Tier1Verdict.REJECT,
+                Tier1Verdict.NEEDS_HEADER_RECOVERY,
+            ) or (verdict is Tier1Verdict.NON_ADMIN_NATIVE and route_non_admin)
+            if verdict is Tier1Verdict.NON_ADMIN_NATIVE and not route_non_admin:
+                extra_review_reasons.append("TIER1_NON_ADMIN_NATIVE")
+                logger.info(
+                    "Giữ văn bản phi hành chính có text sạch ở luồng native (0 AI) cho doc #%d (%s).",
+                    document_id,
+                    doc.file_name,
+                )
+            if needs_ai:
                 eff_ai_cfg = active_ai_cfg or AiConfig(enabled=True, api_keys=["injected"])
                 eff_client = active_client or MultiProviderAiClient(eff_ai_cfg)
                 eff_offline_policy = (
@@ -1229,6 +1296,7 @@ class ExtractionService:
                     cancellation_token=cancellation_token,
                     allow_non_admin_fast_skip=effective_fast_skip,
                     auto_link_references=auto_link_references,
+                    extra_review_reasons=extra_review_reasons or None,
                     _preloaded_context=_preloaded_context,
                 )
             except Exception:
@@ -1316,14 +1384,24 @@ class ExtractionService:
                         )
                         return doc_item.id, res
 
-                    with ThreadPoolExecutor(max_workers=eff_workers) as pool:
-                        fut_map = {
-                            pool.submit(_worker, d): idx
-                            for idx, d in enumerate(batch_docs)
-                        }
-                        for fut in as_completed(fut_map):
-                            orig_idx = fut_map[fut]
-                            ordered_results[orig_idx] = fut.result()
+                    pool_mgr = self.pool_manager or get_default_pool_manager()
+
+                    def _indexed_worker(pair: tuple[int, DocumentRecord]) -> tuple[int, ExtractionResult]:
+                        _idx, doc_item = pair
+                        return _worker(doc_item)
+
+                    def _on_done(pair: tuple[int, DocumentRecord], fut: Any) -> None:
+                        orig_idx, _doc_item = pair
+                        ordered_results[orig_idx] = fut.result()
+
+                    pool_mgr.run_bounded(
+                        enumerate(batch_docs),
+                        _indexed_worker,
+                        max_concurrency=eff_workers,
+                        category=("ai" if ai_is_on else "general"),
+                        token=cancellation_token,
+                        on_done=_on_done,
+                    )
                     outcomes.extend(ordered_results[i] for i in sorted(ordered_results))
                 else:
                     for doc in batch_docs:

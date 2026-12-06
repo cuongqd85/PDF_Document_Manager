@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -11,6 +10,8 @@ import threading
 from typing import Any
 
 from PySide6.QtCore import QObject, QThread, Signal
+
+from pdf_doc_manager.infrastructure.concurrency import get_default_pool_manager
 
 from pdf_doc_manager.application.document_service import DocumentService
 from pdf_doc_manager.application.extraction_service import ExtractionService
@@ -350,26 +351,36 @@ class BackgroundJobWorker(QThread):
                         except Exception as exc:
                             return target_id, fname, False, str(exc)
 
-                    with ThreadPoolExecutor(max_workers=ai_workers) as pool:
-                        futs = [pool.submit(_run_ai_item, did) for did in doc_ids]
-                        for fut in as_completed(futs):
-                            did, fname, ok, err_txt = fut.result()
-                            with snap_lock:
-                                idx_done += 1
-                                snap.completed = idx_done
-                                if fname:
-                                    snap.current_file = fname
-                                if self.cancellation_token.is_cancelled():
-                                    snap.cancelled = True
-                                elif ok:
-                                    snap.succeeded += 1
-                                elif err_txt:
-                                    snap.failed += 1
-                                    self.log_message.emit(f"Lỗi #{did} ({fname}): {err_txt}")
-                                snap.status_text = (
-                                    f"AI song song ({ai_workers} keys): {idx_done}/{len(doc_ids)}"
-                                )
-                                self._emit_snap(snap)
+                    pool_mgr = get_default_pool_manager()
+
+                    def _on_ai_batch_done(_target_id: int, fut: Any) -> None:
+                        nonlocal idx_done
+                        did, fname, ok, err_txt = fut.result()
+                        with snap_lock:
+                            idx_done += 1
+                            snap.completed = idx_done
+                            if fname:
+                                snap.current_file = fname
+                            if self.cancellation_token.is_cancelled():
+                                snap.cancelled = True
+                            elif ok:
+                                snap.succeeded += 1
+                            elif err_txt:
+                                snap.failed += 1
+                                self.log_message.emit(f"Lỗi #{did} ({fname}): {err_txt}")
+                            snap.status_text = (
+                                f"AI song song ({ai_workers} keys): {idx_done}/{len(doc_ids)}"
+                            )
+                            self._emit_snap(snap)
+
+                    pool_mgr.run_bounded(
+                        doc_ids,
+                        _run_ai_item,
+                        max_concurrency=ai_workers,
+                        category="ai",
+                        token=self.cancellation_token,
+                        on_done=_on_ai_batch_done,
+                    )
                     idx_pos = len(doc_ids)
                 else:
                     shared_ai_batch_client = (
@@ -588,29 +599,39 @@ class BackgroundJobWorker(QThread):
                     except Exception as exc:
                         return target_doc.file_name, None, None, f"ERROR:{exc}"
 
-                with ThreadPoolExecutor(max_workers=parallel_ai_workers) as pool:
-                    futs = [pool.submit(_run_folder_ai_doc, d) for d in docs]
-                    for fut in as_completed(futs):
-                        fname, dnum, rstat, flag = fut.result()
-                        with snap_lock:
-                            done_cnt += 1
-                            snap.completed = done_cnt
-                            snap.current_file = fname
-                            if flag == "CANCELLED" or self.cancellation_token.is_cancelled():
-                                snap.cancelled = True
-                            elif flag == "SKIPPED":
-                                snap.succeeded += 1
-                                self.log_message.emit(f"↷ {fname}: không thay đổi (bỏ qua)")
-                            elif flag and flag.startswith("ERROR:"):
-                                snap.failed += 1
-                                self.log_message.emit(f"✗ {fname}: {flag[6:]}")
-                            elif rstat is not None:
-                                snap.succeeded += 1
-                                self.log_message.emit(f"✓ {fname}: {dnum or '(chưa có số)'} [{rstat}]")
-                            snap.status_text = (
-                                f"AI song song ({parallel_ai_workers} keys): {done_cnt}/{len(docs)}"
-                            )
-                            self._emit_snap(snap)
+                pool_mgr = get_default_pool_manager()
+
+                def _on_folder_ai_done(_doc_item: Any, fut: Any) -> None:
+                    nonlocal done_cnt
+                    fname, dnum, rstat, flag = fut.result()
+                    with snap_lock:
+                        done_cnt += 1
+                        snap.completed = done_cnt
+                        snap.current_file = fname
+                        if flag == "CANCELLED" or self.cancellation_token.is_cancelled():
+                            snap.cancelled = True
+                        elif flag == "SKIPPED":
+                            snap.succeeded += 1
+                            self.log_message.emit(f"↷ {fname}: không thay đổi (bỏ qua)")
+                        elif flag and flag.startswith("ERROR:"):
+                            snap.failed += 1
+                            self.log_message.emit(f"✗ {fname}: {flag[6:]}")
+                        elif rstat is not None:
+                            snap.succeeded += 1
+                            self.log_message.emit(f"✓ {fname}: {dnum or '(chưa có số)'} [{rstat}]")
+                        snap.status_text = (
+                            f"AI song song ({parallel_ai_workers} keys): {done_cnt}/{len(docs)}"
+                        )
+                        self._emit_snap(snap)
+
+                pool_mgr.run_bounded(
+                    docs,
+                    _run_folder_ai_doc,
+                    max_concurrency=parallel_ai_workers,
+                    category="ai",
+                    token=self.cancellation_token,
+                    on_done=_on_folder_ai_done,
+                )
                 return
 
             idx_pos = 0

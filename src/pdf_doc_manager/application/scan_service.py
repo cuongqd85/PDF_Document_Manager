@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+
+from pdf_doc_manager.infrastructure.concurrency import get_default_pool_manager
 
 from pdf_doc_manager.application.notification_service import (
     CompletionAlertPayload,
@@ -228,10 +230,21 @@ class ScanService:
                         except OSError:
                             return str(p), None
 
-                    with ThreadPoolExecutor(max_workers=4) as hash_pool:
-                        for p_str, digest in hash_pool.map(_safe_hash, hash_targets):
-                            if digest:
-                                prehashed_sha256[p_str] = digest
+                    pool_mgr = get_default_pool_manager()
+
+                    def _on_hash_done(_p: Path, fut: Any) -> None:
+                        p_str, digest = fut.result()
+                        if digest:
+                            prehashed_sha256[p_str] = digest
+
+                    pool_mgr.run_bounded(
+                        hash_targets,
+                        _safe_hash,
+                        max_concurrency=4,
+                        category="general",
+                        token=cancellation_token,
+                        on_done=_on_hash_done,
+                    )
 
             for entry in entries:
                 if cancellation_token is not None:

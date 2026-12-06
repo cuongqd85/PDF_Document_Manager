@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -76,10 +77,10 @@ from tests.fixtures.pdf_factory import create_text_pdf
 # 0. Version v1.2.0 metadata & migration 008 consistency
 # ---------------------------------------------------------------------------
 def test_v120_version_metadata_consistency() -> None:
-    assert APP_VERSION == "1.3.1"
+    assert APP_VERSION == "1.3.2"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.3.1"
+    assert parsed["project"]["version"] == "1.3.2"
     assert GITHUB_LATEST_RELEASE_URL == (
         "https://api.github.com/repos/cuongqd85/PDF_Document_Manager/releases/latest"
     )
@@ -263,6 +264,8 @@ def test_v120_updater_preserves_portable_data_and_checks_github_releases(
     # 2. GitHubUpdater API query + staging + restart script generation
     seen_urls: list[str] = []
 
+    release_zip_sha256 = hashlib.sha256(release_zip.read_bytes()).hexdigest()
+
     def fake_get_json(url: str, headers: dict[str, str], timeout: int) -> tuple[int, dict[str, Any]]:
         seen_urls.append(url)
         return (
@@ -276,6 +279,7 @@ def test_v120_updater_preserves_portable_data_and_checks_github_releases(
                     {
                         "name": "PDF_Document_Manager_v1.3.0_Portable.zip",
                         "size": release_zip.stat().st_size,
+                        "digest": f"sha256:{release_zip_sha256}",
                         "browser_download_url": "https://example.invalid/v1.3.0_Portable.zip",
                     }
                 ],
@@ -322,9 +326,12 @@ def test_v120_updater_preserves_portable_data_and_checks_github_releases(
     assert apply_res.staging_dir is not None
     assert not (apply_res.staging_dir / "portable_data").exists()
     assert apply_res.restart_script_path is not None and apply_res.restart_script_path.is_file()
-    cmd_text = apply_res.restart_script_path.read_text(encoding="utf-8")
-    assert "/XD portable_data" in cmd_text
-    assert "PDFDocumentManager.exe" in cmd_text
+    assert apply_res.ps_script_path is not None and apply_res.ps_script_path.is_file()
+    assert apply_res.manifest_path is not None and apply_res.manifest_path.is_file()
+    ps_text = apply_res.ps_script_path.read_text(encoding="ascii")
+    manifest_json = json.loads(apply_res.manifest_path.read_text(encoding="ascii"))
+    assert "'portable_data'" in ps_text
+    assert manifest_json["exe_path"].endswith("PDFDocumentManager.exe")
     apply_res.restart_script_path.unlink(missing_ok=True)
     dlg.close()
 

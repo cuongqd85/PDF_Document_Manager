@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -66,11 +67,16 @@ from pdf_doc_manager.application.review_service import ReviewService
 from pdf_doc_manager.application.search_service import SearchService
 from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.application.stats_service import DashboardStats, StatsService
-from pdf_doc_manager.config import RENAME_MODE_MANUAL, AppConfig
+from pdf_doc_manager.config import RENAME_MODE_MANUAL, AppConfig, detect_project_root
 from pdf_doc_manager.constants import (
     APP_NAME,
     APP_VERSION,
     REPLY_STATUS_OVERDUE,
+)
+from pdf_doc_manager.core.updater import cleanup_stale_update_artifacts
+from pdf_doc_manager.infrastructure.concurrency import (
+    SharedWorkerPoolManager,
+    get_default_pool_manager,
 )
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.extraction.reference_linker import ReferenceLinker
@@ -142,11 +148,16 @@ class MainWindow(QMainWindow):
         config: AppConfig,
         *,
         notification_service: NotificationService | None = None,
+        pool_manager: SharedWorkerPoolManager | None = None,
+        close_db_on_exit: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.db = db
         self.config = config
+        self.pool_manager = pool_manager or get_default_pool_manager()
+        self._close_db_on_exit = bool(close_db_on_exit)
+        self._bg_shutdown_done = False
         self.notification_service = (
             notification_service
             if notification_service is not None
@@ -463,6 +474,10 @@ class MainWindow(QMainWindow):
         if self.config.automation.watch_enabled:
             self.folder_watcher.start()
         self.network_watcher.start()
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.aboutToQuit.connect(self._shutdown_background)
+        self._schedule_post_startup_maintenance()
 
     def _replace_stack_placeholder(self, index: int, widget: QWidget) -> None:
         old = self.stack.widget(index)
@@ -563,6 +578,8 @@ class MainWindow(QMainWindow):
                 self.settings_service,
                 backup_service=self.backup_service,
                 is_busy_provider=self.job_manager.is_busy,
+                before_restore_hook=self._prepare_for_database_restore,
+                after_restore_hook=self._resume_after_database_restore,
             )
             view.settings_saved.connect(self._on_settings_saved)
             view.projects_changed.connect(self._on_data_mutated)
@@ -1736,12 +1753,106 @@ class MainWindow(QMainWindow):
         if new_recs and self.auto_popup_rename_on_new:
             QTimer.singleShot(0, self.open_rename_recommendation_dialog)
 
-    def quit_application(self) -> None:
-        """Cleanly stop background watcher/jobs, hide tray icon, and exit window."""
-        self._force_quit = True
+    def _schedule_post_startup_maintenance(self) -> None:
+        """Schedule non-blocking startup sweep & legacy DPAPI migration off the cold-start path."""
+        def _run_update_sweep() -> None:
+            threading.Thread(
+                target=cleanup_stale_update_artifacts,
+                args=(detect_project_root(),),
+                name="pdm-update-sweep",
+                daemon=True,
+            ).start()
+
+        QTimer.singleShot(30_000, _run_update_sweep)
+
+        if getattr(self.config, "needs_dpapi_migration", False):
+            def _run_dpapi_upgrade() -> None:
+                try:
+                    self.config.save()
+                except OSError:
+                    pass
+
+            QTimer.singleShot(
+                4_000,
+                lambda: threading.Thread(
+                    target=_run_dpapi_upgrade,
+                    name="pdm-dpapi-migrate",
+                    daemon=True,
+                ).start(),
+            )
+
+    def _prepare_for_database_restore(self) -> bool:
+        """UI precondition before SQLite Restore: pause watchers and wait for worker pools idle."""
+        self.network_watcher.stop()
+        self.folder_watcher.stop()
+        self._ai_drain_slot.shutdown()
+        self._kpi_slot.shutdown()
+        wait_ui_thread_pool_done(2000)
+        return self.pool_manager.wait_idle(timeout_s=5.0)
+
+    def _resume_after_database_restore(self) -> None:
+        """Resume watchers & invalidate RAM caches after Restore completes or rolls back."""
+        self.pdf_page_cache.clear()
+        if self.config.automation.watch_enabled:
+            self.folder_watcher.start()
+        self.network_watcher.start()
+
+    def _shutdown_background(self, *, close_db: bool | None = None) -> None:
+        """Idempotent reverse-topological background shutdown wired to closeEvent and aboutToQuit."""
+        if self._bg_shutdown_done:
+            return
+        self._bg_shutdown_done = True
+
+        self._progress_timer.stop()
+        for sig, slot in (
+            (self.notification_service.completion_notified, self._completion_alert_signal.emit),
+            (self.notification_service.api_key_rotated, self._quota_key_switch_signal.emit),
+            (self.notification_service.all_api_keys_exhausted, self._quota_exhausted_signal.emit),
+            (self.notification_service.project_notifications_emitted, self._project_notifications_signal.emit),
+            (self.network_watcher.status_changed, self._ai_queue_status_signal.emit),
+            (self.network_watcher.queue_drained, self._ai_queue_drained_signal.emit),
+        ):
+            try:
+                sig.disconnect(slot)
+            except Exception:
+                pass
+
+        # 0) Stop all producers first
         self.network_watcher.stop()
         self.folder_watcher.stop()
         self.tray_icon.hide()
+        self._ai_drain_slot.shutdown()
+        self._kpi_slot.shutdown()
+        for view in list(self._instantiated_views.values()):
+            shutdown_fn = getattr(view, "shutdown_async", None)
+            if callable(shutdown_fn):
+                shutdown_fn()
+
+        # 1) Stop shared pool admissions and cancel active QThread job producers
+        self.pool_manager.request_stop()
+        self.job_manager.shutdown(timeout_ms=5000)
+        try:
+            from pdf_doc_manager.infrastructure.ocr.tesseract_engine import TesseractOcrEngine
+
+            kill_all = getattr(TesseractOcrEngine, "kill_all_active_processes", None)
+            if callable(kill_all):
+                kill_all()
+        except Exception:
+            pass
+
+        # 2) Drain Tier-A -> Tier-B -> Tier-C with bounded deadline
+        self.pool_manager.shutdown(timeout_s=6.0)
+        wait_ui_thread_pool_done(2000)
+
+        # 3) Terminal DB close last when MainWindow owns DB lifecycle
+        should_close_db = self._close_db_on_exit if close_db is None else bool(close_db)
+        if should_close_db:
+            self.db.close(final=True)
+
+    def quit_application(self) -> None:
+        """Cleanly stop background watcher/jobs, hide tray icon, and exit window."""
+        self._force_quit = True
+        self._shutdown_background()
         self.close()
         app = QApplication.instance()
         if isinstance(app, QApplication):
@@ -1761,30 +1872,5 @@ class MainWindow(QMainWindow):
             )
             event.ignore()
             return
-        self._progress_timer.stop()
-        self.notification_service.completion_notified.disconnect(
-            self._completion_alert_signal.emit
-        )
-        self.notification_service.api_key_rotated.disconnect(
-            self._quota_key_switch_signal.emit
-        )
-        self.notification_service.all_api_keys_exhausted.disconnect(
-            self._quota_exhausted_signal.emit
-        )
-        self.notification_service.project_notifications_emitted.disconnect(
-            self._project_notifications_signal.emit
-        )
-        self.network_watcher.status_changed.disconnect(self._ai_queue_status_signal.emit)
-        self.network_watcher.queue_drained.disconnect(self._ai_queue_drained_signal.emit)
-        self._ai_drain_slot.shutdown()
-        self._kpi_slot.shutdown()
-        for view in list(self._instantiated_views.values()):
-            shutdown_fn = getattr(view, "shutdown_async", None)
-            if callable(shutdown_fn):
-                shutdown_fn()
-        self.network_watcher.stop()
-        self.folder_watcher.stop()
-        self.tray_icon.hide()
-        self.job_manager.shutdown(timeout_ms=5000)
-        wait_ui_thread_pool_done(2000)
+        self._shutdown_background()
         super().closeEvent(event)

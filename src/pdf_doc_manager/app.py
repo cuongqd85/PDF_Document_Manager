@@ -13,6 +13,11 @@ from typing import Sequence
 from pdf_doc_manager.config import AppConfig, parse_api_keys
 from pdf_doc_manager.constants import APP_NAME, APP_VERSION
 from pdf_doc_manager.domain.enums import OcrMode
+from pdf_doc_manager.infrastructure.concurrency import (
+    SharedWorkerPoolManager,
+    set_default_pool_manager,
+    shutdown_default_pool_manager,
+)
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
 from pdf_doc_manager.infrastructure.pdf.factory import create_pdf_engine
 from pdf_doc_manager.infrastructure.watcher.win_fs_utils import normalize_scan_root
@@ -31,9 +36,12 @@ class AppContext:
     config: AppConfig
     logger: logging.Logger
     db: DatabaseManager
+    pool_manager: SharedWorkerPoolManager
 
     def close(self) -> None:
-        self.db.close()
+        self.pool_manager.shutdown(timeout_s=5.0)
+        shutdown_default_pool_manager(timeout_s=2.0)
+        self.db.close(final=True)
         shutdown_logging()
 
     def __enter__(self) -> AppContext:
@@ -57,6 +65,9 @@ def bootstrap_app(
     install_exception_hooks(logger)
     log_startup_banner(logger, cfg)
 
+    pool_manager = SharedWorkerPoolManager()
+    set_default_pool_manager(pool_manager)
+
     db = DatabaseManager(db_path=cfg.paths.db_path, config=cfg.database)
     if init_db:
         applied = db.initialize()
@@ -65,11 +76,18 @@ def bootstrap_app(
         else:
             logger.info("Cơ sở dữ liệu SQLite đã ở phiên bản mới nhất.")
 
-    return AppContext(config=cfg, logger=logger, db=db)
+    return AppContext(config=cfg, logger=logger, db=db, pool_manager=pool_manager)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for foundation check, Phase 1 scan, and Phase 2 OCR/validation."""
+    try:
+        return _main_impl(argv)
+    except KeyboardInterrupt:
+        return 130
+
+
+def _main_impl(argv: Sequence[str] | None = None) -> int:
     multiprocessing.freeze_support()
 
     parser = argparse.ArgumentParser(
@@ -472,7 +490,12 @@ def _launch_gui(ctx: AppContext) -> int:
     apply_app_theme(app, font_size_pt=font_pt)  # type: ignore[arg-type]
 
     app.setQuitOnLastWindowClosed(False)
-    window = MainWindow(ctx.db, ctx.config)
+    window = MainWindow(
+        ctx.db,
+        ctx.config,
+        pool_manager=ctx.pool_manager,
+        close_db_on_exit=True,
+    )
     window.enable_system_tray(True)
     window.show()
     if window.should_prompt_multi_key_onboarding():

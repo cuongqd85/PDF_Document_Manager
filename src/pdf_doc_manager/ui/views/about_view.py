@@ -42,6 +42,7 @@ from pdf_doc_manager.core.updater import (
     ReleaseInfo,
     UpdateApplyResult,
     UpdateCheckResult,
+    UpdateLaunchError,
     launch_update_script,
 )
 
@@ -88,19 +89,24 @@ class _UpdateDownloadWorker(QThread):
     def run(self) -> None:
         try:
             dl_dir = Path(tempfile.gettempdir()) / "pdm_updates"
+            expected_sha256 = self._updater.resolve_release_sha256(self._release)
             zip_path = self._updater.download_release_zip(
                 self._release,
                 dl_dir,
+                expected_sha256=expected_sha256,
+                require_sha256=True,
                 progress_cb=self.progress_changed.emit,
             )
-            # Stage only inside worker thread; detached apply_update.bat is launched right before QApplication.quit()
+            # Stage & re-verify SHA-256 inside worker thread; helper is launched with handshake right before quit()
             res = self._updater.stage_update_and_build_restart_script(
                 zip_path,
                 self._app_dir,
+                expected_sha256=expected_sha256,
+                downloaded_zip_path=zip_path,
                 launch_helper=False,
             )
         except Exception as exc:
-            res = UpdateApplyResult(ok=False, message=f"Lỗi tải/giải nén bản cập nhật: {exc}")
+            res = UpdateApplyResult(ok=False, message=f"Lỗi tải/xác thực bản cập nhật: {exc}")
         self.finished_apply.emit(res)
 
 
@@ -308,7 +314,23 @@ class AppUpdateDialog(QDialog):
                 "Ứng dụng sẽ đóng ngay bây giờ để cập nhật tệp thực thi mới (giữ nguyên toàn bộ portable_data/) "
                 "và tự động khởi động lại.",
             )
-            launch_update_script(result.restart_script_path, app_dir=self.app_dir)
+            try:
+                launch_update_script(result.restart_script_path, app_dir=self.app_dir)
+            except (UpdateLaunchError, OSError, FileNotFoundError) as exc:
+                self.lbl_status.setStyleSheet("font-weight: 600; color: #C5221F;")
+                self.lbl_status.setText(
+                    f"Không thể khởi chạy trình cập nhật tự động: {exc}. "
+                    "Vui lòng bấm 'Mở trang GitHub Release' để tải thủ công."
+                )
+                self.btn_download_apply.setEnabled(True)
+                self.btn_open_release.setEnabled(
+                    bool(
+                        self.last_check_result
+                        and self.last_check_result.release
+                        and self.last_check_result.release.html_url
+                    )
+                )
+                return
             self.restart_requested.emit()
             self.accept()
             QApplication.quit()

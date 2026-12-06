@@ -168,13 +168,12 @@ def test_excel_exporter_writes_unicode_windows_path_decodes_subst_and_handles_ov
     assert c_subst.hyperlink.target == str(vn_pdf)
     assert not c_subst.hyperlink.target.upper().startswith("Z:")
 
-    # Row 4: >255 chars without 8.3 short name -> `=HYPERLINK("...", "Mở PDF")` formula
+    # Row 4: >255 chars without 8.3 short name -> safe text fallback (Excel 16 evaluates =HYPERLINK(>255) to #VALUE!)
     c_long = ws.cell(4, 3)
     assert c_long.hyperlink is None
     assert isinstance(c_long.value, str)
-    assert c_long.value.startswith('=HYPERLINK("')
-    assert c_long.value.endswith('", "Mở PDF")')
-    assert long_pdf_name in c_long.value
+    assert c_long.data_type == "s"
+    assert "255" in c_long.value
     assert "file:///" not in c_long.value
     wb.close()
 

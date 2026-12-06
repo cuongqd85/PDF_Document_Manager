@@ -10,11 +10,14 @@ from typing import Any, Callable
 from pdf_doc_manager.application.summary_service import format_list_for_display
 from pdf_doc_manager.domain.enums import PdfType, ReviewStatus
 from pdf_doc_manager.domain.models import DocumentRecord, ExportOptions
+from pdf_doc_manager.infrastructure.export.cell_sanitizer import (
+    save_workbook_atomic,
+    write_safe_excel_text_cell,
+)
 from pdf_doc_manager.infrastructure.export.hyperlink_builder import (
     MAX_EXCEL_HYPERLINK_LENGTH,
-    apply_excel_hyperlink_cell,
-    build_pdf_hyperlink,
-    format_excel_hyperlink_formula,
+    apply_excel_link,
+    build_pdf_excel_link,
 )
 
 REVIEW_STATUS_EXPORT_VI: dict[str, str] = {
@@ -186,34 +189,37 @@ class OpenPyxlExcelExporter:
                 if key == "stt":
                     cell.value = stt
                 elif key == "doc_number":
-                    cell.value = doc.doc_number or ""
+                    write_safe_excel_text_cell(cell, doc.doc_number or "")
                 elif key == "issue_date":
                     parsed = _parse_iso_date(doc.issue_date)
-                    cell.value = parsed
                     if isinstance(parsed, date):
+                        cell.value = parsed
                         cell.number_format = "dd/mm/yyyy"
+                    else:
+                        write_safe_excel_text_cell(cell, parsed)
                 elif key == "doc_type":
-                    cell.value = doc.doc_type or ""
+                    write_safe_excel_text_cell(cell, doc.doc_type or "")
                 elif key == "issuer_name":
-                    cell.value = doc.issuer_name or ""
+                    write_safe_excel_text_cell(cell, doc.issuer_name or "")
                 elif key == "signer_name":
-                    cell.value = doc.signer_name or ""
+                    write_safe_excel_text_cell(cell, doc.signer_name or "")
                 elif key == "summary":
-                    cell.value = doc.summary or ""
+                    write_safe_excel_text_cell(cell, doc.summary or "")
                 elif key == "recipients_to":
-                    cell.value = doc.recipients_to or ""
+                    write_safe_excel_text_cell(cell, doc.recipients_to or "")
                 elif key == "project_name":
-                    cell.value = (
+                    write_safe_excel_text_cell(
+                        cell,
                         proj_map.get(doc.project_id, "")
                         if doc.project_id is not None
-                        else ""
+                        else "",
                     )
                 elif key == "document_group":
-                    cell.value = doc.document_group or ""
+                    write_safe_excel_text_cell(cell, doc.document_group or "")
                 elif key == "direction":
-                    cell.value = doc.direction or ""
+                    write_safe_excel_text_cell(cell, doc.direction or "")
                 elif key == "urgency_level":
-                    cell.value = doc.urgency_level or ""
+                    write_safe_excel_text_cell(cell, doc.urgency_level or "")
                     if doc.urgency_level == "Hỏa tốc":
                         cell.fill = PatternFill(fill_type="solid", fgColor="FEE2E2")
                         cell.font = Font(name="Segoe UI", size=10, bold=True, color="991B1B")
@@ -221,7 +227,7 @@ class OpenPyxlExcelExporter:
                         cell.fill = PatternFill(fill_type="solid", fgColor="FEF3C7")
                         cell.font = Font(name="Segoe UI", size=10, bold=True, color="92400E")
                 elif key == "reply_status":
-                    cell.value = doc.reply_status or ""
+                    write_safe_excel_text_cell(cell, doc.reply_status or "")
                     if doc.reply_status == "Quá hạn":
                         cell.fill = PatternFill(fill_type="solid", fgColor="FEE2E2")
                         cell.font = Font(name="Segoe UI", size=10, bold=True, color="991B1B")
@@ -229,39 +235,47 @@ class OpenPyxlExcelExporter:
                         cell.fill = PatternFill(fill_type="solid", fgColor="DCFCE7")
                         cell.font = Font(name="Segoe UI", size=10, bold=True, color="166534")
                 elif key == "executive_summary":
-                    cell.value = doc.executive_summary or ""
+                    write_safe_excel_text_cell(cell, doc.executive_summary or "")
                 elif key == "key_requests_or_decisions":
-                    cell.value = format_list_for_display(doc.key_requests_or_decisions)
+                    write_safe_excel_text_cell(
+                        cell, format_list_for_display(doc.key_requests_or_decisions)
+                    )
                 elif key == "deadlines_or_assignees":
-                    cell.value = format_list_for_display(doc.deadlines_or_assignees)
+                    write_safe_excel_text_cell(
+                        cell, format_list_for_display(doc.deadlines_or_assignees)
+                    )
                 elif key == "file_name":
-                    cell.value = doc.file_name or ""
+                    write_safe_excel_text_cell(cell, doc.file_name or "")
                 elif key == "folder_path":
-                    cell.value = doc.folder_path or ""
+                    write_safe_excel_text_cell(cell, doc.folder_path or "")
                 elif key == "page_count":
                     cell.value = doc.page_count
                 elif key == "review_status":
-                    cell.value = REVIEW_STATUS_EXPORT_VI.get(
-                        doc.review_status.value, doc.review_status.value
+                    write_safe_excel_text_cell(
+                        cell,
+                        REVIEW_STATUS_EXPORT_VI.get(
+                            doc.review_status.value, doc.review_status.value
+                        ),
                     )
                 elif key == "ocr_status":
-                    cell.value = _format_ocr_status(doc)
+                    write_safe_excel_text_cell(cell, _format_ocr_status(doc))
                 elif key == "overall_confidence":
-                    cell.value = f"{int(round(doc.overall_confidence * 100))}%"
+                    write_safe_excel_text_cell(
+                        cell, f"{int(round(doc.overall_confidence * 100))}%"
+                    )
                 elif key == "notes":
-                    cell.value = doc.notes or ""
+                    write_safe_excel_text_cell(cell, doc.notes or "")
                 elif key == "pdf_link":
-                    target, display = build_pdf_hyperlink(
+                    link = build_pdf_excel_link(
                         doc,
                         output_path=output_path,
                         use_relative=opts.use_relative_links,
                         dos_device_query=extra.get("dos_device_query"),
                         short_path_getter=extra.get("short_path_getter"),
                     )
-                    apply_excel_hyperlink_cell(
+                    apply_excel_link(
                         cell,
-                        target,
-                        display,
+                        link,
                         link_font=link_font,
                         muted_font=muted_font,
                     )
@@ -280,8 +294,7 @@ class OpenPyxlExcelExporter:
         ws.auto_filter.ref = f"A1:{last_col_letter}{total + 1}"
 
         try:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            wb.save(str(output_path))
+            save_workbook_atomic(wb, output_path)
         except PermissionError as exc:
             raise ExcelExportError(
                 f"Không thể ghi file Excel vì tệp đang được mở hoặc bị khóa: {output_path.name}"

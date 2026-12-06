@@ -40,10 +40,14 @@ from pdf_doc_manager.infrastructure.db.repositories import (
     DocumentRepository,
     ProjectRepository,
 )
+from pdf_doc_manager.infrastructure.export.cell_sanitizer import (
+    append_safe_row,
+    save_workbook_atomic,
+)
 from pdf_doc_manager.infrastructure.export.excel_exporter import REVIEW_STATUS_EXPORT_VI
 from pdf_doc_manager.infrastructure.export.hyperlink_builder import (
-    apply_excel_hyperlink_cell,
-    resolve_excel_link_target,
+    apply_excel_link,
+    resolve_excel_link,
 )
 from pdf_doc_manager.infrastructure.extraction.normalizer import to_matching_upper
 from pdf_doc_manager.infrastructure.extraction.pipeline import (
@@ -232,22 +236,20 @@ def default_excel_row_writer(excel_path: Path, payload: dict[str, Any]) -> bool:
             payload.get("review_status_vi") or "",
             "Mở tài liệu",
         ]
-        ws.append(row_values)
-        new_row_idx = ws.max_row
+        new_row_idx = append_safe_row(ws, row_values)
         link_cell = ws.cell(row=new_row_idx, column=15)
         if doc_path_str:
-            target, display = resolve_excel_link_target(
+            link = resolve_excel_link(
                 doc_path_str,
                 label="Mở tài liệu",
                 output_path=excel_path,
             )
-            apply_excel_hyperlink_cell(
+            apply_excel_link(
                 link_cell,
-                target,
-                display,
+                link,
                 link_font=Font(color="0563C1", underline="single"),
             )
-        wb.save(excel_path)
+        save_workbook_atomic(wb, excel_path)
         return True
     finally:
         wb.close()

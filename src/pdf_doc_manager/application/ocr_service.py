@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+
+from pdf_doc_manager.infrastructure.concurrency import get_default_pool_manager
 
 from pdf_doc_manager.application.scan_service import ScanService
 from pdf_doc_manager.config import OcrConfig
@@ -158,22 +160,29 @@ class OcrService:
                 )
             return results
 
-        # Run PDF/OCR subprocesses in bounded thread workers; DatabaseManager serializes writes safely
+        # Run PDF/OCR subprocesses on shared Tier-A pool with bounded sliding window
         results_by_id: dict[int, OcrRunRecord] = {}
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            future_map = {
-                pool.submit(
-                    self.process_document_by_id,
-                    doc_id,
-                    mode=mode,
-                    cancellation_token=cancellation_token,
-                    progress_callback=progress_callback,
-                ): doc_id
-                for doc_id in document_ids
-            }
-            for fut in as_completed(future_map):
-                doc_id = future_map[fut]
-                results_by_id[doc_id] = fut.result()
+        pool_mgr = get_default_pool_manager()
+
+        def _run_one(doc_id: int) -> OcrRunRecord:
+            return self.process_document_by_id(
+                doc_id,
+                mode=mode,
+                cancellation_token=cancellation_token,
+                progress_callback=progress_callback,
+            )
+
+        def _on_ocr_done(doc_id: int, fut: Any) -> None:
+            results_by_id[doc_id] = fut.result()
+
+        pool_mgr.run_bounded(
+            document_ids,
+            _run_one,
+            max_concurrency=max_workers,
+            category="general",
+            token=cancellation_token,
+            on_done=_on_ocr_done,
+        )
         return [results_by_id[d] for d in document_ids if d in results_by_id]
 
     def _execute_for_document(

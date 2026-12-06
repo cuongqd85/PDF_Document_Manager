@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
+
+from pdf_doc_manager.infrastructure.concurrency import get_default_pool_manager
 
 from pdf_doc_manager.config import OcrConfig
 from pdf_doc_manager.domain.enums import OcrStatus
@@ -75,14 +77,38 @@ def _token_should_stop(cancellation_token: Any | None) -> bool:
     return bool(fn_cancel()) if callable(fn_cancel) else False
 
 
-def _run_async(coro: Any) -> Any:
-    """Execute a WinRT IAsyncOperation cleanly whether or not an event loop is running."""
+_winrt_loop_tls = threading.local()
+_WINRT_LOOP_REGISTRY: set[asyncio.AbstractEventLoop] = set()
+_WINRT_LOOP_LOCK = threading.Lock()
+
+
+def close_all_winrt_loops() -> None:
+    """Explicitly close all registered thread-local WinRT event loops (called after pool shutdown)."""
+    with _WINRT_LOOP_LOCK:
+        loops = list(_WINRT_LOOP_REGISTRY)
+        _WINRT_LOOP_REGISTRY.clear()
+    for lp in loops:
+        if not lp.is_running():
+            with contextlib.suppress(Exception):
+                lp.close()
+
+
+def _run_async(coro: Any, *, pools: Any | None = None) -> Any:
+    """Execute a WinRT IAsyncOperation reusing a per-thread loop or dedicated Tier-C fallback."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        loop: asyncio.AbstractEventLoop | None = getattr(_winrt_loop_tls, "loop", None)
+        if loop is None or loop.is_closed():
+            loop = asyncio.new_event_loop()
+            _winrt_loop_tls.loop = loop
+            with _WINRT_LOOP_LOCK:
+                _WINRT_LOOP_REGISTRY.add(loop)
+        return loop.run_until_complete(coro)
+
+    # Already inside a running event loop: strictly use Tier-C leaf executor (NEVER Tier-B crop pool)
+    pool_mgr = pools or get_default_pool_manager()
+    return pool_mgr.submit_winrt_fallback(asyncio.run, coro).result()
 
 
 class WinRtOcrEngine:

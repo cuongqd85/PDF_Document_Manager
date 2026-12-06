@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from PySide6.QtCore import QThread, Signal
+
+from pdf_doc_manager.infrastructure.concurrency import get_default_pool_manager
 
 from pdf_doc_manager.config import AiConfig, AiProviderEntry, parse_api_keys
 from pdf_doc_manager.constants import AUTO_MODEL_ROUTING_MODE, DEFAULT_GEMINI_MODEL
@@ -255,33 +256,48 @@ class ApiKeyCheckWorker(QThread):
             return
 
         results_by_idx: dict[int, KeyCheckOutcome] = {}
-        with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
-            fut_map = {pool.submit(self._check_one, t): t for t in self.targets}
-            for fut in as_completed(fut_map):
-                target = fut_map[fut]
-                try:
-                    outcome = fut.result()
-                except Exception as exc:
-                    outcome = KeyCheckOutcome(
-                        row_index=target.row_index,
-                        provider_id=target.provider_id,
-                        provider_name=target.provider_name,
-                        api_key=target.api_key,
-                        masked_key=mask_key_short(target.api_key),
-                        ok=False,
-                        status_label=STATUS_ERROR,
-                        model="",
-                        message=str(exc),
-                    )
-                    self._tracker.record_error(
-                        outcome.provider_id,
-                        outcome.provider_name,
-                        outcome.api_key,
-                        outcome.message,
-                    )
-                results_by_idx[outcome.row_index] = outcome
-                if not self._cancel_event.is_set():
-                    self.key_checked.emit(outcome)
+        pool_mgr = get_default_pool_manager()
+
+        class _EventToken:
+            def __init__(self, ev: threading.Event) -> None:
+                self._ev = ev
+
+            def should_stop(self) -> bool:
+                return self._ev.is_set()
+
+        def _on_key_done(target: KeyCheckTarget, fut: Any) -> None:
+            try:
+                outcome = fut.result()
+            except Exception as exc:
+                outcome = KeyCheckOutcome(
+                    row_index=target.row_index,
+                    provider_id=target.provider_id,
+                    provider_name=target.provider_name,
+                    api_key=target.api_key,
+                    masked_key=mask_key_short(target.api_key),
+                    ok=False,
+                    status_label=STATUS_ERROR,
+                    model="",
+                    message=str(exc),
+                )
+                self._tracker.record_error(
+                    outcome.provider_id,
+                    outcome.provider_name,
+                    outcome.api_key,
+                    outcome.message,
+                )
+            results_by_idx[outcome.row_index] = outcome
+            if not self._cancel_event.is_set():
+                self.key_checked.emit(outcome)
+
+        pool_mgr.run_bounded(
+            self.targets,
+            self._check_one,
+            max_concurrency=self.max_workers,
+            category="general",
+            token=_EventToken(self._cancel_event),
+            on_done=_on_key_done,
+        )
 
         ordered = [results_by_idx[i] for i in sorted(results_by_idx)]
         self.outcomes = ordered

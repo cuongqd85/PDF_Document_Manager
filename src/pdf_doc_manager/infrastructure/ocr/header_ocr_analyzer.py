@@ -6,7 +6,7 @@ import inspect
 import re
 import unicodedata
 from collections import Counter
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as cf_wait
+from concurrent.futures import FIRST_COMPLETED, wait as cf_wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,10 @@ from pdf_doc_manager.domain.models import (
     PreprocessingProfile,
 )
 from pdf_doc_manager.domain.validation import DocumentCrossValidator
+from pdf_doc_manager.infrastructure.concurrency import (
+    SharedWorkerPoolManager,
+    get_default_pool_manager,
+)
 from pdf_doc_manager.infrastructure.extraction.date_parser import extract_issue_date
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     compact_doc_number_separators,
@@ -42,6 +46,9 @@ from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     has_confusable_digit_diff,
     is_valid_doc_number_structure,
     normalize_doc_number,
+)
+from pdf_doc_manager.infrastructure.extraction.header_field_gate import (
+    evaluate_native_header_fields,
 )
 from pdf_doc_manager.infrastructure.extraction.doc_type_classifier import classify_doc_type
 from pdf_doc_manager.infrastructure.extraction.dossier_group_classifier import (
@@ -272,10 +279,12 @@ class HeaderOcrAnalyzer:
         ocr_config: OcrConfig | None = None,
         preprocessor: ImagePreprocessor | None = None,
         confidence_scorer: ConfidenceScorer | None = None,
+        pool_manager: SharedWorkerPoolManager | None = None,
     ) -> None:
         self.pdf_engine = pdf_engine
         self.ocr_engine = ocr_engine
         self.config = ocr_config or OcrConfig()
+        self.pool_manager = pool_manager
         self.preprocessor = preprocessor or ImagePreprocessor(
             max_image_pixels=self.config.max_image_pixels,
             enable_red_stamp_suppression=self.config.enable_red_stamp_suppression,
@@ -304,41 +313,37 @@ class HeaderOcrAnalyzer:
             if tq_report.status == TextQualityStatus.ENCODING_ERROR:
                 reasons.append("CORRUPT_TEXT_LAYER_FONT")
 
-            if dn is None or not dn.current_value:
-                reasons.append("MISSING_DOC_NUMBER")
-            elif dn.extraction_rule == "blank_doc_number_placeholder" or (
-                blank_suffix is not None
-                and (not dn.normalized_value or not re.match(r"^\d+", dn.normalized_value))
-            ):
+            gate = evaluate_native_header_fields(
+                page1.raw_text,
+                dn,
+                iss,
+                dt,
+                blank_suffix=blank_suffix,
+            )
+            if "BLANK_DOC_NUMBER_PLACEHOLDER" in gate.reasons:
                 reasons.append("BLANK_DOC_NUMBER_PLACEHOLDER")
-            elif dn.review_status == ReviewStatus.REVIEW_REQUIRED or dn.confidence_score < 0.85:
-                reasons.append("LOW_DOC_NUMBER_CONFIDENCE")
+            elif "INVALID_DOC_NUMBER" in gate.reasons:
+                if dn is None or not dn.current_value:
+                    reasons.append("MISSING_DOC_NUMBER")
+                else:
+                    reasons.append("LOW_DOC_NUMBER_CONFIDENCE")
 
-            if dt is None or not dt.normalized_value:
-                reasons.append("MISSING_ISSUE_DATE")
-            elif dt.review_status == ReviewStatus.REVIEW_REQUIRED or dt.confidence_score < 0.85:
-                reasons.append("LOW_ISSUE_DATE_CONFIDENCE")
+            if "BLANK_ISSUE_DATE" in gate.reasons:
+                reasons.append("BLANK_ISSUE_DATE")
+            elif "INVALID_ISSUE_DATE" in gate.reasons:
+                if dt is None or not dt.normalized_value:
+                    reasons.append("MISSING_ISSUE_DATE")
+                else:
+                    reasons.append("LOW_ISSUE_DATE_CONFIDENCE")
 
-            has_valid_dn = bool(
-                dn is not None
-                and dn.normalized_value
-                and dn.extraction_rule != "blank_doc_number_placeholder"
-                and blank_suffix is None
-                and dn.review_status != ReviewStatus.REVIEW_REQUIRED
-                and dn.confidence_score >= 0.85
-            )
-            has_valid_iss = bool(
-                iss is not None
-                and iss.current_value
-                and len(iss.current_value.strip()) >= 4
-                and iss.confidence_score >= 0.70
-            )
             header_annot_count = (
                 int(annot_info.get("header_annot_count", 0) or 0)
                 if annot_info is not None
                 else (1 if has_signatures_or_annots else 0)
             )
-            if header_annot_count > 0 and not (has_valid_dn and has_valid_iss):
+            if header_annot_count > 0 and not (
+                gate.has_valid_doc_number and gate.has_valid_issuer
+            ):
                 reasons.append("PDF_HAS_HEADER_ANNOTATIONS")
 
             conflict_warnings = (
@@ -1498,14 +1503,12 @@ class HeaderOcrAnalyzer:
         if self._can_parallelize_ocr():
             if self._token_should_stop(cancellation_token):
                 return initial_result
-            limit_getter = getattr(self.ocr_engine, "get_max_concurrent_ocr", None)
-            ocr_cap = int(limit_getter()) if callable(limit_getter) else 3
-            flat_workers = max(1, min(4, ocr_cap))
-            pool = ThreadPoolExecutor(max_workers=flat_workers)
+            pool_mgr = self.pool_manager or get_default_pool_manager()
             cancelled_early = False
+            all_futs: list[Any] = []
             try:
                 fut_left = (
-                    pool.submit(
+                    pool_mgr.submit_crop(
                         self._run_left_header,
                         full_bgr,
                         top_bottom=top_bottom,
@@ -1519,7 +1522,7 @@ class HeaderOcrAnalyzer:
                     else None
                 )
                 fut_right = (
-                    pool.submit(
+                    pool_mgr.submit_crop(
                         self._run_right_header,
                         full_bgr,
                         top_bottom=top_bottom,
@@ -1533,7 +1536,7 @@ class HeaderOcrAnalyzer:
                 )
                 fut_summ_list = (
                     [
-                        pool.submit(
+                        pool_mgr.submit_crop(
                             self._eval_summary_pass,
                             item_arg,
                             cancellation_token=cancellation_token,
@@ -1556,6 +1559,8 @@ class HeaderOcrAnalyzer:
                         break
                     _, pending = cf_wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
                 if cancelled_early:
+                    if pending:
+                        cf_wait(pending, timeout=2.0)
                     return initial_result
                 if fut_left is not None:
                     left_cands = fut_left.result()
@@ -1571,10 +1576,9 @@ class HeaderOcrAnalyzer:
                         observed_summ, summ_bbox, cur_summ
                     )
             finally:
-                if cancelled_early:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                else:
-                    pool.shutdown(wait=True)
+                if cancelled_early and all_futs:
+                    for pf in all_futs:
+                        pf.cancel()
         else:
             if need_left and not self._token_should_stop(cancellation_token):
                 left_cands = self._run_left_header(

@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from pdf_doc_manager.infrastructure.security.crypto_store import (
+    DpapiBlobCache,
+    load_secret_list,
+    persist_secret_list,
+)
 
 from pdf_doc_manager.constants import (
     ALL_RENAME_TOKENS,
@@ -286,7 +294,7 @@ class AiProviderEntry:
     priority: int = 10
     base_url: str = ""
     model: str = ""
-    api_keys: list[str] = field(default_factory=list)
+    api_keys: list[str] = field(default_factory=list, repr=False)
     supports_vision: bool = True
     requires_api_key: bool = True
 
@@ -344,11 +352,11 @@ class AiConfig:
     """Universal Multi-Provider AI Hub configuration (Gemini primary + OpenAI-compatible fallback pool)."""
 
     enabled: bool = True
-    api_keys: list[str] = field(default_factory=list)
+    api_keys: list[str] = field(default_factory=list, repr=False)
     model: str = DEFAULT_GEMINI_MODEL
     model_routing_mode: str = AUTO_MODEL_ROUTING_MODE
     gemini_priority: int = 1
-    providers: list[dict[str, Any]] = field(default_factory=list)
+    providers: list[dict[str, Any]] = field(default_factory=list, repr=False)
     timeout_seconds: int = 30
     request_delay_seconds: float = 2.0
     multi_key_delay_seconds: float = 0.8
@@ -358,9 +366,36 @@ class AiConfig:
     max_width_px: int = 1280
     jpeg_quality: int = 78
     ai_first_bypass: bool = True
+    route_non_admin_text_to_vision: bool = False
     max_parallel_workers: int = 8
     offline_policy: str = OFFLINE_POLICY_DEFER_AI
     network_poll_interval_seconds: float = DEFAULT_NETWORK_POLL_INTERVAL_SECONDS
+    _foreign_api_key_blobs: list[str] = field(default_factory=list, repr=False)
+    _foreign_provider_key_blobs: dict[str, list[str]] = field(default_factory=dict, repr=False)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize public AI configuration fields (excluding internal foreign-blob containers)."""
+        return {
+            "enabled": bool(self.enabled),
+            "api_keys": list(self.api_keys),
+            "model": self.model,
+            "model_routing_mode": self.model_routing_mode,
+            "gemini_priority": int(self.gemini_priority),
+            "providers": [dict(p) for p in self.providers],
+            "timeout_seconds": int(self.timeout_seconds),
+            "request_delay_seconds": float(self.request_delay_seconds),
+            "multi_key_delay_seconds": float(self.multi_key_delay_seconds),
+            "header_crop_ratio": float(self.header_crop_ratio),
+            "footer_crop_ratio": float(self.footer_crop_ratio),
+            "render_dpi": int(self.render_dpi),
+            "max_width_px": int(self.max_width_px),
+            "jpeg_quality": int(self.jpeg_quality),
+            "ai_first_bypass": bool(self.ai_first_bypass),
+            "route_non_admin_text_to_vision": bool(self.route_non_admin_text_to_vision),
+            "max_parallel_workers": int(self.max_parallel_workers),
+            "offline_policy": self.offline_policy,
+            "network_poll_interval_seconds": float(self.network_poll_interval_seconds),
+        }
 
     def __post_init__(self) -> None:
         rm = (self.model_routing_mode or AUTO_MODEL_ROUTING_MODE).strip().lower()
@@ -527,6 +562,22 @@ class AppConfig:
     automation: AutomationConfig = field(default_factory=AutomationConfig)
     tray: TrayConfig = field(default_factory=TrayConfig)
     custom_classification_rules: list[dict[str, Any]] = field(default_factory=list)
+    config_schema_version: int = 2
+    needs_dpapi_migration: bool = field(default=False, repr=False)
+    _dpapi_cache: DpapiBlobCache = field(default_factory=DpapiBlobCache, repr=False)
+
+    @property
+    def undecryptable_key_count(self) -> int:
+        """Number of foreign-machine DPAPI API key blobs preserved verbatim on disk."""
+        total = len(self.ai._foreign_api_key_blobs)
+        for blobs in self.ai._foreign_provider_key_blobs.values():
+            total += len(blobs)
+        return total
+
+    def clear_foreign_secret_blobs(self) -> None:
+        """Discard preserved foreign-machine DPAPI blobs (only on explicit user overwrite)."""
+        self.ai._foreign_api_key_blobs.clear()
+        self.ai._foreign_provider_key_blobs.clear()
 
     @classmethod
     def create(
@@ -624,9 +675,10 @@ class AppConfig:
             raise ValueError("automation.polling_interval_seconds must be > 0")
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize configuration to JSON-compatible dictionary."""
+        """Serialize in-memory configuration to a JSON-compatible dictionary."""
         return {
             "app_version": self.app_version,
+            "config_schema_version": int(self.config_schema_version),
             "portable_mode": self.portable_mode,
             "offline_only": self.offline_only,
             "review_confidence_threshold": self.review_confidence_threshold,
@@ -636,7 +688,7 @@ class AppConfig:
             "watcher": asdict(self.watcher),
             "pdf_engine": asdict(self.pdf_engine),
             "ocr": asdict(self.ocr),
-            "ai": asdict(self.ai),
+            "ai": self.ai.to_dict(),
             "auto_rename": asdict(self.auto_rename),
             "smart_filing": asdict(self.smart_filing),
             "automation": asdict(self.automation),
@@ -644,16 +696,56 @@ class AppConfig:
             "custom_classification_rules": list(self.custom_classification_rules),
         }
 
+    def to_persisted_dict(self) -> dict[str, Any]:
+        """Serialize configuration for disk storage, protecting all API keys via Windows DPAPI
+        and preserving any opaque foreign-machine DPAPI blobs verbatim (P2.1-A)."""
+        data = self.to_dict()
+        ai_data = dict(data["ai"])
+        if sys.platform == "win32":
+            ai_data["api_keys"] = persist_secret_list(
+                self.ai.api_keys,
+                self.ai._foreign_api_key_blobs,
+                self._dpapi_cache,
+            )
+            protected_providers: list[dict[str, Any]] = []
+            for p_item in ai_data.get("providers") or []:
+                if not isinstance(p_item, dict):
+                    continue
+                p_copy = dict(p_item)
+                pid = str(p_copy.get("id") or "custom").strip().lower()
+                foreign_p_blobs = self.ai._foreign_provider_key_blobs.get(pid, [])
+                p_copy["api_keys"] = persist_secret_list(
+                    parse_api_keys(p_copy.get("api_keys", [])),
+                    foreign_p_blobs,
+                    self._dpapi_cache,
+                )
+                protected_providers.append(p_copy)
+            ai_data["providers"] = protected_providers
+        data["ai"] = ai_data
+        return data
+
     def save(self, path: Path | None = None) -> Path:
-        """Persist configuration to JSON file."""
+        """Persist configuration atomically to JSON with DPAPI-encrypted secrets."""
         self.validate()
         self.ensure_directories()
         target = path or self.paths.config_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(self.to_dict(), indent=2, ensure_ascii=False),
-            encoding="utf-8",
+        payload = json.dumps(self.to_persisted_dict(), indent=2, ensure_ascii=False)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=target.name + ".",
+            suffix=".tmp",
+            dir=str(target.parent),
         )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+            self.needs_dpapi_migration = False
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp_name)
         return target
 
     def apply_persisted_dict(self, raw: dict[str, Any]) -> None:
@@ -775,21 +867,65 @@ class AppConfig:
             )
         if isinstance(raw.get("ai"), dict):
             a_raw = raw["ai"]
+            raw_keys_in = a_raw.get("api_keys", self.ai.api_keys)
+            parsed_raw_keys = (
+                list(raw_keys_in)
+                if isinstance(raw_keys_in, list)
+                else parse_api_keys(raw_keys_in)
+            )
+            had_plaintext_on_disk = False
+            if sys.platform == "win32":
+                secret_list, had_plain_main = load_secret_list(
+                    parsed_raw_keys, cache=self._dpapi_cache
+                )
+                decoded_keys = secret_list.plaintext
+                foreign_main = secret_list.foreign_blobs
+                had_plaintext_on_disk = had_plaintext_on_disk or had_plain_main
+            else:
+                decoded_keys = parse_api_keys(parsed_raw_keys)
+                foreign_main = []
+
             raw_providers = a_raw.get("providers", self.ai.providers)
+            decoded_providers: list[dict[str, Any]] = []
+            foreign_prov_blobs: dict[str, list[str]] = {}
+            if isinstance(raw_providers, list):
+                for p_item in raw_providers:
+                    if not isinstance(p_item, dict):
+                        continue
+                    p_copy = dict(p_item)
+                    pid = str(p_copy.get("id") or "custom").strip().lower()
+                    p_raw_keys = p_copy.get("api_keys", [])
+                    p_list = (
+                        list(p_raw_keys)
+                        if isinstance(p_raw_keys, list)
+                        else parse_api_keys(p_raw_keys)
+                    )
+                    if sys.platform == "win32":
+                        p_sec, had_plain_p = load_secret_list(
+                            p_list, cache=self._dpapi_cache
+                        )
+                        p_copy["api_keys"] = p_sec.plaintext
+                        if p_sec.foreign_blobs:
+                            foreign_prov_blobs[pid] = p_sec.foreign_blobs
+                        had_plaintext_on_disk = had_plaintext_on_disk or had_plain_p
+                    else:
+                        p_copy["api_keys"] = parse_api_keys(p_list)
+                    decoded_providers.append(p_copy)
+            else:
+                decoded_providers = list(self.ai.providers)
+                foreign_prov_blobs = dict(self.ai._foreign_provider_key_blobs)
+
+            self.needs_dpapi_migration = had_plaintext_on_disk
             self.ai = AiConfig(
                 enabled=bool(a_raw.get("enabled", self.ai.enabled)),
-                api_keys=parse_api_keys(a_raw.get("api_keys", self.ai.api_keys)),
+                api_keys=decoded_keys,
                 model=str(a_raw.get("model", self.ai.model) or DEFAULT_GEMINI_MODEL).strip(),
                 model_routing_mode=str(
                     a_raw.get("model_routing_mode", self.ai.model_routing_mode)
                     or AUTO_MODEL_ROUTING_MODE
                 ).strip(),
                 gemini_priority=int(a_raw.get("gemini_priority", self.ai.gemini_priority) or 1),
-                providers=(
-                    list(raw_providers)
-                    if isinstance(raw_providers, list)
-                    else list(self.ai.providers)
-                ),
+                providers=decoded_providers,
                 timeout_seconds=int(
                     a_raw.get("timeout_seconds", self.ai.timeout_seconds)
                 ),
@@ -809,6 +945,12 @@ class AppConfig:
                 max_width_px=int(a_raw.get("max_width_px", self.ai.max_width_px)),
                 jpeg_quality=int(a_raw.get("jpeg_quality", self.ai.jpeg_quality)),
                 ai_first_bypass=bool(a_raw.get("ai_first_bypass", self.ai.ai_first_bypass)),
+                route_non_admin_text_to_vision=bool(
+                    a_raw.get(
+                        "route_non_admin_text_to_vision",
+                        self.ai.route_non_admin_text_to_vision,
+                    )
+                ),
                 max_parallel_workers=int(
                     a_raw.get("max_parallel_workers", self.ai.max_parallel_workers)
                 ),
@@ -821,6 +963,8 @@ class AppConfig:
                         self.ai.network_poll_interval_seconds,
                     )
                 ),
+                _foreign_api_key_blobs=foreign_main,
+                _foreign_provider_key_blobs=foreign_prov_blobs,
             )
         if isinstance(raw.get("auto_rename"), dict):
             r_raw = raw["auto_rename"]

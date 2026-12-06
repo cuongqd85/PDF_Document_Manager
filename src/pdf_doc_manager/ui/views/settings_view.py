@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
@@ -321,6 +322,134 @@ class MultiKeyOnboardingDialog(ApiKeyGuideDialog):
         super().__init__(parent, show_go_to_settings=True)
 
 
+class MasterPasswordDialog(QDialog):
+    """Master Password prompt for portable `.pdmcfg` export/import (NFC-safe, no auto-strip)."""
+
+    MIN_PASSWORD_LEN = 8
+
+    def __init__(
+        self,
+        *,
+        mode: str,  # "export" | "import"
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._mode = mode
+        is_export = mode == "export"
+        self.setWindowTitle(
+            "Xuất cấu hình mã hóa USB (.pdmcfg)"
+            if is_export
+            else "Nhập cấu hình mã hóa USB (.pdmcfg)"
+        )
+        self.setMinimumWidth(420)
+
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+
+        desc = QLabel(
+            "Đặt Master Password (tối thiểu 8 ký tự) để mã hóa API Key và cấu hình AI "
+            "bằng AES-256-GCM khi sao chép bản Portable sang máy khác qua USB."
+            if is_export
+            else "Nhập Master Password đã đặt lúc xuất tệp `.pdmcfg`. "
+            "Các API Key giải mã sẽ tự động mã hóa lại bằng Windows DPAPI cho máy tính này."
+        )
+        desc.setWordWrap(True)
+        desc.setStyleSheet("color: #334155;")
+        root.addWidget(desc)
+
+        form = QFormLayout()
+        self.txt_password = QLineEdit()
+        self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.txt_password.setPlaceholderText("Nhập Master Password...")
+        form.addRow("Master Password:", self.txt_password)
+
+        self.txt_confirm: QLineEdit | None = None
+        if is_export:
+            self.txt_confirm = QLineEdit()
+            self.txt_confirm.setEchoMode(QLineEdit.EchoMode.Password)
+            self.txt_confirm.setPlaceholderText("Nhập lại Master Password để xác nhận...")
+            form.addRow("Xác nhận lại:", self.txt_confirm)
+        root.addLayout(form)
+
+        self.chk_show_pw = QCheckBox("Hiện mật khẩu")
+        self.chk_show_pw.toggled.connect(self._toggle_password_visibility)
+        root.addWidget(self.chk_show_pw)
+
+        self.lbl_whitespace_warn = QLabel(
+            "⚠ Lưu ý: Mật khẩu đang có khoảng trắng ở đầu hoặc cuối (hệ thống giữ nguyên không tự cắt)."
+        )
+        self.lbl_whitespace_warn.setWordWrap(True)
+        self.lbl_whitespace_warn.setStyleSheet("color: #B45309; font-size: 8.5pt;")
+        self.lbl_whitespace_warn.setVisible(False)
+        root.addWidget(self.lbl_whitespace_warn)
+        self.txt_password.textChanged.connect(self._check_whitespace_hint)
+
+        self.rad_merge: QRadioButton | None = None
+        self.rad_overwrite: QRadioButton | None = None
+        if not is_export:
+            mode_box = QGroupBox("Chế độ áp dụng cấu hình")
+            mv = QVBoxLayout(mode_box)
+            self.rad_merge = QRadioButton(
+                "Gộp thêm API Key & Provider không trùng (Khuyên dùng — giữ key hiện tại)"
+            )
+            self.rad_merge.setChecked(True)
+            self.rad_overwrite = QRadioButton(
+                "Ghi đè toàn bộ cấu hình AI (xóa cả key cũ chưa giải mã được)"
+            )
+            mv.addWidget(self.rad_merge)
+            mv.addWidget(self.rad_overwrite)
+            root.addWidget(mode_box)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.btn_cancel = QPushButton("Hủy")
+        self.btn_ok = QPushButton("Xuất tệp mã hóa" if is_export else "Giải mã & Nhập")
+        self.btn_ok.setProperty("primary", True)
+        btn_row.addWidget(self.btn_cancel)
+        btn_row.addWidget(self.btn_ok)
+        root.addLayout(btn_row)
+
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_ok.clicked.connect(self._on_accept)
+
+    def _toggle_password_visibility(self, checked: bool) -> None:
+        echo = QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+        self.txt_password.setEchoMode(echo)
+        if self.txt_confirm is not None:
+            self.txt_confirm.setEchoMode(echo)
+
+    def _check_whitespace_hint(self, text: str) -> None:
+        self.lbl_whitespace_warn.setVisible(bool(text) and text != text.strip())
+
+    def _on_accept(self) -> None:
+        pw = self.txt_password.text()
+        if not pw:
+            QMessageBox.warning(self, "Thiếu mật khẩu", "Vui lòng nhập Master Password.")
+            return
+        if self._mode == "export":
+            if len(pw) < self.MIN_PASSWORD_LEN:
+                QMessageBox.warning(
+                    self,
+                    "Mật khẩu quá ngắn",
+                    f"Master Password cần dài tối thiểu {self.MIN_PASSWORD_LEN} ký tự.",
+                )
+                return
+            if self.txt_confirm is not None and pw != self.txt_confirm.text():
+                QMessageBox.warning(
+                    self,
+                    "Mật khẩu không khớp",
+                    "Hai ô Master Password không trùng khớp. Vui lòng nhập lại.",
+                )
+                return
+        self.accept()
+
+    def password(self) -> str:
+        return self.txt_password.text()
+
+    def overwrite_mode(self) -> bool:
+        return bool(self.rad_overwrite is not None and self.rad_overwrite.isChecked())
+
+
 class SettingsView(QWidget):
     """System configuration, OCR runtime check, AI Router & Key Wizard, Custom Rules, Backup/Restore & Projects."""
 
@@ -337,6 +466,8 @@ class SettingsView(QWidget):
         settings_service: SettingsService,
         backup_service: BackupService | None = None,
         is_busy_provider: Callable[[], bool] | None = None,
+        before_restore_hook: Callable[[], bool] | None = None,
+        after_restore_hook: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -345,10 +476,13 @@ class SettingsView(QWidget):
             settings_service.db, settings_service.config
         )
         self._is_busy_provider = is_busy_provider
+        self._before_restore_hook = before_restore_hook
+        self._after_restore_hook = after_restore_hook
         self._ai_check_slot = UiTaskSlot(self)
         self._discover_slot = UiTaskSlot(self)
         self._bulk_import_slot = UiTaskSlot(self)
         self._provider_test_slot = UiTaskSlot(self)
+        self._crypto_slot = UiTaskSlot(self)
         self._key_check_worker: ApiKeyCheckWorker | None = None
         self._provider_entries: list[AiProviderEntry] = []
 
@@ -396,7 +530,7 @@ class SettingsView(QWidget):
         root.addWidget(lbl)
 
         # Group 1: Storage, Safe Data Persistence & Built-in GitHub Updater
-        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn & Cập nhật phần mềm (v1.3.1)")
+        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn & Cập nhật phần mềm (v1.3.2)")
         fs = QFormLayout(gb_sys)
         _configure_form(fs)
         self.lbl_data_dir = QLabel()
@@ -508,12 +642,20 @@ class SettingsView(QWidget):
         root.addWidget(gb_ocr)
 
         # Group 2B: Universal Multi-Provider AI Hub (Gemini flash-lite + OpenAI-Compatible Pool + Clipboard Bulk Import)
-        gb_ai = QGroupBox("Cấu hình AI Hub (v1.3.1 — Gemini & OpenAI-Compatible)")
+        gb_ai = QGroupBox("Cấu hình AI Hub (v1.3.2 — Gemini & OpenAI-Compatible)")
         fa = QFormLayout(gb_ai)
         _configure_form(fa)
         self.chk_ai_enabled = QCheckBox("Bật trích xuất AI thông minh khi có mạng (ưu tiên AI)")
         self.chk_ai_first_bypass = QCheckBox(
             "AI-First Bypass: Bỏ qua Tesseract cho PDF scan (140 DPI JPEG)"
+        )
+        self.chk_route_non_admin_vision = QCheckBox(
+            "Gửi văn bản phi hành chính có text sạch sang Vision AI"
+        )
+        self.chk_route_non_admin_vision.setToolTip(
+            "Tắt (khuyên dùng): giữ bản vẽ CAD / thuyết minh kỹ thuật có text sạch ở luồng native "
+            "để tiết kiệm quota AI và xử lý nhanh khi offline.\n"
+            "Bật: gửi cả nhóm này sang Vision AI để phân loại/trích yếu, tốn thêm quota."
         )
 
         # v1.3.0 Offline handling policy selector
@@ -598,20 +740,43 @@ class SettingsView(QWidget):
             portal_flow.addWidget(b)
         qk_v.addWidget(portal_wrap)
 
-        bulk_row = QHBoxLayout()
-        bulk_row.setSpacing(8)
+        bulk_wrap = QWidget()
+        bulk_flow = FlowLayout(bulk_wrap, margin=0, h_spacing=6, v_spacing=6)
         self.btn_paste_bulk_keys = QPushButton("📋 Dán & Kiểm tra hàng loạt từ Clipboard")
         self.btn_paste_bulk_keys.setProperty("primary", True)
         self.btn_paste_bulk_keys.setToolTip(
             "Tự động tách & lọc trùng toàn bộ API Key (AQ...., AIzaSy..., gsk_..., sk-or-...) trong Clipboard, "
             "kiểm tra kết nối trực tiếp và lưu ngay các key đang hoạt động."
         )
-        bulk_row.addWidget(self.btn_paste_bulk_keys, 0)
-        bulk_row.addStretch(1)
-        qk_v.addLayout(bulk_row)
+        self.btn_export_encrypted_cfg = QPushButton("🔐 Xuất cấu hình USB (Master Password)...")
+        self.btn_export_encrypted_cfg.setToolTip(
+            "Mã hóa toàn bộ API Key & cấu hình AI bằng AES-256-GCM (Master Password) ra tệp .pdmcfg "
+            "để mang bản Portable sang máy tính khác an toàn."
+        )
+        self.btn_import_encrypted_cfg = QPushButton("🔓 Nhập cấu hình USB (Master Password)...")
+        self.btn_import_encrypted_cfg.setToolTip(
+            "Giải mã tệp .pdmcfg bằng Master Password và tự động mã hóa lại API Key gắn với máy tính này bằng Windows DPAPI."
+        )
+        for b in (
+            self.btn_paste_bulk_keys,
+            self.btn_export_encrypted_cfg,
+            self.btn_import_encrypted_cfg,
+        ):
+            bulk_flow.addWidget(b)
+        qk_v.addWidget(bulk_wrap)
+
+        self.lbl_dpapi_foreign_warning = QLabel("")
+        self.lbl_dpapi_foreign_warning.setWordWrap(True)
+        self.lbl_dpapi_foreign_warning.setMinimumWidth(0)
+        self.lbl_dpapi_foreign_warning.setStyleSheet(
+            "background: #FFFBEB; color: #92400E; border: 1px solid #FDE68A; "
+            "border-radius: 5px; padding: 6px 8px; font-size: 8.5pt;"
+        )
+        self.lbl_dpapi_foreign_warning.setVisible(False)
 
         ai_keys_col = QVBoxLayout()
         ai_keys_col.setSpacing(6)
+        ai_keys_col.addWidget(self.lbl_dpapi_foreign_warning)
         ai_keys_col.addWidget(self.txt_ai_keys)
         ai_keys_col.addWidget(quick_keys_box)
 
@@ -742,6 +907,7 @@ class SettingsView(QWidget):
 
         fa.addRow(self.chk_ai_enabled)
         fa.addRow(self.chk_ai_first_bypass)
+        fa.addRow(self.chk_route_non_admin_vision)
         fa.addRow("Khi mất mạng / lỗi:", self.cmb_offline_policy)
         fa.addRow("Chế độ chọn Model:", self.cmb_ai_routing_mode)
         fa.addRow("Model Gemini chính:", model_row)
@@ -1021,6 +1187,8 @@ class SettingsView(QWidget):
             lambda: QDesktopServices.openUrl(QUrl(OPENROUTER_APIKEY_URL))
         )
         self.btn_paste_bulk_keys.clicked.connect(self._paste_and_validate_clipboard_keys)
+        self.btn_export_encrypted_cfg.clicked.connect(self._export_encrypted_config_bundle)
+        self.btn_import_encrypted_cfg.clicked.connect(self._import_encrypted_config_bundle)
         self.btn_api_key_guide.clicked.connect(self._show_api_key_guide)
         self.btn_check_ai.clicked.connect(self._check_gemini_api)
         self.btn_check_all_keys.clicked.connect(lambda: self.start_check_all_keys())
@@ -1081,6 +1249,19 @@ class SettingsView(QWidget):
 
         self.chk_ai_enabled.setChecked(cfg.ai.enabled)
         self.chk_ai_first_bypass.setChecked(bool(getattr(cfg.ai, "ai_first_bypass", True)))
+        self.chk_route_non_admin_vision.setChecked(
+            bool(getattr(cfg.ai, "route_non_admin_text_to_vision", False))
+        )
+        foreign_cnt = int(getattr(cfg, "undecryptable_key_count", 0) or 0)
+        if foreign_cnt > 0:
+            self.lbl_dpapi_foreign_warning.setText(
+                f"⚠ Phát hiện {foreign_cnt} API Key được mã hóa DPAPI từ máy tính khác "
+                "(đang được giữ nguyên vẹn trong config.json). "
+                "Hãy bấm '🔓 Nhập cấu hình USB (Master Password)...' hoặc dán thêm Key cho máy này."
+            )
+            self.lbl_dpapi_foreign_warning.setVisible(True)
+        else:
+            self.lbl_dpapi_foreign_warning.setVisible(False)
         idx_off = self.cmb_offline_policy.findData(
             getattr(cfg.ai, "offline_policy", OFFLINE_POLICY_DEFER_AI)
         )
@@ -1546,12 +1727,27 @@ class SettingsView(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        if self._before_restore_hook is not None:
+            if not self._before_restore_hook():
+                if self._after_restore_hook is not None:
+                    self._after_restore_hook()
+                QMessageBox.warning(
+                    self,
+                    "Tác vụ nền chưa dừng hẳn",
+                    "Vẫn còn luồng nền đang xử lý. Vui lòng thử lại sau vài giây.",
+                )
+                return
+
         try:
             rres = self.backup_service.restore_backup(src_path)
-        except BackupError as exc:
+        except Exception as exc:
+            if self._after_restore_hook is not None:
+                self._after_restore_hook()
             QMessageBox.critical(self, "Lỗi khôi phục dữ liệu", str(exc))
             return
 
+        if self._after_restore_hook is not None:
+            self._after_restore_hook()
         install_wheel_guard(self)
         self.reload()
         self.database_restored.emit()
@@ -1617,6 +1813,92 @@ class SettingsView(QWidget):
         self._discover_slot.shutdown()
         self._bulk_import_slot.shutdown()
         self._provider_test_slot.shutdown()
+        self._crypto_slot.shutdown()
+
+    def _export_encrypted_config_bundle(self) -> None:
+        """Export portable `.pdmcfg` encrypted with Master Password off the UI thread."""
+        dlg = MasterPasswordDialog(mode="export", parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        password = dlg.password()
+        suggested = self.settings_service.get_config().paths.base_dir / "pdm_config_portable.pdmcfg"
+        dest_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Chọn nơi lưu tệp cấu hình mã hóa (.pdmcfg)",
+            str(suggested),
+            "Tệp cấu hình mã hóa PDM (*.pdmcfg);;JSON (*.json)",
+        )
+        if not dest_str:
+            return
+        dest_path = Path(dest_str)
+        self.btn_export_encrypted_cfg.setEnabled(False)
+        self.btn_import_encrypted_cfg.setEnabled(False)
+
+        def _work() -> Path:
+            return self.settings_service.export_encrypted_config(dest_path, password)
+
+        def _on_done(saved_path: Path) -> None:
+            self.btn_export_encrypted_cfg.setEnabled(True)
+            self.btn_import_encrypted_cfg.setEnabled(True)
+            QMessageBox.information(
+                self,
+                "Xuất cấu hình mã hóa thành công",
+                f"Đã mã hóa AES-256-GCM và xuất cấu hình tại:\n{saved_path}\n\n"
+                "Bạn có thể chép tệp này sang máy tính khác và nhập lại bằng Master Password.",
+            )
+
+        def _on_err(err_msg: str) -> None:
+            self.btn_export_encrypted_cfg.setEnabled(True)
+            self.btn_import_encrypted_cfg.setEnabled(True)
+            QMessageBox.critical(self, "Lỗi xuất cấu hình mã hóa", err_msg)
+
+        self._crypto_slot.submit(_work, _on_done, _on_err)
+
+    def _import_encrypted_config_bundle(self) -> None:
+        """Import `.pdmcfg` off the UI thread and re-encrypt keys under local Windows DPAPI."""
+        src_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Chọn tệp cấu hình mã hóa (.pdmcfg) để nhập",
+            str(self.settings_service.get_config().paths.base_dir),
+            "Tệp cấu hình mã hóa PDM (*.pdmcfg *.json)",
+        )
+        if not src_str:
+            return
+        dlg = MasterPasswordDialog(mode="import", parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        password = dlg.password()
+        overwrite = dlg.overwrite_mode()
+        src_path = Path(src_str)
+        self.btn_export_encrypted_cfg.setEnabled(False)
+        self.btn_import_encrypted_cfg.setEnabled(False)
+
+        def _work() -> dict[str, int]:
+            return self.settings_service.import_encrypted_config(
+                src_path,
+                password,
+                overwrite=overwrite,
+            )
+
+        def _on_done(summary: dict[str, int]) -> None:
+            self.btn_export_encrypted_cfg.setEnabled(True)
+            self.btn_import_encrypted_cfg.setEnabled(True)
+            self.reload()
+            self.settings_saved.emit()
+            QMessageBox.information(
+                self,
+                "Nhập cấu hình thành công",
+                f"Đã giải mã và gắn lại API Key theo Windows DPAPI cho máy tính này!\n\n"
+                f"• API Key đã nạp: +{summary.get('added_keys', 0)} (tổng {summary.get('total_keys', 0)} Gemini keys)\n"
+                f"• Provider ngoài: +{summary.get('added_providers', 0)} (tổng {summary.get('total_providers', 0)} providers)",
+            )
+
+        def _on_err(err_msg: str) -> None:
+            self.btn_export_encrypted_cfg.setEnabled(True)
+            self.btn_import_encrypted_cfg.setEnabled(True)
+            QMessageBox.critical(self, "Lỗi nhập cấu hình mã hóa", err_msg)
+
+        self._crypto_slot.submit(_work, _on_done, _on_err)
 
     def _refresh_key_quota_table(self) -> None:
         """Populate Per-Key Quota & Status table for 100% of pasted Gemini keys + configured external provider keys."""
@@ -1634,9 +1916,13 @@ class SettingsView(QWidget):
                     entries.append(tracker.get_snapshot(p_ent.id, p_ent.name, k))
         del cfg_preview
 
-        self.tbl_key_quota.setRowCount(len(entries))
-        for r, ent in enumerate(entries):
-            self._set_quota_table_row(r, ent)
+        self.tbl_key_quota.setUpdatesEnabled(False)
+        try:
+            self.tbl_key_quota.setRowCount(len(entries))
+            for r, ent in enumerate(entries):
+                self._set_quota_table_row(r, ent)
+        finally:
+            self.tbl_key_quota.setUpdatesEnabled(True)
 
     def _set_quota_table_row(self, row: int, ent: KeyQuotaEntry) -> None:
         if row < 0 or row >= self.tbl_key_quota.rowCount():
@@ -1650,7 +1936,12 @@ class SettingsView(QWidget):
             ent.last_error or "—",
         ]
         for c, val in enumerate(vals):
-            it = QTableWidgetItem(val)
+            it = self.tbl_key_quota.item(row, c)
+            if it is None:
+                it = QTableWidgetItem(val)
+                self.tbl_key_quota.setItem(row, c, it)
+            elif it.text() != val:
+                it.setText(val)
             it.setToolTip(val)
             if c == 2:
                 if ent.status == STATUS_READY:
@@ -1659,7 +1950,6 @@ class SettingsView(QWidget):
                     it.setForeground(Qt.GlobalColor.darkYellow)
                 elif ent.status == STATUS_ERROR:
                     it.setForeground(Qt.GlobalColor.red)
-            self.tbl_key_quota.setItem(row, c, it)
 
     def _reset_quota_counters(self) -> None:
         get_quota_tracker().reset_daily_counters()
@@ -1682,7 +1972,8 @@ class SettingsView(QWidget):
             self.txt_ai_keys.toPlainText(),
             self._provider_entries,
         )
-        self._refresh_key_quota_table()
+        if self.tbl_key_quota.rowCount() != len(targets):
+            self._refresh_key_quota_table()
         if not targets:
             self.lbl_quota_progress.setStyleSheet("color: #B06000; font-size: 8.5pt; font-weight: 600;")
             self.lbl_quota_progress.setText("Chưa có API Key nào để kiểm tra.")
@@ -1691,10 +1982,14 @@ class SettingsView(QWidget):
             return None
 
         total = len(targets)
-        for r in range(min(total, self.tbl_key_quota.rowCount())):
-            st_item = self.tbl_key_quota.item(r, 2)
-            if st_item is not None:
-                st_item.setText(STATUS_CHECKING)
+        self.tbl_key_quota.setUpdatesEnabled(False)
+        try:
+            for r in range(min(total, self.tbl_key_quota.rowCount())):
+                st_item = self.tbl_key_quota.item(r, 2)
+                if st_item is not None:
+                    st_item.setText(STATUS_CHECKING)
+        finally:
+            self.tbl_key_quota.setUpdatesEnabled(True)
 
         self.btn_check_all_keys.setEnabled(False)
         self.btn_check_all_keys.setText(f"Đang kiểm tra 0/{total}...")
@@ -1852,6 +2147,7 @@ class SettingsView(QWidget):
         cfg.ocr.smart_early_stop_ocr = self.chk_smart_early_stop.isChecked()
         cfg.ai.enabled = self.chk_ai_enabled.isChecked()
         cfg.ai.ai_first_bypass = self.chk_ai_first_bypass.isChecked()
+        cfg.ai.route_non_admin_text_to_vision = self.chk_route_non_admin_vision.isChecked()
         cfg.ai.offline_policy = str(
             self.cmb_offline_policy.currentData() or OFFLINE_POLICY_DEFER_AI
         )

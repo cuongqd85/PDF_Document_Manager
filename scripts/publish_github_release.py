@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.3.1.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.3.2.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -22,8 +22,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.3.1"
-RELEASE_TITLE = "PDF Document Manager v1.3.1 (Slim, High-Speed & Multi-Provider Edition)"
+TAG_NAME = "v1.3.2"
+RELEASE_TITLE = "PDF Document Manager v1.3.2 (Security, Concurrency & Portable DPAPI Edition)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -79,7 +79,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.3.1",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.3.2",
             "Content-Type": content_type,
         }
 
@@ -143,7 +143,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.3.1")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.3.2")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()

@@ -156,42 +156,57 @@ def test_apply_update_bat_generation_and_detached_launch(
     )
     assert res.ok is True
     expected_bat = (app_dir / "_update_staging" / "apply_update.bat").resolve()
+    expected_ps1 = (app_dir / "_update_staging" / "apply_update.ps1").resolve()
+    expected_manifest = (app_dir / "_update_staging" / "update_manifest.json").resolve()
     assert res.restart_script_path == expected_bat
+    assert res.ps_script_path == expected_ps1
+    assert res.manifest_path == expected_manifest
     assert expected_bat.is_file()
+    assert expected_ps1.is_file()
+    assert expected_manifest.is_file()
 
-    bat = expected_bat.read_text(encoding="utf-8")
-    # 1. Waits for parent PID with Wait-Process + tasklist + taskkill fallback
-    assert "set PARENT_PID=77889" in bat
-    assert "Wait-Process -Id %PARENT_PID%" in bat
-    assert "taskkill /PID %PARENT_PID% /T /F" in bat
-    # 2. Mirrors payload & _internal while strictly excluding portable_data and staging
-    assert f'set "PAYLOAD={res.payload_root}"' in bat
-    assert f'set "DST={app_dir.resolve()}"' in bat
-    assert "/XD portable_data playwright_profile backups _update_staging" in bat
-    assert "/XF config.json documents.db pdf_doc_manager.db apply_update.bat" in bat
-    assert 'robocopy "%PAYLOAD%\\_internal" "%DST%\\_internal" /MIR' in bat
-    # 3. Relaunches PDFDocumentManager.exe and cleans up _update_staging/
-    assert "PDFDocumentManager.exe" in bat
-    assert 'start "" /D "%DST%" "%EXE%"' in bat
-    assert 'rmdir /S /Q ""%STAGING%""' in bat
+    manifest = json.loads(expected_manifest.read_text(encoding="ascii"))
+    assert manifest["parent_pid"] == 77889
+    assert manifest["payload_root"] == str(res.payload_root)
+    assert manifest["app_dir"] == str(app_dir.resolve())
+    assert manifest["exe_path"].endswith("PDFDocumentManager.exe")
 
-    # Verify launch_update_script spawns detached cmd.exe with cwd=app_dir
+    ps1 = expected_ps1.read_text(encoding="ascii")
+    # 1. Waits for parent PID with ProcessName + CreationTime anti-reuse guard (CLM-safe cmdlets)
+    assert "Wait-Process -Id $p.Id" in ps1
+    assert "Stop-Process -Id $p.Id -Force" in ps1
+    # 2. Excludes portable_data and staging cleanly & supports rename-swap + rollback
+    assert "'portable_data'" in ps1
+    assert "'_update_staging'" in ps1
+    assert "ProcessStartInfo" in ps1
+    assert "cleanup_staging.ps1" in ps1
+
+    # Verify launch_update_script spawns powershell.exe directly (zero cmd.exe /c) with handshake
     popen_calls: list[dict[str, Any]] = []
+
+    class _FakeProc:
+        returncode = None
+
+        def poll(self) -> int | None:
+            return None
 
     def fake_popen(cmd: list[str], **kwargs: Any) -> object:
         popen_calls.append({"cmd": cmd, "kwargs": kwargs})
-        return object()
+        (expected_bat.parent / "helper_started.flag").write_text("9999", encoding="ascii")
+        return _FakeProc()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    launch_update_script(expected_bat, app_dir=app_dir)
+    launch_update_script(expected_bat, app_dir=app_dir, handshake_timeout_s=2.0)
     if os.name == "nt":
         assert len(popen_calls) == 1
-        assert popen_calls[0]["cmd"] == ["cmd.exe", "/c", str(expected_bat)]
-        assert popen_calls[0]["kwargs"]["cwd"] == str(app_dir.resolve())
+        assert popen_calls[0]["cmd"][0].lower().endswith("powershell.exe")
+        assert "cmd.exe" not in popen_calls[0]["cmd"][0].lower()
+        assert popen_calls[0]["kwargs"]["env"]["PDM_UPDATE_PS1"] == str(expected_ps1)
+        assert popen_calls[0]["kwargs"]["env"]["PDM_UPDATE_MANIFEST"] == str(expected_manifest)
         assert popen_calls[0]["kwargs"]["close_fds"] is True
         flags = popen_calls[0]["kwargs"]["creationflags"]
-        assert flags & subprocess.DETACHED_PROCESS
         assert flags & subprocess.CREATE_NO_WINDOW
+        assert not (flags & subprocess.DETACHED_PROCESS)
 
 
 def test_app_update_dialog_spawns_detached_script_and_quits_immediately(
