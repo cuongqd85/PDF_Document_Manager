@@ -142,7 +142,7 @@ class ProviderEditorDialog(QDialog):
         self.txt_base_url = QLineEdit(entry.base_url)
         self.txt_base_url.setPlaceholderText("VD: https://api.groq.com/openai/v1 hoặc http://localhost:11434/v1")
         self.txt_model = QLineEdit(entry.model)
-        self.txt_model.setPlaceholderText("VD: meta-llama/llama-4-scout-17b-16e-instruct, qwen2.5vl:7b")
+        self.txt_model.setPlaceholderText("VD: qwen/qwen3.8-27b, qwen2.5vl:7b")
         self.spin_priority = QSpinBox()
         self.spin_priority.setRange(1, 99)
         self.spin_priority.setValue(int(entry.priority))

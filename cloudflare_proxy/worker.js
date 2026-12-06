@@ -198,7 +198,7 @@ function buildUpstreamCandidates(env, stage) {
       id: "groq",
       keys: parseKeyPool(env.GROQ_API_KEYS, env.GROQ_API_KEY),
       url: "https://api.groq.com/openai/v1/chat/completions",
-      model: "meta-llama/llama-4-scout-17b-16e-instruct",
+      model: "qwen/qwen3.8-27b",
       makeHeaders: (k) => ({ Authorization: `Bearer ${k}`, "Content-Type": "application/json" }),
     },
     {
@@ -268,7 +268,7 @@ async function callUpstreams(env, candidates, promptText, dataUrl) {
       const bodyJson = JSON.stringify({
         model: up.model,
         temperature: 0.0,
-        max_tokens: 700,
+        max_tokens: 1024,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
