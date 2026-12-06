@@ -21,7 +21,7 @@ if (-not (Test-Path $QaAuditScript)) {
 }
 & $VenvPython $QaAuditScript
 if ($LASTEXITCODE -ne 0) {
-    throw "QA Preflight Audit that bai ($LASTEXITCODE) — DUNG DONG GOI!"
+    throw "QA Preflight Audit that bai ($LASTEXITCODE) - DUNG DONG GOI!"
 }
 
 Write-Host "[1/7] Kiem tra PyInstaller..." -ForegroundColor Cyan
@@ -116,7 +116,10 @@ Copy-Item -Path (Join-Path $ProjectRoot "assets\donate_qr.png") -Destination (Jo
 
 # Bundle local Tesseract 5 runtime + vie/eng/osd traineddata
 $TessSource = $null
-foreach ($cand in @("C:\Program Files\Tesseract-OCR", "C:\Program Files (x86)\Tesseract-OCR")) {
+$TessCandidates = @()
+if ($env:PDM_TESSERACT_DIR) { $TessCandidates += $env:PDM_TESSERACT_DIR }
+$TessCandidates += @("C:\Program Files\Tesseract-OCR", "C:\Program Files (x86)\Tesseract-OCR")
+foreach ($cand in $TessCandidates) {
     if (Test-Path (Join-Path $cand "tesseract.exe")) {
         $TessSource = $cand
         break
