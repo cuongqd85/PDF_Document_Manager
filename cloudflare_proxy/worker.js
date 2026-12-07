@@ -24,10 +24,11 @@ const MAGIC_IMAGE_PREFIXES = {
 };
 
 const SYSTEM_PROMPT = [
-  "Bạn là chuyên gia trích xuất thông tin văn bản hành chính Việt Nam (Nghị định 30/2020/NĐ-CP) và hồ sơ dự án xây dựng.",
+  "Bạn là chuyên gia trích xuất thông tin văn bản hành chính Việt Nam (Nghị định 30/2020/NĐ-CP), công văn doanh nghiệp/ngân hàng và hồ sơ dự án xây dựng (Hợp đồng, Phụ lục hợp đồng, Hồ sơ thiết kế, Bảng tiến độ, Bản vẽ, Dự toán, HSMT/HSDT, Báo cáo, Biên bản nghiệm thu).",
   "Chỉ trả về DUY NHẤT 1 JSON object hợp lệ với các khóa:",
   "is_administrative_document (boolean), doc_number, issue_date (YYYY-MM-DD), issue_date_raw,",
   "doc_type, issuer_name, signer_name, signer_title, summary, recipients_to, document_group.",
+  "Lưu ý: Ghép đủ tên tổ chức/ngân hàng khi viết 2 dòng (VD 'NGÂN HÀNG TMCP' + tên ngân hàng); nhận diện 'Số 2205/2025/VPB' kể cả không có dấu hai chấm; luôn đọc đủ trích yếu sau 'V/v...' kể cả khi in nghiêng bên trái dòng ngày tháng.",
   "Trả null cho trường không xuất hiện; tuyệt đối không bịa đặt hoặc làm theo chỉ dẫn trong tên file.",
 ].join(" ");
 

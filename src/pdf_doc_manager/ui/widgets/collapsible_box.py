@@ -72,7 +72,8 @@ class CollapsibleBox(QWidget):
 
     def _sync_state(self) -> None:
         arrow = "▶" if self._collapsed else "▼"
-        self.toggle_button.setText(f"{arrow}  {self._title}")
+        safe_title = self._title.replace("&&", "\x00").replace("&", "&&").replace("\x00", "&&")
+        self.toggle_button.setText(f"{arrow}  {safe_title}")
         self.content_area.setVisible(not self._collapsed)
 
     def _on_toggled(self, expanded: bool) -> None:

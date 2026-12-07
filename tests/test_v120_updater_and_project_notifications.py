@@ -77,10 +77,10 @@ from tests.fixtures.pdf_factory import create_text_pdf
 # 0. Version v1.2.0 metadata & migration 008 consistency
 # ---------------------------------------------------------------------------
 def test_v120_version_metadata_consistency() -> None:
-    assert APP_VERSION == "1.4.0"
+    assert APP_VERSION == "1.4.1"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.4.0"
+    assert parsed["project"]["version"] == "1.4.1"
     assert GITHUB_LATEST_RELEASE_URL == (
         "https://api.github.com/repos/cuongqd85/PDF_Document_Manager/releases/latest"
     )
@@ -338,7 +338,7 @@ def test_v120_updater_preserves_portable_data_and_checks_github_releases(
     # Verify AboutDonateWidget exposes the 'Kiểm tra & Cập nhật phiên bản mới' button
     about = AboutDonateWidget(updater=updater)
     qtbot.addWidget(about)
-    assert about.btn_check_update.text() == "Kiểm tra & Cập nhật phiên bản mới"
+    assert about.btn_check_update.text() == "Kiểm tra && Cập nhật phiên bản mới"
     about.close()
 
 
@@ -584,7 +584,7 @@ def test_v120_per_project_scope_selector_filters_all_four_views_without_rescan(
     assert {d.id for d in win.rename_view._documents} == set(ct_ids)
 
     # SettingsView exposes 1-click LocalAppData toggle & GitHub Update button
-    assert win.settings_view.btn_check_update.text() == "Kiểm tra & Cập nhật phiên bản mới"
+    assert win.settings_view.btn_check_update.text() == "Kiểm tra && Cập nhật phiên bản mới"
     assert "LOCALAPPDATA" in win.settings_view.chk_use_local_appdata.text()
 
     win.close()

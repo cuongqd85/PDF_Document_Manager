@@ -48,6 +48,46 @@ _CORRUPT_ADMIN_PHRASE_RE = re.compile(
 
 _URL_SCHEME_RE = re.compile(r"(?:https?|ftp|file)://", re.IGNORECASE)
 
+# Digital signature overlay metadata lines (VGCA, VNPT-CA, Viettel-CA, BKAV-CA, Adobe)
+# commonly stamped onto image-only scanned Vietnamese administrative PDFs.
+_SIG_OVERLAY_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"ng[uư][oờơ]i\s+k[yý]\s*[:\-]|"
+    r"k[yý]\s+b[oởơ]i\s*[:\-]|"
+    r"th[oờơ]i\s+gian\s+k[yý]\s*[:\-]|"
+    r"ng[aà]y\s+k[yý]\s*[:\-]|"
+    r"c[oơ]\s+quan\s*[:\-]|"
+    r"t[oổ]\s+ch[uứ]c\s*[:\-]|"
+    r"[dđ][oơ]n\s+v[iị]\s*[:\-]|"
+    r"ch[uứ]c\s+v[uụ]\s*[:\-]|"
+    r"email\s*[:\-]|"
+    r"vgca\b|"
+    r"ban\s+c[oơ]\s+y[eế]u\b|"
+    r"ch[uứ]ng\s+th[uư]\s+s[oố]\b|"
+    r"digitally\s+signed\s+by\b|"
+    r"signature\s+(?:not\s+)?valid\b|"
+    r"(?:reason|location|date)\s*[:\-]"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def strip_digital_signature_overlay(text: str) -> tuple[str, int]:
+    """Strip digital-signature certificate stamp lines; return `(remaining_text, removed_count)`."""
+    if not text:
+        return "", 0
+    kept: list[str] = []
+    removed = 0
+    for raw_ln in text.splitlines():
+        s = raw_ln.strip()
+        if not s:
+            continue
+        if _SIG_OVERLAY_LINE_RE.match(s):
+            removed += 1
+            continue
+        kept.append(s)
+    return "\n".join(kept), removed
+
 _VN_HINT_TERMS: tuple[str, ...] = (
     "CONG HOA",
     "UY BAN",
@@ -272,6 +312,20 @@ class TextQualityChecker:
             reasons.append(
                 "Văn bản có quá ít ký tự trên toàn tài liệu, nghi ngờ PDF scan hoặc chỉ chứa ảnh."
             )
+        # 3b. Digital-signature overlay text ONLY on top of a scanned image PDF (e.g. VGCA stamp)
+        elif (
+            (sig_info := strip_digital_signature_overlay(normalized))[1] >= 2
+            and (
+                sum(1 for c in sig_info[0] if not c.isspace()) < 80
+                or len([w for w in sig_info[0].split() if any(ch.isalnum() for ch in w)]) < 12
+            )
+        ):
+            status = TextQualityStatus.LOW_TEXT
+            needs_ocr = True
+            reasons.append(
+                f"Chỉ chứa lớp text chữ ký số (VGCA/CA, {sig_info[1]} dòng) trên nền ảnh scan; cần OCR/Vision AI."
+            )
+
         # 4. Sparse text relative to page count or low word density
         elif (
             (non_ws_count / max(page_count, 1)) < self.config.min_good_chars_per_page

@@ -87,6 +87,11 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "HO SO DU THAU": "HSDT",
     "HO SO MOI THAU": "HSMT",
     "HO SO THIET KE": "HSTK",
+    "THUYET MINH THIET KE": "HSTK",
+    "BANG TIEN DO": "BTD",
+    "TIEN DO THI CONG": "BTD",
+    "TIEN DO TONG THE": "BTD",
+    "BIEN PHAP THI CONG": "BPTC",
     "LETTER": "LET",
     "MINUTES OF MEETING": "MoM",
     "REPORT": "RPT",
@@ -115,6 +120,8 @@ _ISSUER_SHORT_MAP: tuple[tuple[str, str], ...] = (
     ("SO GIAO THONG VAN TAI", "SGTVT"),
     ("CUC DUONG SAT", "CDSVN"),
     ("KHO BAC NHA NUOC", "KBNN"),
+    ("NGAN HANG TMCP", "NH"),
+    ("NGAN HANG", "NH"),
 )
 
 

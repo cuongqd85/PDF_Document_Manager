@@ -153,16 +153,23 @@ def build_stage2_header_zoom_jpeg(
     file_path: Path,
     *,
     dpi: int = 240,
-    header_ratio: float = 0.38,
+    header_ratio: float = 0.50,
     max_width_px: int = 1280,
     jpeg_quality: int = 80,
     max_bytes: int = 160_000,
 ) -> bytes:
-    """Render compact high-DPI Page 1 header strip (top 38% at 240 DPI) for Stage 2 red-stamp recovery."""
+    """Render compact high-DPI Page 1 header strip (top 50%+ at 240 DPI) for Stage 2 recovery."""
     p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
     h1, _ = p1_bgr.shape[:2]
-    ratio = max(0.25, min(0.55, float(header_ratio)))
-    crop = p1_bgr[: max(40, int(round(h1 * ratio))), :]
+    ratio = max(0.30, min(0.62, float(header_ratio)))
+    y0 = 0
+    if h1 > 80:
+        gray = cv2.cvtColor(p1_bgr, cv2.COLOR_BGR2GRAY)
+        ink_rows = np.where(np.mean(gray < 235, axis=1) > 0.002)[0]
+        if len(ink_rows) > 0:
+            y0 = min(int(round(0.20 * h1)), max(0, int(ink_rows[0]) - int(round(0.02 * h1))))
+    y1 = min(h1, y0 + max(40, int(round(h1 * ratio))))
+    crop = p1_bgr[y0:y1, :]
     trimmed = _auto_trim_scan_margins(crop, pad_px=8)
     enhanced = _enhance_red_stamp_readability(trimmed)
     return encode_bounded_jpeg(

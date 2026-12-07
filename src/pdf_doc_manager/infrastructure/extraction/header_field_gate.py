@@ -14,6 +14,9 @@ from pdf_doc_manager.domain.models import FieldTrace
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     is_valid_doc_number_structure,
 )
+from pdf_doc_manager.infrastructure.pdf.text_quality import (
+    strip_digital_signature_overlay,
+)
 
 # Detect blank day or blank month parts even when PDF text extraction collapses spaces:
 # e.g. "ngày   tháng 05 năm 2026", "ngày tháng 05 năm 2026", "ngày ... tháng ... năm 2026"
@@ -22,9 +25,19 @@ _BLANK_DATE_PART_RE = re.compile(
     re.IGNORECASE,
 )
 
-# ND30 administrative document markers in Page 1 header (both accented UTF-8 and unaccented ASCII)
+# ND30 / corporate / bank administrative document markers in Page 1 header (accented UTF-8 & ASCII)
 _ND30_MARKER_RE = re.compile(
-    r"CỘNG\s+HÒA\s+XÃ\s+HỘI|CONG\s+HOA\s+XA\s+HOI|\bS[ốo]\s*:|\bV/v\b|K[íi]nh\s+g[ửu]i",
+    r"CỘNG\s+HÒA\s+XÃ\s+HỘI|CONG\s+HOA\s+XA\s+HOI|"
+    r"ĐỘC\s+LẬP\s*[-–—]\s*TỰ\s+DO|DOC\s+LAP\s*[-–—]\s*TU\s+DO|"
+    r"\bS[ốo]\s*[:\.]|\bS[ốo]\s+\d{1,6}\s*/|"
+    r"\bV/v\b|\bV[ềe]\s+vi[ệe]c\b|K[íi]nh\s+g[ửu]i|"
+    r"\bNG[ÂA]N\s+H[ÀA]NG\s+(?:TMCP|NH[ÀA]\s+N[ƯU][ỚO]C)\b|"
+    r"(?:^|\n)\s*(?:QUY[ẾE]T\s+Đ[ỊI]NH|TH[ÔO]NG\s+B[ÁA]O|T[ỜO]\s+TR[ÌI]NH|C[ÔO]NG\s+V[ĂA]N)\b",
+    re.IGNORECASE,
+)
+
+_ADMIN_FILENAME_CUE_RE = re.compile(
+    r"(?:^|[_\-\s])(?:VB|CV|QD|TB|TTR|BC|BB|GM|KH|HD|PLHD|BQLDA|UBND|NGAN_HANG|VPB)(?:[_\-\s\d\.]|$)",
     re.IGNORECASE,
 )
 
@@ -82,8 +95,28 @@ def has_blank_issue_date(page1_text: str | None) -> bool:
 
 
 def has_nd30_header_markers(page1_text: str | None) -> bool:
-    """Return True when Page 1 header contains Decree 30 administrative document cues."""
+    """Return True when Page 1 header contains Decree 30 / corporate / bank letter cues."""
     return _ND30_MARKER_RE.search(header_slice(page1_text)) is not None
+
+
+def is_signature_overlay_only_text(page1_text: str | None) -> bool:
+    """Return True when Page 1 native text is ONLY a digital-signature stamp (VGCA/CA) over a scanned page."""
+    normalized = unicodedata.normalize("NFC", page1_text or "").strip()
+    if not normalized:
+        return False
+    non_sig, removed = strip_digital_signature_overlay(normalized)
+    if removed < 2:
+        return False
+    non_sig_chars = sum(1 for c in non_sig if not c.isspace())
+    non_sig_words = len([w for w in non_sig.split() if any(ch.isalnum() for ch in w)])
+    return non_sig_chars < 90 or non_sig_words < 14
+
+
+def has_admin_filename_cues(file_name: str | None) -> bool:
+    """Return True when filename carries clear administrative document prefixes/codes (e.g. VB_2591, CV_2205)."""
+    if not file_name:
+        return False
+    return _ADMIN_FILENAME_CUE_RE.search(file_name) is not None
 
 
 def is_plausible_issue_date(
@@ -227,6 +260,14 @@ def evaluate_stage1_needs_header_zoom(result: Any) -> tuple[bool, tuple[str, ...
         reasons.append("STAGE1_IMPLAUSIBLE_ISSUE_DATE")
     elif dt_conf < 0.80:
         reasons.append("STAGE1_LOW_CONF_ISSUE_DATE")
+
+    iss_str = str(iss or "").strip()
+    if not iss_str:
+        reasons.append("STAGE1_MISSING_ISSUER")
+
+    sum_str = str(getattr(result, "summary", None) or "").strip()
+    if not sum_str:
+        reasons.append("STAGE1_MISSING_SUMMARY")
 
     return bool(reasons), tuple(reasons)
 

@@ -41,6 +41,7 @@ from pdf_doc_manager.domain.models import (
     format_scan_duration,
     format_scan_timestamp,
 )
+from pdf_doc_manager.ui.widgets.collapsible_box import CollapsibleBox
 from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
 from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.ui.workers.async_runner import (
@@ -80,7 +81,7 @@ class FolderProjectConfigDialog(QDialog):
         vm = QVBoxLayout(gb_mode)
         vm.setSpacing(6)
         self.mode_group = QButtonGroup(self)
-        self.rad_existing_project = QRadioButton("Gán vào Dự án có sẵn (gộp chung dữ liệu, KPI & thông báo)")
+        self.rad_existing_project = QRadioButton("Gán vào Dự án có sẵn (gộp chung dữ liệu, KPI && thông báo)")
         self.rad_new_project = QRadioButton("Tạo Dự án mới / Đặt tên Dự án riêng")
         self.mode_group.addButton(self.rad_existing_project, 0)
         self.mode_group.addButton(self.rad_new_project, 1)
@@ -242,7 +243,7 @@ class FoldersView(QWidget):
         lbl_row1.setStyleSheet("font-weight: 700; color: #334155; padding-right: 4px;")
         self.btn_add = QPushButton("+ Thêm thư mục")
         self.btn_add.setProperty("primary", True)
-        self.btn_edit_project = QPushButton("✏️ Dự án & Thông báo")
+        self.btn_edit_project = QPushButton("✏️ Dự án && Thông báo")
         self.btn_edit_project.setToolTip(
             "Gán thư mục vào Dự án có sẵn hoặc tạo Dự án mới & bật/tắt thông báo Mới / Hỏa tốc / Quá hạn SLA"
         )
@@ -358,11 +359,14 @@ class FoldersView(QWidget):
         fhdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         self.tbl_folders.setColumnWidth(1, 210)
         self.tbl_folders.setColumnWidth(2, 280)
+        self.tbl_folders.setMinimumHeight(180)
         root.addWidget(self.tbl_folders, 2)
 
-        # Recent scan jobs history
-        grp_jobs = QGroupBox("Lịch sử quét gần đây (độc lập theo từng thư mục)")
-        vj = QVBoxLayout(grp_jobs)
+        # Recent scan jobs history (folded inside CollapsibleBox so main folders table has spacious height and rows never clip)
+        self.jobs_collapsible = CollapsibleBox(
+            "Lịch sử quét gần đây (độc lập theo từng thư mục)",
+            collapsed=True,
+        )
         self.tbl_jobs = QTableWidget(0, 12)
         self.tbl_jobs.setHorizontalHeaderLabels(
             [
@@ -383,15 +387,13 @@ class FoldersView(QWidget):
         self.tbl_jobs.setAlternatingRowColors(True)
         self.tbl_jobs.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_jobs.verticalHeader().setVisible(False)
+        self.tbl_jobs.setMinimumHeight(140)
         jhdr = self.tbl_jobs.horizontalHeader()
         jhdr.setMinimumSectionSize(56)
-        for c in (0, 1, 5, 6, 7, 8, 9, 10, 11):
+        for c in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
             jhdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
-        for c, w in ((2, 165), (3, 185), (4, 165)):
-            jhdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-            self.tbl_jobs.setColumnWidth(c, w)
-        vj.addWidget(self.tbl_jobs)
-        root.addWidget(grp_jobs, 1)
+        self.jobs_collapsible.set_content_widget(self.tbl_jobs)
+        root.addWidget(self.jobs_collapsible)
 
         # Connections
         self.btn_refresh.clicked.connect(self.reload)

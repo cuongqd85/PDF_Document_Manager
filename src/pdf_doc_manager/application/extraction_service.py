@@ -96,7 +96,9 @@ from pdf_doc_manager.infrastructure.extraction.header_field_gate import (
     Tier1Verdict,
     evaluate_native_header_fields,
     evaluate_stage1_needs_header_zoom,
+    has_admin_filename_cues,
     has_nd30_header_markers,
+    is_signature_overlay_only_text,
     merge_stage2_header_result,
     overlaps_header_field_lines,
 )
@@ -842,6 +844,8 @@ class ExtractionService:
                 return Tier1Verdict.REJECT, ("POOR_TEXT_QUALITY",)
 
         p1_text = pages[0].raw_text or ""
+        if is_signature_overlay_only_text(p1_text):
+            return Tier1Verdict.REJECT, ("VGCA_SIGNATURE_OVERLAY_ONLY",)
         blank_suffix = extract_blank_doc_number_suffix(p1_text)
         layout1 = analyze_document_layout([pages[0]])
         dn_tr = extract_doc_number(layout1)
@@ -858,6 +862,9 @@ class ExtractionService:
         if not gate.all_valid:
             if has_nd30_header_markers(p1_text):
                 return Tier1Verdict.NEEDS_HEADER_RECOVERY, gate.reasons
+            non_ws_len = sum(1 for ch in p1_text if not ch.isspace())
+            if non_ws_len < 240 and has_admin_filename_cues(doc.file_name):
+                return Tier1Verdict.NEEDS_HEADER_RECOVERY, ("SPARSE_NATIVE_ADMIN_FILENAME",)
             return Tier1Verdict.NON_ADMIN_NATIVE, ("TIER1_NON_ADMIN_NATIVE",)
 
         # P0.1-D: Never touch filesystem / hydrate Google Drive ONLINE_ONLY placeholders
@@ -926,7 +933,7 @@ class ExtractionService:
             file_path,
             page_count,
             dpi=ai_config.render_dpi,
-            header_ratio=ai_config.header_crop_ratio,
+            header_ratio=max(0.45, float(getattr(ai_config, "header_crop_ratio", 0.35))),
             footer_ratio=ai_config.footer_crop_ratio,
             max_width_px=min(1024, int(ai_config.max_width_px or 1024)),
             footer_page_number=footer_page_num,
@@ -1000,7 +1007,7 @@ class ExtractionService:
                         pdf_engine,
                         file_path,
                         dpi=240,
-                        header_ratio=max(0.35, float(getattr(ai_config, "header_crop_ratio", 0.35))),
+                        header_ratio=max(0.52, float(getattr(ai_config, "header_crop_ratio", 0.35))),
                     )
                     stage2_budget = AttemptBudget(
                         max_attempts=2,

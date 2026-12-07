@@ -182,7 +182,7 @@ class AppUpdateDialog(QDialog):
         self.btn_recheck = QPushButton("Kiểm tra lại")
         self.btn_open_release = QPushButton("Mở trang GitHub Release")
         self.btn_open_release.setEnabled(False)
-        self.btn_download_apply = QPushButton("⬇ Tải & Cập nhật ngay (Giữ nguyên dữ liệu)")
+        self.btn_download_apply = QPushButton("⬇ Tải && Cập nhật ngay (Giữ nguyên dữ liệu)")
         self.btn_download_apply.setProperty("primary", True)
         self.btn_download_apply.setEnabled(False)
         self.btn_close = QPushButton("Đóng")
@@ -368,7 +368,7 @@ class AboutDonateWidget(QFrame):
         title_col.addWidget(self.lbl_title)
         title_col.addWidget(self.lbl_copyright)
 
-        self.btn_check_update = QPushButton("Kiểm tra & Cập nhật phiên bản mới")
+        self.btn_check_update = QPushButton("Kiểm tra && Cập nhật phiên bản mới")
         self.btn_check_update.setProperty("primary", True)
         self.btn_check_update.setToolTip(
             "Kiểm tra phiên bản mới từ GitHub Releases và cập nhật an toàn không mất dữ liệu portable_data/"

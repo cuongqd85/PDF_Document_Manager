@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v1.4.0."""
+"""Application-wide constants for PDF Document Manager v1.4.1."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -14,7 +14,7 @@ DONATE_ACCOUNT_NUMBER = "PSP2632619700000020"
 DONATE_CHANNEL = "Ví MoMo hoặc Quét mã VietQR qua mọi ứng dụng ngân hàng"
 DONATE_SUGGESTED_NOTE = "Ung ho PDF Document Manager"
 
-EXTRACTION_PIPELINE_VERSION = "3.9.0"
+EXTRACTION_PIPELINE_VERSION = "3.10.0"
 
 # v1.3.1 Universal Multi-Provider AI Hub & Gemini flash-lite-latest Default Routing
 AUTO_MODEL_ROUTING_MODE = "auto"
@@ -247,11 +247,13 @@ SUPPORTED_AI_STATUSES: tuple[str, ...] = (
 )
 DEFAULT_NETWORK_POLL_INTERVAL_SECONDS = 30.0
 
-# v1.1.0 Non-Standard Engineering Document Types (Ban QLDA Construction Domain)
+# v1.1.0+ Non-Standard Engineering Document Types (Ban QLDA Construction Domain)
 ENGINEERING_DOC_TYPES: tuple[tuple[str, str, str], ...] = (
     # (code, canonical_name, default_dossier_group)
     ("HĐ", "Hợp đồng", "Hợp đồng"),
     ("PLHĐ", "Phụ lục hợp đồng", "Hợp đồng"),
+    ("HSTK", "Hồ sơ thiết kế", "Thiết kế"),
+    ("BTD", "Bảng tiến độ", "Thi công"),
     ("BV", "Bản vẽ", "Thiết kế"),
     ("CDKT", "Chỉ dẫn kỹ thuật", "Thiết kế"),
     ("DT", "Dự toán / Bảng giá", "Thiết kế"),

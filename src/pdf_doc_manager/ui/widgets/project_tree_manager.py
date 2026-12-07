@@ -86,7 +86,7 @@ class ProjectTreeWizardDialog(QDialog):
         root.addLayout(preset_row)
 
         # Project info form
-        gb_proj = QGroupBox("1. Thông tin Dự án & Thư mục gốc Kho lưu trữ")
+        gb_proj = QGroupBox("1. Thông tin Dự án && Thư mục gốc Kho lưu trữ")
         form = QFormLayout(gb_proj)
 
         sel_row = QHBoxLayout()
@@ -122,7 +122,7 @@ class ProjectTreeWizardDialog(QDialog):
         root.addWidget(gb_proj)
 
         # Editable 9-Subfolder Routing Rules Table
-        gb_rules = QGroupBox("2. Cây 9 Thư mục Chuẩn & Quy tắc Định tuyến (Có thể chỉnh sửa trực tiếp)")
+        gb_rules = QGroupBox("2. Cây 9 Thư mục Chuẩn && Quy tắc Định tuyến (Có thể chỉnh sửa trực tiếp)")
         vr = QVBoxLayout(gb_rules)
         self.tbl_rules = QTableWidget(0, 5)
         self.tbl_rules.setHorizontalHeaderLabels(
@@ -157,7 +157,7 @@ class ProjectTreeWizardDialog(QDialog):
         # Footer action buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        self.btn_generate_tree = QPushButton("🚀 Lưu Dự án & Khởi tạo 9 Thư mục Chuẩn")
+        self.btn_generate_tree = QPushButton("🚀 Lưu Dự án && Khởi tạo 9 Thư mục Chuẩn")
         self.btn_generate_tree.setProperty("primary", True)
         self.btn_close = QPushButton("Đóng")
         btn_row.addWidget(self.btn_generate_tree)
@@ -361,7 +361,7 @@ class SmartProjectFilingPanel(QGroupBox):
 
         # Top control rows (2 compact responsive rows to prevent overflow at 1280x720)
         top_row1 = QHBoxLayout()
-        self.chk_auto_filing = QCheckBox("Tự động đổi tên & xếp thư mục khi có file mới")
+        self.chk_auto_filing = QCheckBox("Tự động đổi tên && xếp thư mục khi có file mới")
         self.chk_auto_filing.setStyleSheet("font-weight: 600; color: #1B3A5C;")
 
         self.lbl_threshold = QLabel("Ngưỡng tin cậy: 0.80")

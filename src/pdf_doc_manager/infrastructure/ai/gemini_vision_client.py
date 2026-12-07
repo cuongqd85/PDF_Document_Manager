@@ -381,21 +381,22 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
 
 _ADMIN_VISION_PROMPT = (
     "Bạn là chuyên gia trích xuất dữ liệu văn bản hành chính Việt Nam (Nghị định 30/2020/NĐ-CP), "
-    "hồ sơ kỹ thuật xây dựng Ban QLDA (Hợp đồng, Phụ lục hợp đồng, Bản vẽ thiết kế/thi công, "
+    "công văn doanh nghiệp / ngân hàng / tập đoàn (kể cả mẫu không có dấu hai chấm sau 'Số' như 'Số 2205/2025/VPB' hoặc dòng 'V/v...' in nghiêng nằm ngang hàng với dòng ngày tháng), "
+    "hồ sơ kỹ thuật xây dựng Ban QLDA (Hợp đồng, Phụ lục hợp đồng, Hồ sơ thiết kế / TKKT / TKBVTC / Thuyết minh thiết kế, Bảng tiến độ thi công / tổng thể, Bản vẽ thiết kế/thi công, "
     "Chỉ dẫn kỹ thuật, Dự toán / Bảng giá, HSMT/HSDT, Báo cáo khảo sát/Thẩm tra, Biên bản nghiệm thu, Chứng chỉ CO-CQ), "
     "tài liệu Tiếng Anh quốc tế (hợp đồng FIDIC, thư công vụ, biên bản họp MoM, thông báo, báo cáo) "
     "và văn bản song ngữ Anh - Việt.\n"
-    "Ảnh đầu vào gồm 2 phần ghép theo chiều dọc (ngăn cách bởi vạch đen):\n"
+    "Ảnh đầu vào gồm 2 phần ghép theo chiều dọc (ngăn cách bởi vạch đen) hoặc nguyên trang 1:\n"
     "- Nửa TRÊN: Vùng Header Trang 1 (hoặc khung tên góc dưới-phải nếu là Bản vẽ khổ ngang).\n"
     "- Nửa DƯỚI: Vùng Chữ ký & Nơi nhận Trang cuối (hoặc phần bổ sung khung tên).\n\n"
     "QUY TẮC BẮT BUỘC: Giữ nguyên ngôn ngữ gốc của tài liệu (KHÔNG tự ý dịch văn bản Tiếng Anh sang Tiếng Việt hoặc ngược lại).\n"
     "Hãy phân tích kỹ và trả về JSON đúng schema:\n"
-    "1. is_administrative_document: false CHỈ khi là ảnh chụp hiện trường thuần túy không có văn bản/khung tên hoặc trang trắng; true nếu là văn bản hành chính, thư công vụ, hợp đồng, phụ lục hợp đồng, bản vẽ kỹ thuật có khung tên (đọc mã bản vẽ & tên bản vẽ), chỉ dẫn kỹ thuật, dự toán, HSMT/HSDT, báo cáo khảo sát/thẩm tra, biên bản nghiệm thu, chứng chỉ CO-CQ.\n"
-    "2. doc_number: Số và ký hiệu văn bản / số tham chiếu đầy đủ (Tiếng Việt: 'Số:', '12 /BQLDAĐS-DA5' -> '12/BQLDAĐS-DA5'; Hợp đồng/PLHĐ: số hợp đồng; Bản vẽ khổ ngang: đọc mã/ký hiệu bản vẽ trong khung tên góc dưới bên phải như 'KC-01', 'BV-TKKT-05' làm doc_number; Tiếng Anh: 'Ref.:', 'Our Ref:', 'Letter No.:', 'No.:', 'Contract No.:'). KHÔNG lấy từ 'Số đến' hay 'Your Ref:'. Nếu phần số viết tay trên ảnh bị mờ, đè dấu đỏ hoặc mất chữ số đầu (VD nhìn giống '22/ĐS-QLXD', '4405/...', '4492/...'), BẮT BUỘC đối chiếu với 'Tên file gốc' đính kèm (VD 'VB 1322-DS-QLXD...', 'VB 1405-BQLDADS-A3...', 'QD 4498-QD-UBND...'): khi ký hiệu đuôi tương ứng, hãy lấy đúng con số đầy đủ từ tên file gốc và giữ chuẩn dấu tiếng Việt ('ĐS', 'QĐ', 'BQLDAĐS').\n"
-    "3. issue_date: Chuỗi ISO YYYY-MM-DD (hỗ trợ cả ngày Tiếng Anh như '15 November 2026', 'November 15, 2026', '15-Nov-2026'); issue_date_raw: cụm ngày gốc sạch theo nguyên văn tài liệu. QUY TẮC BẮT BUỘC: Ưu tiên tuyệt đối dò ngày ban hành tại vùng địa danh góc trên bên phải Trang 1 (x >= 45% chiều rộng, y <= 38% chiều cao trang 1, VD 'Hà Nội, ngày ... tháng ... năm ...'). TUYỆT ĐỐI LOẠI BỎ ngày nằm sau cụm 'Căn cứ', 'Thực hiện', văn bản viện dẫn, hoặc ngày diễn ra cuộc họp / sự kiện trong nội dung ('hôm nay, ngày...', 'vào hồi...', 'cuộc họp ngày...').\n"
-    "4. issuer_name: Cơ quan/công ty/liên danh ban hành trực tiếp (nếu góc trái trên Việt Nam có 2 cấp như 'BỘ XÂY DỰNG' + 'BAN QUẢN LÝ DỰ ÁN ĐƯỜNG SẮT' -> LẤY dòng 2; nếu 'ỦY BAN NHÂN DÂN' + địa danh hoặc chỉ còn 'THÀNH PHỐ HÀ NỘI' -> chuẩn hóa thành 'ỦY BAN NHÂN DÂN THÀNH PHỐ HÀ NỘI'; TUYỆT ĐỐI không dính nhãn 'Số:', 'S6:', 'BỊ SỐ:' hay số hiệu văn bản vào issuer_name; giữ nguyên tên công ty/tư vấn Tiếng Anh nếu là thư quốc tế).\n"
-    "5. doc_type: Chọn chính xác theo nhóm NĐ 30 ('Công văn', 'Quyết định', 'Thông báo', 'Tờ trình', 'Báo cáo', 'Biên bản', 'Kế hoạch', 'Giấy mời', ...) hoặc hồ sơ kỹ thuật Ban QLDA ('Hợp đồng', 'Phụ lục hợp đồng', 'Bản vẽ', 'Chỉ dẫn kỹ thuật', 'Dự toán / Bảng giá', 'Hồ sơ mời thầu', 'Hồ sơ dự thầu', 'Báo cáo khảo sát', 'Báo cáo thẩm tra', 'Biên bản nghiệm thu', 'Chứng chỉ / CO-CQ'); nếu tài liệu Tiếng Anh dùng 'Letter', 'Minutes of Meeting', 'Notice', 'Report', 'Contract'.\n"
-    "6. summary: Trích yếu hoặc chủ đề gốc (Tiếng Việt: sau 'V/v' hoặc dưới tên loại VB; Bản vẽ: lấy Tên bản vẽ trong khung tên góc dưới-phải; Tiếng Anh: sau 'Subject:', 'Re:' — giữ nguyên Tiếng Anh; cắt bỏ đoạn bắt đầu bằng chữ thường lửng giữa câu như 'hướng dẫn có liên quan. — Căn cứ...', lọc sạch tiền tố ký tự rác đứng trước động từ hành chính như 'J Sâu Phê duyệt...' -> 'Phê duyệt...', và KHÔNG gộp dòng địa danh ngày tháng hoặc chức danh người ký vào cuối summary).\n"
+    "1. is_administrative_document: false CHỈ khi là ảnh chụp hiện trường thuần túy không có văn bản/khung tên hoặc trang trắng; true nếu là văn bản hành chính, công văn ngân hàng/doanh nghiệp, thư công vụ, hợp đồng, phụ lục hợp đồng, hồ sơ thiết kế / thuyết minh thiết kế, bảng tiến độ thi công / biểu đồ tiến độ, bản vẽ kỹ thuật có khung tên (đọc mã bản vẽ & tên bản vẽ), chỉ dẫn kỹ thuật, dự toán, HSMT/HSDT, báo cáo khảo sát/thẩm tra, biên bản nghiệm thu, chứng chỉ CO-CQ.\n"
+    "2. doc_number: Số và ký hiệu văn bản / số tham chiếu đầy đủ (Tiếng Việt: 'Số:', 'Số 2205/2025/VPB' -> '2205/2025/VPB', '12 /BQLDAĐS-DA5' -> '12/BQLDAĐS-DA5'; Hợp đồng/PLHĐ: số hợp đồng; Bản vẽ khổ ngang: đọc mã/ký hiệu bản vẽ trong khung tên góc dưới bên phải như 'KC-01', 'BV-TKKT-05' làm doc_number; Tiếng Anh: 'Ref.:', 'Our Ref:', 'Letter No.:', 'No.:', 'Contract No.:'). KHÔNG lấy từ 'Số đến' hay 'Your Ref:'. Nếu phần số viết tay trên ảnh bị mờ, đè dấu đỏ hoặc mất chữ số đầu (VD nhìn giống '22/ĐS-QLXD', '4405/...', '4492/...'), BẮT BUỘC đối chiếu với 'Tên file gốc' đính kèm (VD 'VB 1322-DS-QLXD...', 'VB 1405-BQLDADS-A3...', 'QD 4498-QD-UBND...'): khi ký hiệu đuôi tương ứng, hãy lấy đúng con số đầy đủ từ tên file gốc và giữ chuẩn dấu tiếng Việt ('ĐS', 'QĐ', 'BQLDAĐS').\n"
+    "3. issue_date: Chuỗi ISO YYYY-MM-DD (hỗ trợ cả ngày Tiếng Anh như '15 November 2026', 'November 15, 2026', '15-Nov-2026'); issue_date_raw: cụm ngày gốc sạch theo nguyên văn tài liệu. QUY TẮC BẮT BUỘC: Ưu tiên tuyệt đối dò ngày ban hành tại vùng địa danh góc trên bên phải Trang 1 (x >= 45% chiều rộng, y <= 38%–45% chiều cao trang 1, VD 'Hà Nội, ngày ... tháng ... năm ...'). TUYỆT ĐỐI LOẠI BỎ ngày nằm sau cụm 'Căn cứ', 'Thực hiện', văn bản viện dẫn, hoặc ngày diễn ra cuộc họp / sự kiện trong nội dung ('hôm nay, ngày...', 'vào hồi...', 'cuộc họp ngày...').\n"
+    "4. issuer_name: Cơ quan/ngân hàng/công ty/liên danh ban hành trực tiếp (nếu góc trái trên có 2 cấp cơ quan quản lý + đơn vị trực thuộc như 'BỘ XÂY DỰNG' + 'BAN QUẢN LÝ DỰ ÁN ...' -> LẤY dòng 2; nếu là 1 tên tổ chức/ngân hàng/công ty ngắt 2 dòng như 'NGÂN HÀNG TMCP' + 'VIỆT NAM THỊNH VƯỢNG' hoặc 'CÔNG TY CỔ PHẦN' + 'TẬP ĐOÀN ...' -> GHÉP ĐỦ CẢ 2 DÒNG; nếu 'ỦY BAN NHÂN DÂN' + địa danh -> ghép đủ 'ỦY BAN NHÂN DÂN ...'; TUYỆT ĐỐI không dính nhãn 'Số:', 'S6:', 'BỊ SỐ:' hay số hiệu văn bản vào issuer_name; giữ nguyên tên công ty/tư vấn Tiếng Anh nếu là thư quốc tế).\n"
+    "5. doc_type: Chọn chính xác theo nhóm NĐ 30 ('Công văn', 'Quyết định', 'Thông báo', 'Tờ trình', 'Báo cáo', 'Biên bản', 'Kế hoạch', 'Giấy mời', ...) hoặc hồ sơ kỹ thuật Ban QLDA ('Hợp đồng', 'Phụ lục hợp đồng', 'Hồ sơ thiết kế', 'Bảng tiến độ', 'Bản vẽ', 'Chỉ dẫn kỹ thuật', 'Dự toán / Bảng giá', 'Hồ sơ mời thầu', 'Hồ sơ dự thầu', 'Báo cáo khảo sát', 'Báo cáo thẩm tra', 'Biên bản nghiệm thu', 'Chứng chỉ / CO-CQ'); công văn ngân hàng/doanh nghiệp có 'V/v...' chọn 'Công văn'; nếu tài liệu Tiếng Anh dùng 'Letter', 'Minutes of Meeting', 'Notice', 'Report', 'Contract'.\n"
+    "6. summary: Trích yếu hoặc chủ đề gốc (Tiếng Việt: BẮT BUỘC đọc đầy đủ cụm sau 'V/v' — kể cả khi in nghiêng, viết thường đầu câu hoặc nằm ngang hàng bên trái dòng 'Hà Nội, ngày...' — giữ nguyên tiền tố 'V/v ...', hoặc tiêu đề dưới tên loại VB / tên hồ sơ thiết kế / bảng tiến độ; Bản vẽ: lấy Tên bản vẽ trong khung tên góc dưới-phải; Tiếng Anh: sau 'Subject:', 'Re:' — giữ nguyên Tiếng Anh; cắt bỏ đoạn bắt đầu bằng chữ thường lửng giữa câu như 'hướng dẫn có liên quan. — Căn cứ...', lọc sạch tiền tố ký tự rác đứng trước động từ hành chính như 'J Sâu Phê duyệt...' -> 'Phê duyệt...', và KHÔNG gộp dòng địa danh ngày tháng hoặc chức danh người ký vào cuối summary).\n"
     "7. recipients_to: Phần 'Kính gửi:' hoặc Tiếng Anh 'To:', 'Attn:'/'Attention:' ở nửa trên (KHÔNG lấy 'Nơi nhận:' hoặc 'Cc:'/'Distribution:' ở nửa dưới).\n"
     "8. signer_name & signer_title: Họ tên người ký và chức vụ ở khối chữ ký (gồm cả khối sau 'Sincerely,'/'Yours faithfully,' với các chức danh quốc tế như 'Project Director', 'Team Leader', 'Chief Resident Engineer', 'General Director', 'Deputy General Director'; bỏ qua dòng 'Ký bởi:' nếu đã có tên người ký chính).\n"
     "9. document_group: Chọn 1 trong 15 nhóm hồ sơ ('Pháp lý', 'Quản lý dự án', 'Khảo sát', 'Thiết kế', 'Thẩm tra/Thẩm định', 'GPMB', 'Đấu thầu', 'Hợp đồng', 'Thi công', 'Chất lượng/Nghiệm thu', 'An toàn/RAMS', 'Tài chính/Thanh toán', 'Quyết toán', 'Báo cáo', 'Khác').\n"
@@ -867,7 +868,19 @@ def build_header_footer_composite_jpeg(
 
     p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
     h1, _ = p1_bgr.shape[:2]
-    header_crop = p1_bgr[: max(20, int(round(h1 * h_ratio))), :]
+    header_y0 = 0
+    if h1 > 80:
+        import cv2
+        import numpy as np
+
+        gray_p1 = cv2.cvtColor(p1_bgr, cv2.COLOR_BGR2GRAY)
+        ink_p1 = np.where(np.mean(gray_p1 < 235, axis=1) > 0.002)[0]
+        if len(ink_p1) > 0:
+            header_y0 = max(0, int(ink_p1[0]) - int(round(0.02 * h1)))
+            if header_y0 > int(round(0.20 * h1)):
+                header_y0 = int(round(0.20 * h1))
+    header_y1 = min(h1, header_y0 + max(20, int(round(h1 * h_ratio))))
+    header_crop = p1_bgr[header_y0:header_y1, :]
 
     target_footer_page = (
         int(footer_page_number)
@@ -1676,7 +1689,11 @@ def build_extraction_result_from_ai_payload(
     signer_name = _clean_opt_str(payload.get("signer_name"))
     signer_title = _clean_opt_str(payload.get("signer_title"))
     raw_summary = _clean_opt_str(payload.get("summary"))
-    summary = (clean_summary_ocr_artifacts(raw_summary) or None) if raw_summary else None
+    summary = (
+        (clean_summary_ocr_artifacts(raw_summary, allow_lowercase_start=True) or None)
+        if raw_summary
+        else None
+    )
     recipients_to = _clean_opt_str(payload.get("recipients_to"))
     ai_doc_group = _clean_opt_str(payload.get("document_group"))
 

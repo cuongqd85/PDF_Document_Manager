@@ -339,8 +339,16 @@ def _strip_ocr_prefix_before_admin_verb(text: str) -> str:
     return s
 
 
-def _trim_or_reject_lowercase_fragment(text: str) -> str:
-    """Reject or trim summary fragments starting mid-sentence with lowercase text ('hướng dẫn có liên quan. — Căn cứ...')."""
+def _trim_or_reject_lowercase_fragment(
+    text: str,
+    *,
+    allow_lowercase_start: bool = False,
+) -> str:
+    """Reject or trim mid-sentence OCR fragments ('hướng dẫn có liên quan. — Căn cứ...').
+
+    When `allow_lowercase_start=True` (clean Vision AI output where the model omitted 'V/v '),
+    preserve and capitalize valid lowercase subject phrases instead of discarding them.
+    """
     s = (text or "").lstrip(" -–—|:;,.\"'(•")
     if not s:
         return ""
@@ -349,22 +357,34 @@ def _trim_or_reject_lowercase_fragment(text: str) -> str:
         return m_recover.group("rest").strip()
     first_alpha = next((ch for ch in s if ch.isalpha()), None)
     if first_alpha is not None and first_alpha.islower():
+        if allow_lowercase_start and len(s) >= 10 and len(s.split()) >= 2:
+            idx = s.index(first_alpha)
+            return s[:idx] + first_alpha.upper() + s[idx + 1 :]
         return ""
     return s
 
 
-def clean_summary_ocr_artifacts(raw_text: str) -> str:
+def clean_summary_ocr_artifacts(
+    raw_text: str,
+    *,
+    allow_lowercase_start: bool = False,
+) -> str:
     """Normalize whitespace, cut inline 'Căn cứ...', reject mid-sentence fragments & strip OCR prefix noise."""
+    had_inline_body_cut = False
     lines: list[str] = []
     for raw_ln in (raw_text or "").splitlines():
         ln = _RIGHT_COLUMN_DATE_TAIL_RE.sub("", raw_ln).strip()
         ln = _OCR_GARBLED_DATE_NOISE_RE.sub(" ", ln).strip()
+        if _INLINE_BODY_CLAUSE_TAIL_RE.search(ln):
+            had_inline_body_cut = True
         ln = _INLINE_BODY_CLAUSE_TAIL_RE.sub("", ln).strip()
         if ln and not _STOP_SUMMARY_RE.match(ln):
             lines.append(ln)
     joined = normalize_inline_whitespace(" ".join(lines))
     joined = _RIGHT_COLUMN_DATE_TAIL_RE.sub("", joined).strip()
     joined = _OCR_GARBLED_DATE_NOISE_RE.sub(" ", joined)
+    if _INLINE_BODY_CLAUSE_TAIL_RE.search(joined):
+        had_inline_body_cut = True
     joined = _INLINE_BODY_CLAUSE_TAIL_RE.sub("", joined)
     joined = normalize_inline_whitespace(joined)
     joined = strip_trailing_signer_titles(joined)
@@ -380,7 +400,10 @@ def clean_summary_ocr_artifacts(raw_text: str) -> str:
         joined,
     )
     joined = _strip_ocr_prefix_before_admin_verb(joined)
-    joined = _trim_or_reject_lowercase_fragment(joined)
+    joined = _trim_or_reject_lowercase_fragment(
+        joined,
+        allow_lowercase_start=(allow_lowercase_start and not had_inline_body_cut),
+    )
     joined = re.sub(r"\s+([,.;:])", r"\1", joined)
     return joined.strip(" -|—–")
 

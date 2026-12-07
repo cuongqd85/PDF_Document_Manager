@@ -119,6 +119,7 @@ DEFAULT_SUBFOLDER_ROUTING_RULES: tuple[dict[str, Any], ...] = (
         "subfolder_name": "02_Thiet_ke_Du_toan_Tham_dinh",
         "display_label": SMART_PROJECT_SUBFOLDER_LABELS["02_Thiet_ke_Du_toan_Tham_dinh"],
         "doc_types": [
+            "Hồ sơ thiết kế",
             "Bản vẽ",
             "Chỉ dẫn kỹ thuật",
             "Dự toán / Bảng giá",
@@ -127,6 +128,8 @@ DEFAULT_SUBFOLDER_ROUTING_RULES: tuple[dict[str, Any], ...] = (
         ],
         "dossier_groups": ["Khảo sát", "Thiết kế", "Thẩm tra/Thẩm định"],
         "keywords": [
+            "hồ sơ thiết kế",
+            "thuyết minh thiết kế",
             "thiết kế",
             "bản vẽ",
             "dự toán",
@@ -134,6 +137,8 @@ DEFAULT_SUBFOLDER_ROUTING_RULES: tuple[dict[str, Any], ...] = (
             "thẩm tra",
             "khảo sát",
             "tkkt",
+            "tkbvtc",
+            "tkcs",
             "bvtc",
             "chỉ dẫn kỹ thuật",
         ],
@@ -201,9 +206,13 @@ DEFAULT_SUBFOLDER_ROUTING_RULES: tuple[dict[str, Any], ...] = (
     {
         "subfolder_name": "06_Tien_do_Bao_cao_Giao_ban",
         "display_label": SMART_PROJECT_SUBFOLDER_LABELS["06_Tien_do_Bao_cao_Giao_ban"],
-        "doc_types": ["Báo cáo", "Thông báo", "Biên bản", "Kế hoạch", "Minutes of Meeting", "Report"],
+        "doc_types": ["Bảng tiến độ", "Báo cáo", "Thông báo", "Biên bản", "Kế hoạch", "Minutes of Meeting", "Report"],
         "dossier_groups": ["Báo cáo"],
         "keywords": [
+            "bảng tiến độ",
+            "tiến độ thi công",
+            "tiến độ tổng thể",
+            "biểu đồ tiến độ",
             "tiến độ",
             "giao ban",
             "kiểm điểm",

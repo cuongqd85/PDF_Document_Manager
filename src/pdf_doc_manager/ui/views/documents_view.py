@@ -199,6 +199,7 @@ class DocumentsView(QWidget):
 
         self.btn_columns = QToolButton()
         self.btn_columns.setText("Ẩn/hiện cột")
+        self.btn_columns.setStyleSheet("QToolButton { padding-right: 18px; }")
         self.btn_columns.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.col_menu = QMenu(self.btn_columns)
         self.btn_columns.setMenu(self.col_menu)
@@ -404,9 +405,23 @@ class DocumentsView(QWidget):
         self._init_column_menu()
         left_v.addWidget(self.table, 1)
 
-        # Pagination bar (capped at 100 rows per batch to prevent UI stutter)
+        self.content_splitter.addWidget(left_pane)
+
+        # Right Pane: Generous Embedded PDF Preview (minimumHeight >= 340px, >= 45% splitter share)
+        self.pdf_viewer = PdfViewerWidget(self.doc_service, page_cache=page_cache)
+        self.pdf_viewer.setMinimumHeight(340)
+        self.pdf_viewer.setMinimumWidth(340)
+        self.content_splitter.addWidget(self.pdf_viewer)
+        self.content_splitter.setStretchFactor(0, 53)
+        self.content_splitter.setStretchFactor(1, 47)
+        self.content_splitter.setSizes([570, 500])
+        root.addWidget(self.content_splitter, 1)
+
+        # Full-width single-row pagination bar (capped at 100 rows per batch, zero wrapping at 1280x720)
         pag_wrap = QWidget()
-        pag = FlowLayout(pag_wrap, margin=0, h_spacing=6, v_spacing=4)
+        pag = QHBoxLayout(pag_wrap)
+        pag.setContentsMargins(0, 2, 0, 0)
+        pag.setSpacing(6)
         self.btn_check_all = QPushButton("Chọn tất cả [✓]")
         self.btn_uncheck_all = QPushButton("Bỏ chọn")
         self.lbl_count = QLabel("Tổng: 0 văn bản")
@@ -417,30 +432,17 @@ class DocumentsView(QWidget):
         self.btn_prev_page = QPushButton("◀ Trước")
         self.lbl_page = QLabel("Trang 1 / 1")
         self.btn_next_page = QPushButton("Sau ▶")
-        for w in (
-            self.btn_check_all,
-            self.btn_uncheck_all,
-            self.lbl_count,
-            QLabel("Dòng/trang:"),
-            self.cmb_page_size,
-            self.btn_prev_page,
-            self.lbl_page,
-            self.btn_next_page,
-        ):
-            pag.addWidget(w)
-        left_v.addWidget(pag_wrap)
-
-        self.content_splitter.addWidget(left_pane)
-
-        # Right Pane: Generous Embedded PDF Preview (minimumHeight >= 340px, >= 45% splitter share)
-        self.pdf_viewer = PdfViewerWidget(self.doc_service, page_cache=page_cache)
-        self.pdf_viewer.setMinimumHeight(340)
-        self.pdf_viewer.setMinimumWidth(340)
-        self.content_splitter.addWidget(self.pdf_viewer)
-        self.content_splitter.setStretchFactor(0, 52)
-        self.content_splitter.setStretchFactor(1, 48)
-        self.content_splitter.setSizes([560, 510])
-        root.addWidget(self.content_splitter, 1)
+        pag.addWidget(self.btn_check_all)
+        pag.addWidget(self.btn_uncheck_all)
+        pag.addSpacing(8)
+        pag.addWidget(self.lbl_count)
+        pag.addStretch(1)
+        pag.addWidget(QLabel("Dòng/trang:"))
+        pag.addWidget(self.cmb_page_size)
+        pag.addWidget(self.btn_prev_page)
+        pag.addWidget(self.lbl_page)
+        pag.addWidget(self.btn_next_page)
+        root.addWidget(pag_wrap)
 
         # Connect signals
         self.btn_search_fts.clicked.connect(self._on_apply_filters)

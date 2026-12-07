@@ -20,7 +20,7 @@
     },
     {
       "name": "Thiết kế",
-      "strong_keywords": ["thiet ke co so", "thiet ke ky thuat", "thiet ke ban ve thi cong", "ho so thiet ke", "thuyet minh thiet ke", "dieu chinh thiet ke"],
+      "strong_keywords": ["thiet ke co so", "thiet ke ky thuat", "thiet ke ban ve thi cong", "ho so thiet ke", "thuyet minh thiet ke", "thuyet minh tinh toan", "dieu chinh thiet ke", "tkkt", "tkbvtc", "tkcs"],
       "weak_keywords": ["ban ve", "tuyen duong sat", "nha ga", "depot", "phuong an tuyen"]
     },
     {
@@ -45,7 +45,7 @@
     },
     {
       "name": "Thi công",
-      "strong_keywords": ["bien phap thi cong", "nhat ky thi cong", "khoi cong", "trien khai thi cong", "an toan thi cong", "to chuc thi cong", "mat bang thi cong"],
+      "strong_keywords": ["bien phap thi cong", "nhat ky thi cong", "khoi cong", "trien khai thi cong", "an toan thi cong", "to chuc thi cong", "mat bang thi cong", "bang tien do", "tien do thi cong", "tien do tong the", "bieu do tien do", "tien do thuc hien", "master schedule", "construction schedule"],
       "weak_keywords": ["cong truong", "hang muc thi cong", "lap dat"]
     },
     {
@@ -60,7 +60,7 @@
     },
     {
       "name": "Tài chính/Thanh toán",
-      "strong_keywords": ["thanh toan", "tam ung", "giai ngan", "ke hoach von", "de nghi thanh toan", "khoi luong hoan thanh", "hoa don", "oda"],
+      "strong_keywords": ["thanh toan", "tam ung", "giai ngan", "ke hoach von", "de nghi thanh toan", "khoi luong hoan thanh", "hoa don", "oda", "ngan hang", "bao lanh", "han muc tin dung", "giai toa", "chuyen tien"],
       "weak_keywords": ["von ngan sach", "ngan sach", "tai chinh"]
     },
     {

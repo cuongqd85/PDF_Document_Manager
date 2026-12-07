@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.0.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.1.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.0"
-RELEASE_TITLE = "PDF Document Manager v1.4.0 (Zero-Key Free Vision Proxy, Multi-Provider Weighted Striping & Portable DPAPI)"
+TAG_NAME = "v1.4.1"
+RELEASE_TITLE = "PDF Document Manager v1.4.1 (Full-Height Review UI, VGCA Scan Fix, Design/Schedule & Bank Letter AI)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -80,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.4.0",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.1",
             "Content-Type": content_type,
         }
 
@@ -144,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.0")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.1")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -231,23 +231,23 @@ def build_release_notes(
     p_mb = portable_zip.stat().st_size / (1024 * 1024)
     s_mb = source_zip.stat().st_size / (1024 * 1024)
     return (
-        "## PDF Document Manager v1.4.0 (Zero-Key Free Vision Proxy, Multi-Provider Weighted Striping & Portable DPAPI)\n\n"
-        "Phiên bản nâng cấp lớn cho phép người dùng mới **quét & trích xuất PDF scan bằng AI ngay lập tức chưa cần tự tạo API Key**, "
-        "kết hợp **điều phối đa nhà cung cấp phân tải đan xen (Weighted Striping)**, **chống vòng lặp `PENDING_AI`**, "
-        "và **bảo mật DPAPI Portable `A -> B -> A` không mất key giữa các máy**.\n\n"
-        "### Các nâng cấp nổi bật trong v1.4.0\n"
-        "1. **Zero-Key Out-of-the-Box qua Free Vision Proxy (`proxy_vision_client.py`, `cloudflare_proxy/`, `FreeProxyConsentDialog`):**\n"
-        "   - Khi chưa có API Key cá nhân hoặc Ollama cục bộ, hộp thoại xác nhận một lần `FreeProxyConsentDialog` cho phép chạy ngay qua Free Vision Proxy (hoặc chuyển sang nhập key riêng / chạy Offline), kèm cảnh báo không gửi tài liệu mật.\n"
-        "   - Giới hạn 2 tầng nguyên tử bằng Cloudflare Durable Object SQLite (`50` lượt/ngày & `8 RPM` theo `X-Client-ID`, `300` lượt/ngày & `24 RPM` theo IP chuẩn hóa `IPv6 /64`), tối ưu ảnh `<= 180 KB` trước khi gửi và chặn tuyệt đối văn bản sạch / phi hành chính / trùng `SHA-256` để tiết kiệm quota.\n"
-        "2. **Multi-Provider Weighted Striping, Stage 2 Header Zoom & Ollama Discovery (`weighted_scheduler.py`, `multi_provider_client.py`, `ollama_discovery.py`, `header_field_gate.py`):**\n"
-        "   - Tách cứng bể `VISION_POOL` và `TEXT_ONLY_POOL`, hậu kiểm **Vision Canary** & danh sách model `:free` OpenRouter để tuyệt đối không gửi ảnh scan sang model chỉ hỗ trợ chữ.\n"
-        "   - Hỗ trợ đầy đủ Google Gemini (`gemini-flash-lite-latest`, `gemini-2.5-flash`, `gemma-3-27b-it`), Groq, OpenRouter (`openrouter/free`), Mistral, và dò ngầm không chặn Ollama (`127.0.0.1:11434`, timeout tuyệt đối `250ms` + kiểm tra `/api/show` đa phiên bản).\n"
-        "   - Tự động leo thang Pha 2 **Header Zoom `240 DPI`** (tối đa 1 lần/hồ sơ) khi Pha 1 trượt kiểm định cấu trúc Số/Ngày.\n"
-        "3. **Chống Vòng Lặp Hàng Đợi & Bảo Toàn DPAPI Portable (`network_watcher.py`, `secret_scrubber.py`, `crypto_store.py`, `config.py`, `settings_service.py`):**\n"
-        "   - Phân loại lỗi `AiErrorClass` (`OFFLINE` / `QUOTA` / `TRANSIENT` / `PERMANENT`), áp dụng `not_before_utc` và dừng thử lại sau `MAX_QUEUE_ATTEMPTS = 8`.\n"
-        "   - Bảo toàn `orphan_provider_key_blobs` khi xóa provider trên máy khác, sao lưu tự động `config.json.bak` / `.pre-import-*.bak`, cảnh báo ghi đè `.pdmcfg`, và bộ lọc che 100% API Key (`SecretScrubber`) trên toàn bộ log & thông báo lỗi.\n\n"
-        "### Nền tảng bảo mật & hiệu năng kế thừa từ v1.3.2\n"
-        "- Chặn chèn công thức CSV/Excel (`=`, `+`, `-`, `@`) khi xuất `.xlsx`, xác minh `SHA-256` + chữ ký updater an toàn, gom tác vụ AI/Hash/OCR về `SharedWorkerPoolManager` và `threading.local()` cho kết nối SQLite.\n\n"
+        "## PDF Document Manager v1.4.1 (Full-Height Review UI, VGCA Scan Fix, Design/Schedule & Bank Letter AI)\n\n"
+        "Bản nâng cấp tinh chỉnh sâu giao diện và lõi trích xuất thực tế trên nền tảng **v1.4.0**, khắc phục triệt để tình trạng che lấp trường dữ liệu trên màn hình Review, "
+        "lỗi bỏ sót Cơ quan ban hành & Trích yếu ở văn bản scan ký số VGCA, nâng cao nhận diện **Hồ sơ thiết kế / Bảng tiến độ** và **Công văn ngân hàng / doanh nghiệp**.\n\n"
+        "### Các nâng cấp nổi bật trong v1.4.1\n"
+        "1. **Tái cấu trúc giao diện Review 3 cột thoáng rộng & Sửa lỗi hiển thị (`review_view.py`, `documents_view.py`, `folders_view.py`, `collapsible_box.py`):**\n"
+        "   - Khung xem PDF ở cột giữa chiếm trọn chiều cao màn hình (`>= 540px` ở `1280×720`); cột phải đặt bộ tab `Metadata | Liên kết | ✨ Tóm tắt AI` toàn chiều cao (`form_scroll_area >= 240px`), hiển thị rõ 4 trường chỉnh sửa cùng lúc không còn bị nén/che chữ.\n"
+        "   - Chuẩn hóa toàn bộ ký tự `&` -> `&&` trên mọi nút bấm, tiêu đề nhóm, tab và `CollapsibleBox` (xóa hoàn toàn dấu gạch chân `_` ngoài ý muốn).\n"
+        "   - Đưa thanh phân trang `DocumentsView` về 1 dòng gọn gàng toàn chiều ngang và thu gọn bảng `Lịch sử quét gần đây` trong `FoldersView` vào `CollapsibleBox` để không bị cắt dòng.\n"
+        "2. **Khắc phục triệt để lỗi `TIER1_NON_ADMIN_NATIVE` trên PDF scan ký số VGCA (`text_quality.py`, `header_field_gate.py`, `extraction_service.py`):**\n"
+        "   - Nhận diện và tách lớp chữ ký số (`Người ký:`, `Email:`, `Cơ quan:`, `Thời gian ký:`, `VGCA/CA`) phủ trên ảnh scan để tự động định tuyến sang **Vision AI / OCR** thay vì bỏ qua như văn bản phi hành chính, trích xuất đầy đủ **Cơ quan ban hành** và **Trích yếu nội dung**.\n"
+        "3. **Phân loại chuẩn Hồ sơ thiết kế (`HSTK`) & Bảng tiến độ (`BTD`) (`document_classifier.py`, `non_admin_filter.py`, `project_organizer.py`, `file_renamer.py`):**\n"
+        "   - Bổ sung đầy đủ luật nhận diện, mã rút gọn và định tuyến 9 thư mục chuẩn cho **Hồ sơ thiết kế** (`TKKT`, `TKBVTC`, `TKCS`, `Thuyết minh thiết kế` -> `02_Thiet_ke_Du_toan_Tham_dinh`) và **Bảng tiến độ** (`Tiến độ thi công`, `Tiến độ tổng thể`, `Biểu đồ tiến độ`, `Master Schedule` -> `06_Tien_do_Bao_cao_Giao_ban`), tránh rơi vào nhóm `Phi văn bản (PVB)`.\n"
+        "4. **Nhận diện chuẩn Công văn Ngân hàng & Doanh nghiệp ngoài mẫu NĐ 30 (`issuer_parser.py`, `summary_parser.py`, `doc_number_parser.py`, `gemini_vision_client.py`, `scan_image_optimizer.py`):**\n"
+        "   - Ghép chính xác tên ngân hàng / doanh nghiệp 2 dòng (`NGÂN HÀNG TMCP ...`, `CÔNG TY CỔ PHẦN ...`), nhận diện `Số 2205/2025/...` không có dấu hai chấm.\n"
+        "   - Khắc phục lỗi xóa nhầm trích yếu viết thường từ Vision AI (`clean_summary_ocr_artifacts(allow_lowercase_start=True)`), mở rộng vùng cắt Header (`45%` Pha 1 / `52%` Pha 2 + tự cắt lề trắng trên) và kích hoạt **Stage 2 Header Zoom `240 DPI`** khi thiếu Trích yếu hoặc Cơ quan ban hành.\n\n"
+        "### Kế thừa toàn bộ tính năng v1.4.0\n"
+        "- Zero-Key Free Vision Proxy, Multi-Provider Weighted Striping (Gemini / Groq / OpenRouter / Mistral / Ollama), chống vòng lặp `PENDING_AI`, bảo mật DPAPI Portable `A -> B -> A` và SecretScrubber.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
         "| :--- | ---: | :--- |\n"

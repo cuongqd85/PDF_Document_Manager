@@ -416,8 +416,8 @@ class MainWindow(QMainWindow):
         nav_defs = [
             (self.IDX_DASHBOARD, "DASHBOARD"),
             (self.IDX_DOCUMENTS, "DANH MỤC VĂN BẢN"),
-            (self.IDX_REVIEW, "REVIEW & LIÊN KẾT VB"),
-            (self.IDX_RENAME, "ĐỔI TÊN & LƯU TRỮ"),
+            (self.IDX_REVIEW, "REVIEW && LIÊN KẾT VB"),
+            (self.IDX_RENAME, "ĐỔI TÊN && LƯU TRỮ"),
             (self.IDX_FOLDERS, "THƯ MỤC QUÉT"),
             (self.IDX_STATS, "THỐNG KÊ"),
             (self.IDX_SETTINGS, "CÀI ĐẶT"),
@@ -715,7 +715,7 @@ class MainWindow(QMainWindow):
 
     def _apply_status_bar_stats(self, stats: DashboardStats) -> None:
         review_btn = self.nav_buttons[self.IDX_REVIEW]
-        review_btn.setText(f"REVIEW & LIÊN KẾT ({stats.needs_review_count})")
+        review_btn.setText(f"REVIEW && LIÊN KẾT ({stats.needs_review_count})")
         busy_txt = "Đang xử lý" if self.job_manager.is_busy() else "Sẵn sàng"
         mode_tag = (
             "AI + Offline" if self.config.ai.has_any_active_provider() else "Offline"

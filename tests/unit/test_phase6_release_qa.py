@@ -32,10 +32,10 @@ from pdf_doc_manager.ui.main_window import MainWindow
 
 
 def test_app_version_unified_to_1_0_0() -> None:
-    assert APP_VERSION == "1.4.0"
+    assert APP_VERSION == "1.4.1"
     pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
     parsed = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.4.0"
+    assert parsed["project"]["version"] == "1.4.1"
 
 
 def test_frozen_path_resolution_for_resources_migrations_and_tesseract(

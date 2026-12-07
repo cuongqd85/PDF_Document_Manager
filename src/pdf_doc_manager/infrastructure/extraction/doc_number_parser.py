@@ -260,7 +260,9 @@ def is_valid_doc_number_structure(value: str | None) -> tuple[bool, float]:
         norm,
     ):
         return True, 0.96
-    if re.fullmatch(r"\d{1,6}(?:/(?:19|20)\d{2})?/[A-ZĐ]{2,12}", norm):
+    if re.fullmatch(r"\d{1,6}/(?:19|20)\d{2}/[A-ZĐ0-9]{2,12}", norm):
+        return True, 0.92
+    if re.fullmatch(r"\d{1,6}/[A-ZĐ]{2,12}", norm):
         return True, 0.84
     if re.fullmatch(r"\d{1,6}/[A-ZĐ0-9\-\.]{2,25}", norm):
         return True, 0.72

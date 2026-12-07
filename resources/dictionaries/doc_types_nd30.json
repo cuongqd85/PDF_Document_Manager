@@ -32,6 +32,8 @@
     {"code": "PB", "name": "Phiếu báo", "aliases": ["Phieu bao"]},
     {"code": "TC_KHAC", "name": "Thư công", "aliases": ["Thu cong"]},
     {"code": "PLHĐ", "name": "Phụ lục hợp đồng", "aliases": ["Phu luc hop dong", "PLHD"]},
+    {"code": "HSTK", "name": "Hồ sơ thiết kế", "aliases": ["Ho so thiet ke", "Thiet ke ky thuat", "Thiet ke ban ve thi cong", "Thiet ke co so", "Thuyet minh thiet ke", "HSTK", "TKKT", "TKBVTC", "TKCS"]},
+    {"code": "BTD", "name": "Bảng tiến độ", "aliases": ["Bang tien do", "Tien do thi cong", "Tien do tong the", "Bieu do tien do", "Ke hoach tien do", "Tien do thuc hien", "Master Schedule", "Construction Schedule", "BTD"]},
     {"code": "BV", "name": "Bản vẽ", "aliases": ["Ban ve", "BV", "BVTC"]},
     {"code": "CDKT", "name": "Chỉ dẫn kỹ thuật", "aliases": ["Chi dan ky thuat", "CDKT"]},
     {"code": "DT", "name": "Dự toán / Bảng giá", "aliases": ["Du toan", "Bang gia", "BOQ", "DT"]},

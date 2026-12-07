@@ -290,7 +290,7 @@ class ApiKeyGuideDialog(QDialog):
         self.lbl_copied.setStyleSheet("color: #137333; font-weight: 600;")
         self.btn_go_to_settings: QPushButton | None = None
         if show_go_to_settings:
-            self.btn_go_to_settings = QPushButton("Mở Cài đặt & Dán API Key")
+            self.btn_go_to_settings = QPushButton("Mở Cài đặt && Dán API Key")
             self.btn_go_to_settings.setProperty("primary", True)
             self.btn_go_to_settings.clicked.connect(self._request_go_to_settings)
         self.btn_close = QPushButton(
@@ -410,7 +410,7 @@ class MasterPasswordDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self.btn_cancel = QPushButton("Hủy")
-        self.btn_ok = QPushButton("Xuất tệp mã hóa" if is_export else "Giải mã & Nhập")
+        self.btn_ok = QPushButton("Xuất tệp mã hóa" if is_export else "Giải mã && Nhập")
         self.btn_ok.setProperty("primary", True)
         btn_row.addWidget(self.btn_cancel)
         btn_row.addWidget(self.btn_ok)
@@ -600,7 +600,7 @@ class SettingsView(QWidget):
         root.addWidget(lbl)
 
         # Group 1: Storage, Safe Data Persistence & Built-in GitHub Updater
-        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn & Cập nhật phần mềm (v1.3.2)")
+        gb_sys = QGroupBox("Lưu trữ dữ liệu an toàn && Cập nhật phần mềm")
         fs = QFormLayout(gb_sys)
         _configure_form(fs)
         self.lbl_data_dir = QLabel()
@@ -620,7 +620,7 @@ class SettingsView(QWidget):
             "Tự động di chuyển DB, config.json & cấu hình AI — thay thế thư mục app không bao giờ mất dữ liệu."
         )
         storage_btn_row = QHBoxLayout()
-        self.btn_migrate_storage = QPushButton("Áp dụng & Di chuyển dữ liệu")
+        self.btn_migrate_storage = QPushButton("Áp dụng && Di chuyển dữ liệu")
         storage_btn_row.addWidget(self.btn_migrate_storage, 0)
         storage_btn_row.addStretch(1)
         storage_action_col.addWidget(self.chk_use_local_appdata)
@@ -630,7 +630,7 @@ class SettingsView(QWidget):
         update_row = QVBoxLayout()
         update_row.setSpacing(4)
         update_btn_row = QHBoxLayout()
-        self.btn_check_update = QPushButton("Kiểm tra & Cập nhật phiên bản mới")
+        self.btn_check_update = QPushButton("Kiểm tra && Cập nhật phiên bản mới")
         self.btn_check_update.setProperty("primary", True)
         self.btn_check_update.setToolTip(
             "Truy vấn GitHub Releases (cuongqd85/PDF_Document_Manager), tải bản mới & giải nén bỏ qua portable_data/"
@@ -712,7 +712,7 @@ class SettingsView(QWidget):
         root.addWidget(gb_ocr)
 
         # Group 2B: Universal Multi-Provider AI Hub (v1.4.0 Zero-Key Proxy + Weighted Striping + DPAPI)
-        gb_ai = QGroupBox("Cấu hình AI Hub (v1.4.0 — Free Proxy & Multi-Cloud Vision Mesh)")
+        gb_ai = QGroupBox("Cấu hình AI Hub (v1.4.1 — Free Proxy && Multi-Cloud Vision Mesh)")
         fa = QFormLayout(gb_ai)
         _configure_form(fa)
         self.chk_ai_enabled = QCheckBox("Bật trích xuất AI thông minh khi có mạng (ưu tiên AI)")
@@ -801,7 +801,7 @@ class SettingsView(QWidget):
         self.txt_ai_keys.setFixedHeight(74)
 
         # Clean "Lấy & Nhập nhanh nhiều API Key" workflow (zero Playwright, real browser portals + Clipboard Bulk Import)
-        quick_keys_box = QGroupBox("Lấy & Nhập nhanh nhiều API Key")
+        quick_keys_box = QGroupBox("Lấy && Nhập nhanh nhiều API Key")
         qk_v = QVBoxLayout(quick_keys_box)
         qk_v.setContentsMargins(10, 8, 10, 8)
         qk_v.setSpacing(6)
@@ -826,7 +826,7 @@ class SettingsView(QWidget):
 
         bulk_wrap = QWidget()
         bulk_flow = FlowLayout(bulk_wrap, margin=0, h_spacing=6, v_spacing=6)
-        self.btn_paste_bulk_keys = QPushButton("📋 Dán & Kiểm tra hàng loạt từ Clipboard")
+        self.btn_paste_bulk_keys = QPushButton("📋 Dán && Kiểm tra hàng loạt từ Clipboard")
         self.btn_paste_bulk_keys.setProperty("primary", True)
         self.btn_paste_bulk_keys.setToolTip(
             "Tự động tách & lọc trùng toàn bộ API Key (AQ...., AIzaSy..., gsk_..., sk-or-...) trong Clipboard, "
@@ -884,7 +884,7 @@ class SettingsView(QWidget):
         ai_check_row.addWidget(self.lbl_ai_status, 1)
 
         # Dedicated Per-Key Quota & Status Monitor Table directly below API Keys box
-        gb_quota = QGroupBox("Bảng theo dõi Quota & Trạng thái từng API Key")
+        gb_quota = QGroupBox("Bảng theo dõi Quota && Trạng thái từng API Key")
         vq = QVBoxLayout(gb_quota)
         vq.setContentsMargins(10, 8, 10, 8)
         vq.setSpacing(6)
@@ -1015,7 +1015,7 @@ class SettingsView(QWidget):
         root.addWidget(gb_pool)
 
         # Group 3: Logging, Scan & UI Font
-        gb_ui = QGroupBox("Giao diện, Quét thư mục & Liên kết văn bản")
+        gb_ui = QGroupBox("Giao diện, Quét thư mục && Liên kết văn bản")
         fu = QFormLayout(gb_ui)
         _configure_form(fu)
         self.cmb_log_level = _make_responsive_combo(QComboBox(), 8)
@@ -1088,7 +1088,7 @@ class SettingsView(QWidget):
         lbl_rename_moved.setWordWrap(True)
         lbl_rename_moved.setStyleSheet("color: #0F4C75;")
         rename_btn_row = QHBoxLayout()
-        self.btn_open_rename_tab = QPushButton("Mở tab Đổi tên & Lưu trữ")
+        self.btn_open_rename_tab = QPushButton("Mở tab Đổi tên && Lưu trữ")
         rename_btn_row.addWidget(self.btn_open_rename_tab, 0)
         rename_btn_row.addStretch(1)
         rename_note_row.addWidget(lbl_rename_moved)
@@ -1115,7 +1115,7 @@ class SettingsView(QWidget):
         # v1.3.0 Smart Project Folder Architecture & Auto-Filing quick controls (compact responsive rows)
         smart_col = QVBoxLayout()
         smart_col.setSpacing(6)
-        self.chk_smart_auto_filing = QCheckBox("Tự động đổi tên & xếp thư mục khi có file mới")
+        self.chk_smart_auto_filing = QCheckBox("Tự động đổi tên && xếp thư mục khi có file mới")
         smart_row1 = QHBoxLayout()
         self.lbl_smart_threshold = QLabel("Ngưỡng tin cậy: 0.80")
         self.slider_smart_confidence = QSlider(Qt.Orientation.Horizontal)
@@ -1186,7 +1186,7 @@ class SettingsView(QWidget):
         root.addLayout(save_row)
 
         # Group 4: Projects & Aliases management
-        gb_proj = QGroupBox("Danh mục Dự án & Từ khóa nhận diện (Aliases)")
+        gb_proj = QGroupBox("Danh mục Dự án && Từ khóa nhận diện (Aliases)")
         vp = QVBoxLayout(gb_proj)
         add_proj_row = QHBoxLayout()
         self.txt_proj_code = QLineEdit()
@@ -1258,7 +1258,7 @@ class SettingsView(QWidget):
         root.addWidget(gb_bkp)
 
         # Group 6: Author Copyright & Optional Donate QR (260x260 + Copy STK)
-        gb_about = QGroupBox("Giới thiệu, Bản quyền & Ủng hộ tác giả")
+        gb_about = QGroupBox("Giới thiệu, Bản quyền && Ủng hộ tác giả")
         va = QVBoxLayout(gb_about)
         self.about_donate_widget: AboutDonateWidget
         self.about_donate_widget, self.lbl_donate_qr = create_about_donate_widget(gb_about)
@@ -1665,7 +1665,7 @@ class SettingsView(QWidget):
 
         def _on_done(res: BulkKeyImportResult) -> None:
             self.btn_paste_bulk_keys.setEnabled(True)
-            self.btn_paste_bulk_keys.setText("📋 Dán & Kiểm tra hàng loạt từ Clipboard")
+            self.btn_paste_bulk_keys.setText("📋 Dán && Kiểm tra hàng loạt từ Clipboard")
             cfg_now = self.settings_service.get_config()
             if res.total_added > 0:
                 entries_now = cfg_now.ai.get_provider_entries()
@@ -1699,7 +1699,7 @@ class SettingsView(QWidget):
 
         def _on_err(err: str) -> None:
             self.btn_paste_bulk_keys.setEnabled(True)
-            self.btn_paste_bulk_keys.setText("📋 Dán & Kiểm tra hàng loạt từ Clipboard")
+            self.btn_paste_bulk_keys.setText("📋 Dán && Kiểm tra hàng loạt từ Clipboard")
             self.lbl_ai_status.setStyleSheet("color: #C5221F; font-weight: 600;")
             self.lbl_ai_status.setText(f"Lỗi nhập hàng loạt từ Clipboard: {err}")
 

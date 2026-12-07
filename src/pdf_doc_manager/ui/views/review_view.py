@@ -135,7 +135,7 @@ class ReviewView(QWidget):
         lbl.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
         hdr.addWidget(lbl)
         hdr.addStretch(1)
-        self.btn_relink_all = QPushButton("🔗 Quét & Liên kết chuỗi VB")
+        self.btn_relink_all = QPushButton("🔗 Quét && Liên kết chuỗi VB")
         self.btn_relink_all.setToolTip(
             "Trích xuất lại toàn bộ số văn bản viện dẫn (Căn cứ / Phúc đáp / Kèm theo) và tự đánh dấu Đã trả lời"
         )
@@ -218,36 +218,44 @@ class ReviewView(QWidget):
         splitter.addWidget(left_w)
 
         # ------------------------------------------------------------------
-        # CENTER PANE: Generous High-res PDF Viewer (>= 340px) + Editable Metadata & Executive Summary Card
+        # CENTER PANE: Full-Height High-Res PDF Viewer (>= 340px, ~540px+ at 1280x720)
         # ------------------------------------------------------------------
-        self.center_splitter = QSplitter(Qt.Orientation.Vertical)
         self.pdf_viewer = PdfViewerWidget(self.doc_service, page_cache=page_cache)
         self.pdf_viewer.setMinimumHeight(340)
-        self.center_splitter.addWidget(self.pdf_viewer)
+        self.pdf_viewer.setMinimumWidth(360)
+        splitter.addWidget(self.pdf_viewer)
 
-        # Editable metadata + Executive summary tabs beneath PDF viewer
-        self.center_editor_pane = QWidget()
-        ce_l = QVBoxLayout(self.center_editor_pane)
-        ce_l.setContentsMargins(0, 4, 0, 0)
-        ce_l.setSpacing(6)
+        # ------------------------------------------------------------------
+        # RIGHT PANE: Full-Height Workbench (Metadata & Field Locks | Reference Chain | AI Summary)
+        # ------------------------------------------------------------------
+        self.right_pane = QWidget()
+        self.right_pane.setMinimumWidth(320)
+        self.center_editor_pane = self.right_pane
+        right_l = QVBoxLayout(self.right_pane)
+        right_l.setContentsMargins(2, 0, 0, 0)
+        right_l.setSpacing(6)
 
         self.lbl_doc_info = QLabel("Chọn một văn bản bên trái để rà soát và xem chuỗi liên kết.")
         self.lbl_doc_info.setWordWrap(True)
-        self.lbl_doc_info.setStyleSheet("font-weight: 600; color: #1B3A5C; padding: 4px;")
-        ce_l.addWidget(self.lbl_doc_info)
+        self.lbl_doc_info.setStyleSheet("font-weight: 600; color: #1B3A5C; padding: 3px 4px;")
+        right_l.addWidget(self.lbl_doc_info)
 
         self.lbl_warnings = QLabel("")
         self.lbl_warnings.setWordWrap(True)
         self.lbl_warnings.setStyleSheet(
             "background-color: #FEF7E0; color: #92400E; border: 1px solid #FDE68A; "
-            "border-radius: 4px; padding: 6px;"
+            "border-radius: 4px; padding: 5px 6px;"
         )
         self.lbl_warnings.hide()
-        ce_l.addWidget(self.lbl_warnings)
+        right_l.addWidget(self.lbl_warnings)
 
         self.center_tabs = QTabWidget()
+        self.center_tabs.setUsesScrollButtons(False)
+        self.center_tabs.setStyleSheet(
+            "QTabBar::tab { padding: 5px 9px; font-size: 9pt; }"
+        )
 
-        # Tab 1: Editable Metadata + Field Locking
+        # Tab 0: Editable Metadata + Field Locking (full vertical height, never crushed!)
         meta_tab = QWidget()
         mt_l = QVBoxLayout(meta_tab)
         mt_l.setContentsMargins(4, 4, 4, 4)
@@ -256,6 +264,7 @@ class ReviewView(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setMinimumHeight(240)
         self.form_scroll_area = scroll
         self.form_container = QWidget()
         self.form_container.setSizePolicy(
@@ -268,7 +277,70 @@ class ReviewView(QWidget):
         scroll.setWidget(self.form_container)
         mt_l.addWidget(scroll, 1)
         self._build_field_rows()
-        self.center_tabs.addTab(meta_tab, "Metadata & Khóa trường")
+        self.center_tabs.addTab(meta_tab, "Metadata")
+
+        # Tab 1: Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời) inside full-height scroll area
+        chain_scroll = QScrollArea()
+        chain_scroll.setWidgetResizable(True)
+        chain_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        chain_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        chain_tab = QWidget()
+        chain_l = QVBoxLayout(chain_tab)
+        chain_l.setContentsMargins(6, 6, 6, 6)
+        chain_l.setSpacing(8)
+
+        # Quick Response Status & Direction Tracker card
+        gb_track = QGroupBox("Theo dõi phản hồi && Phân loại chiều VB")
+        gt_l = QGridLayout(gb_track)
+        gt_l.setSpacing(6)
+        self.cmb_reply_status = QComboBox()
+        self.cmb_reply_status.addItems(list(REPLY_STATUSES))
+        self.cmb_direction = QComboBox()
+        self.cmb_direction.addItem("(Chưa phân loại)", "")
+        for d_lbl in DOC_DIRECTIONS:
+            self.cmb_direction.addItem(d_lbl, d_lbl)
+        self.cmb_urgency = QComboBox()
+        self.cmb_urgency.addItem("(Chưa phân loại)", "")
+        for u_lbl in URGENCY_LEVELS:
+            self.cmb_urgency.addItem(u_lbl, u_lbl)
+        self.btn_save_reply_status = QPushButton("Cập nhật trạng thái")
+        gt_l.addWidget(QLabel("Trạng thái:"), 0, 0)
+        gt_l.addWidget(self.cmb_reply_status, 0, 1)
+        gt_l.addWidget(QLabel("Chiều VB:"), 1, 0)
+        gt_l.addWidget(self.cmb_direction, 1, 1)
+        gt_l.addWidget(QLabel("Độ khẩn:"), 2, 0)
+        gt_l.addWidget(self.cmb_urgency, 2, 1)
+        gt_l.addWidget(self.btn_save_reply_status, 3, 0, 1, 2)
+        chain_l.addWidget(gb_track)
+
+        # Parent References (Căn cứ / Được trả lời)
+        self.lbl_parents_hdr = QLabel("⬆ Văn bản gốc / Căn cứ / Được phúc đáp (0)")
+        self.lbl_parents_hdr.setStyleSheet("font-weight: 600; color: #0F4C75;")
+        self.list_parent_refs = QListWidget()
+        self.list_parent_refs.setMinimumHeight(88)
+        self.list_parent_refs.setToolTip("Bấm vào văn bản để nhảy nhanh sang văn bản gốc / căn cứ")
+        chain_l.addWidget(self.lbl_parents_hdr)
+        chain_l.addWidget(self.list_parent_refs, 1)
+
+        # Child Replies (Văn bản phúc đáp / Dẫn chiếu đến)
+        self.lbl_children_hdr = QLabel("⬇ Văn bản phúc đáp / Dẫn chiếu tới VB này (0)")
+        self.lbl_children_hdr.setStyleSheet("font-weight: 600; color: #166534;")
+        self.list_child_replies = QListWidget()
+        self.list_child_replies.setMinimumHeight(88)
+        self.list_child_replies.setToolTip("Bấm vào văn bản để nhảy nhanh sang văn bản trả lời / liên quan")
+        chain_l.addWidget(self.lbl_children_hdr)
+        chain_l.addWidget(self.list_child_replies, 1)
+
+        # Unresolved Citations
+        self.lbl_unresolved_hdr = QLabel("⚠ Số hiệu viện dẫn chưa có trong CSDL (0)")
+        self.lbl_unresolved_hdr.setStyleSheet("font-weight: 600; color: #92400E;")
+        self.list_unresolved_refs = QListWidget()
+        self.list_unresolved_refs.setMinimumHeight(72)
+        self.list_unresolved_refs.setMaximumHeight(120)
+        chain_l.addWidget(self.lbl_unresolved_hdr)
+        chain_l.addWidget(self.list_unresolved_refs)
+        chain_scroll.setWidget(chain_tab)
+        self._chain_tab_index = self.center_tabs.addTab(chain_scroll, "Liên kết (0)")
 
         # Tab 2: Executive Summary Card
         summary_tab = QWidget()
@@ -290,15 +362,15 @@ class ReviewView(QWidget):
         badge_row.addWidget(self.lbl_exec_urgency)
         badge_row.addWidget(self.lbl_exec_direction)
         badge_row.addStretch(1)
-        badge_row.addWidget(self.btn_summarize_current)
         st_l.addLayout(badge_row)
+        st_l.addWidget(self.btn_summarize_current)
 
         self.txt_exec_summary = QPlainTextEdit()
         self.txt_exec_summary.setReadOnly(True)
         self.txt_exec_summary.setPlaceholderText(
             "Chưa có tóm tắt điều hành. Bấm '✨ Tổng hợp ý chính (AI)' để trích xuất ý chính, yêu cầu & thời hạn."
         )
-        self.txt_exec_summary.setFixedHeight(78)
+        self.txt_exec_summary.setMinimumHeight(96)
         st_l.addWidget(QLabel("<b>Tóm tắt ý chính cho Lãnh đạo Ban QLDA:</b>"))
         st_l.addWidget(self.txt_exec_summary)
 
@@ -309,11 +381,11 @@ class ReviewView(QWidget):
         st_l.addWidget(self.lbl_exec_requests)
         st_l.addWidget(self.lbl_exec_deadlines)
         st_l.addStretch(1)
-        self.center_tabs.addTab(summary_tab, "✨ Tóm tắt điều hành (AI)")
+        self.center_tabs.addTab(summary_tab, "✨ Tóm tắt AI")
 
-        ce_l.addWidget(self.center_tabs, 1)
+        right_l.addWidget(self.center_tabs, 1)
 
-        # Compact 2-row action buttons grid directly inside center_editor_pane (keeps PDF viewer >= 340px at 1280x720!)
+        # Compact 2-row action buttons grid directly inside right_pane (zero horizontal clipping at 1280x720)
         act_bar = QGridLayout()
         act_bar.setContentsMargins(0, 0, 0, 0)
         act_bar.setSpacing(4)
@@ -324,88 +396,20 @@ class ReviewView(QWidget):
         self.btn_reextract = QPushButton("Trích xuất lại")
         self.btn_ai_reextract = QPushButton("Trích xuất AI")
         self.btn_ai_reextract.setToolTip(
-            "Gửi vùng Header Trang 1 + Chữ ký Trang cuối tới Gemini Vision AI (giữ nguyên các trường đã khóa LOCK)"
+            "Gửi vùng Header Trang 1 + Chữ ký Trang cuối tới Vision AI (giữ nguyên các trường đã khóa LOCK)"
         )
         act_bar.addWidget(self.btn_save, 0, 0)
         act_bar.addWidget(self.btn_verify, 0, 1)
         act_bar.addWidget(self.btn_needs_review, 0, 2)
         act_bar.addWidget(self.btn_reextract, 1, 0)
         act_bar.addWidget(self.btn_ai_reextract, 1, 1, 1, 2)
-        ce_l.addLayout(act_bar)
-
-        self.center_editor_pane.setMinimumHeight(140)
-        self.center_splitter.addWidget(self.center_editor_pane)
-        self.center_splitter.setStretchFactor(0, 62)
-        self.center_splitter.setStretchFactor(1, 38)
-        self.center_splitter.setSizes([360, 200])
-        splitter.addWidget(self.center_splitter)
-
-        # ------------------------------------------------------------------
-        # RIGHT PANE: Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)
-        # ------------------------------------------------------------------
-        self.right_pane = QWidget()
-        right_l = QVBoxLayout(self.right_pane)
-        right_l.setContentsMargins(0, 0, 0, 0)
-        right_l.setSpacing(8)
-
-        lbl_chain_title = QLabel("Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)")
-        lbl_chain_title.setStyleSheet("font-size: 10.5pt; font-weight: 700; color: #1B3A5C;")
-        lbl_chain_title.setWordWrap(True)
-        right_l.addWidget(lbl_chain_title)
-
-        # Quick Response Status & Direction Tracker card
-        gb_track = QGroupBox("Theo dõi phản hồi & Phân loại chiều VB")
-        gt_l = QGridLayout(gb_track)
-        gt_l.setSpacing(6)
-        self.cmb_reply_status = QComboBox()
-        self.cmb_reply_status.addItems(list(REPLY_STATUSES))
-        self.cmb_direction = QComboBox()
-        self.cmb_direction.addItem("(Chưa phân loại)", "")
-        for d_lbl in DOC_DIRECTIONS:
-            self.cmb_direction.addItem(d_lbl, d_lbl)
-        self.cmb_urgency = QComboBox()
-        self.cmb_urgency.addItem("(Chưa phân loại)", "")
-        for u_lbl in URGENCY_LEVELS:
-            self.cmb_urgency.addItem(u_lbl, u_lbl)
-        self.btn_save_reply_status = QPushButton("Cập nhật trạng thái")
-        gt_l.addWidget(QLabel("Trạng thái:"), 0, 0)
-        gt_l.addWidget(self.cmb_reply_status, 0, 1)
-        gt_l.addWidget(QLabel("Chiều VB:"), 1, 0)
-        gt_l.addWidget(self.cmb_direction, 1, 1)
-        gt_l.addWidget(QLabel("Độ khẩn:"), 2, 0)
-        gt_l.addWidget(self.cmb_urgency, 2, 1)
-        gt_l.addWidget(self.btn_save_reply_status, 3, 0, 1, 2)
-        right_l.addWidget(gb_track)
-
-        # Parent References (Căn cứ / Được trả lời)
-        self.lbl_parents_hdr = QLabel("⬆ Văn bản gốc / Căn cứ / Được phúc đáp (0)")
-        self.lbl_parents_hdr.setStyleSheet("font-weight: 600; color: #0F4C75;")
-        self.list_parent_refs = QListWidget()
-        self.list_parent_refs.setToolTip("Bấm vào văn bản để nhảy nhanh sang văn bản gốc / căn cứ")
-        right_l.addWidget(self.lbl_parents_hdr)
-        right_l.addWidget(self.list_parent_refs, 1)
-
-        # Child Replies (Văn bản phúc đáp / Dẫn chiếu đến)
-        self.lbl_children_hdr = QLabel("⬇ Văn bản phúc đáp / Dẫn chiếu tới VB này (0)")
-        self.lbl_children_hdr.setStyleSheet("font-weight: 600; color: #166534;")
-        self.list_child_replies = QListWidget()
-        self.list_child_replies.setToolTip("Bấm vào văn bản để nhảy nhanh sang văn bản trả lời / liên quan")
-        right_l.addWidget(self.lbl_children_hdr)
-        right_l.addWidget(self.list_child_replies, 1)
-
-        # Unresolved Citations
-        self.lbl_unresolved_hdr = QLabel("⚠ Số hiệu viện dẫn chưa có trong CSDL (0)")
-        self.lbl_unresolved_hdr.setStyleSheet("font-weight: 600; color: #92400E;")
-        self.list_unresolved_refs = QListWidget()
-        self.list_unresolved_refs.setMaximumHeight(110)
-        right_l.addWidget(self.lbl_unresolved_hdr)
-        right_l.addWidget(self.list_unresolved_refs)
+        right_l.addLayout(act_bar)
 
         splitter.addWidget(self.right_pane)
         splitter.setStretchFactor(0, 22)
-        splitter.setStretchFactor(1, 52)
-        splitter.setStretchFactor(2, 26)
-        splitter.setSizes([230, 560, 270])
+        splitter.setStretchFactor(1, 43)
+        splitter.setStretchFactor(2, 35)
+        splitter.setSizes([235, 455, 370])
 
         # Signals
         self.btn_refresh.clicked.connect(self.reload)
@@ -522,6 +526,8 @@ class ReviewView(QWidget):
                         "Biên bản nghiệm thu",
                         "Hợp đồng",
                         "Phụ lục hợp đồng",
+                        "Hồ sơ thiết kế",
+                        "Bảng tiến độ",
                         "Bản vẽ",
                         "Chỉ dẫn kỹ thuật",
                         "Dự toán / Bảng giá",
@@ -925,6 +931,13 @@ class ReviewView(QWidget):
         self.lbl_unresolved_hdr.setText(
             f"⚠ Số hiệu viện dẫn chưa có trong CSDL ({len(chain.unresolved_citations)})"
         )
+        total_refs = (
+            len(chain.parent_references)
+            + len(chain.child_replies)
+            + len(chain.unresolved_citations)
+        )
+        if hasattr(self, "_chain_tab_index"):
+            self.center_tabs.setTabText(self._chain_tab_index, f"Liên kết ({total_refs})")
         for entry in chain.unresolved_citations:
             rel_lbl = RELATION_LABELS_VI.get(entry.relation_type, entry.relation_type)
             it = QListWidgetItem(f"[{rel_lbl}] {entry.cited_doc_number}\n{entry.context[:90]}")

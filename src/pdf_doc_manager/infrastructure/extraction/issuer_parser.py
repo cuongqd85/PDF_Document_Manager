@@ -24,10 +24,14 @@ _LOCALITY_CONTINUATION_RE = re.compile(
     r"^(?:TINH\s+|THANH\s+PHO\s+|TP[\.\s]+|HUYEN\s+|QUAN\s+|THI\s+XA\s+|TX[\.\s]+|XA\s+|PHUONG\s+|THI\s+TRAN\s+|TT[\.\s]+)"
 )
 _GOVERNING_AGENCY_RE = re.compile(
-    r"^(?:BO\s+|UY\s+BAN\s+NHAN\s+DAN\b|UBND\b|TONG\s+CONG\s+TY\b|TAP\s+DOAN\b|TONG\s+CUC\b|VIEN\s+HAN\s+LAM\b|DAI\s+HOC\b|CHINH\s+PHU\b)"
+    r"^(?:BO\s+|UY\s+BAN\s+NHAN\s+DAN\b|UBND\b|TONG\s+CONG\s+TY\b|TAP\s+DOAN\b|TONG\s+CUC\b|"
+    r"VIEN\s+HAN\s+LAM\b|DAI\s+HOC\b|CHINH\s+PHU\b|NGAN\s+HANG\b|NH\s+TMCP\b|KHO\s+BAC\s+NHA\s+NUOC\b|"
+    r"LIEN\s+DANH\b|BAO\s+HIEM\b|QUY\s+)"
 )
 _SUBORDINATE_ISSUER_RE = re.compile(
-    r"^(?:BAN\s*QUAN\s*LY\b|BQLDA\b|BAN\s+|SO\s+|CUC\s+|CHI\s+CUC\b|VAN\s+PHONG\b|PHONG\s+|TRUNG\s+TAM\b|THANH\s+TRA\b|VIEN\s+|HOC\s+VIEN\b|CONG\s+TY\b|CHI\s+NHANH\b|TRUONG\s+|BENH\s+VIEN\b|XI\s+NGHIEP\b|DOAN\s+|HOI\s+DONG\b)"
+    r"^(?:BAN\s*QUAN\s*LY\b|BQLDA\b|BAN\s+|SO\s+|CUC\s+|CHI\s+CUC\b|VAN\s+PHONG\b|PHONG\s+|"
+    r"TRUNG\s+TAM\b|THANH\s+TRA\b|VIEN\s+|HOC\s+VIEN\b|CONG\s+TY\b|CHI\s+NHANH\b|TRUONG\s+|"
+    r"BENH\s+VIEN\b|XI\s+NGHIEP\b|DOAN\s+|HOI\s+DONG\b|NGAN\s+HANG\b|NH\s+TMCP\b|LIEN\s+DANH\b|KHO\s+BAC\b)"
 )
 
 _NON_ISSUER_PREFIXES = (
@@ -158,7 +162,8 @@ _STANDALONE_DOC_TITLE_RE = re.compile(
 _VN_AGENCY_UPPER_PREFIX_RE = re.compile(
     r"^(?:BO\s+|UY\s+BAN\s+NHAN\s+DAN\b|UBND\b|BAN\s+QUAN\s+LY\b|BQLDA\b|"
     r"CUC\s+|CHI\s+CUC\b|SO\s+|TONG\s+CUC\b|TONG\s+CONG\s+TY\b|TAP\s+DOAN\b|"
-    r"CONG\s+TY\b|TRUNG\s+TAM\b|CHINH\s+PHU\b|THU\s+TUONG\b|VIEN\s+|VU\s+|THANH\s+TRA\b|"
+    r"CONG\s+TY\b|NGAN\s+HANG\b|NH\s+TMCP\b|KHO\s+BAC\b|LIEN\s+DANH\b|CHI\s+NHANH\b|"
+    r"TRUNG\s+TAM\b|CHINH\s+PHU\b|THU\s+TUONG\b|VIEN\s+|VU\s+|THANH\s+TRA\b|"
     r"HUYEN\s+|TINH\s+|THANH\s+PHO\b|XA\s+|PHUONG\s+|PHONG\s+)",
     re.IGNORECASE,
 )
@@ -538,6 +543,7 @@ def extract_issuer(
     raw_val = normalize_inline_whitespace(best_line.text)
     result_bbox = best_line.bbox
     combined_is_umbrella_locality = False
+    combined_is_multiline_org = False
     if subordinate_span is None and len(p1_top) >= 2:
         prev_up = p1_top[-2].ascii_upper
         last_up = p1_top[-1].ascii_upper
@@ -562,6 +568,26 @@ def extract_issuer(
             )
         ):
             combined_is_umbrella_locality = True
+        elif (
+            prev_up in (
+                "NGAN HANG TMCP",
+                "NGAN HANG THUONG MAI CO PHAN",
+                "NGAN HANG",
+                "NH TMCP",
+                "CONG TY CO PHAN",
+                "CONG TY CP",
+                "CONG TY TNHH",
+                "CONG TY TRACH NHIEM HUU HAN",
+                "CONG TY",
+                "TONG CONG TY",
+                "TAP DOAN",
+                "LIEN DANH",
+                "KHO BAC NHA NUOC",
+            )
+            or prev_up.startswith(("NGAN HANG TMCP ", "NGAN HANG THUONG MAI ", "CONG TY CO PHAN ", "CONG TY TNHH "))
+        ) and not _SUBORDINATE_ISSUER_RE.match(last_up):
+            # 2-line bank/corporate letterhead (e.g. "NGÂN HÀNG TMCP" + "VIỆT NAM THỊNH VƯỢNG")
+            combined_is_multiline_org = True
 
     if tier == FuzzyMatchTier.STRONG and best_canonical is not None:
         normalized_val = best_canonical
@@ -570,6 +596,21 @@ def extract_issuer(
         dict_conf = best_score / 100.0
         rule_conf = 0.95
         struct_conf = 0.95
+        soft_warn = False
+    elif combined_is_multiline_org and tier == FuzzyMatchTier.REJECTED:
+        combined_clean = normalize_inline_whitespace(f"{p1_top[-2].text} {p1_top[-1].text}")
+        result_bbox = merge_bboxes(
+            [b for b in (p1_top[-2].bbox, p1_top[-1].bbox) if b is not None],
+            page_width=p1_top[-1].page_width,
+            page_height=p1_top[-1].page_height,
+        ) or best_line.bbox
+        raw_val = combined_clean
+        normalized_val = combined_clean
+        current_val = combined_clean
+        rule_name = "layout_header_two_line_org"
+        dict_conf = 0.88
+        rule_conf = 0.92
+        struct_conf = 0.92
         soft_warn = False
     elif combined_is_umbrella_locality and tier == FuzzyMatchTier.REJECTED:
         combined_clean = f"{p1_top[-2].text} {p1_top[-1].text}".strip()

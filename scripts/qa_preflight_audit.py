@@ -1,4 +1,4 @@
-"""Mandatory Pre-Release Automated UI/UX & Privacy QA Audit Gate for PDF Document Manager v1.4.0.
+"""Mandatory Pre-Release Automated UI/UX & Privacy QA Audit Gate for PDF Document Manager v1.4.1.
 
 Runs programmatic checks at 1280x720 and 1366x768, captures high-DPI tab screenshots in `_qa_audit/`,
 and exits with code 0 ONLY when 0 defects are detected.
@@ -239,6 +239,10 @@ def run_audit() -> list[str]:
                         defects.append(
                             f"[PREVIEW {win_w}x{win_h}] ReviewView.pdf_viewer height {rv.pdf_viewer.height()} < 320"
                         )
+                    if rv.form_scroll_area.height() < 220:
+                        defects.append(
+                            f"[METADATA {win_w}x{win_h}] ReviewView.form_scroll_area height {rv.form_scroll_area.height()} < 220"
+                        )
                     if rv.form_scroll_area.horizontalScrollBar().maximum() != 0:
                         defects.append(f"[HSCROLL {win_w}x{win_h}] ReviewView form_scroll_area has horizontal scrollbar")
 
@@ -365,7 +369,7 @@ def run_audit() -> list[str]:
 
 
 def main() -> int:
-    print("=== PDF Document Manager v1.4.0 — Pre-Release Automated QA Preflight Audit ===")
+    print("=== PDF Document Manager v1.4.1 — Pre-Release Automated QA Preflight Audit ===")
     defects = run_audit()
     shots = sorted(QA_OUTPUT_DIR.glob("*.png"))
     print(f"Screenshots saved in {QA_OUTPUT_DIR}: {len(shots)} files")

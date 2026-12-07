@@ -325,7 +325,8 @@ def classify_engineering_document(
             head_upper,
         )
         or "CONTRACT AGREEMENT" in head_upper
-        or re.search(r"\bHD[-_\s]?\d{1,4}\b", fname_upper)
+        or re.search(r"\bHD(?:XL|TV|KT|TC)?[-_\s]?\d{1,4}\b", fname_upper)
+        or "HDXL" in fname_upper
         or "HOP DONG" in fname_upper
     ):
         num_m = _CONTRACT_NUM_RE.search(p1_raw)
@@ -492,8 +493,107 @@ def classify_engineering_document(
             rule_name="engineering_cocq",
         )
 
-    # 11. Bản vẽ (BV) — landscape sheet or explicit drawing/title block signals
+    # 10a. Bảng tiến độ (BTD) — construction schedules, master schedules, Gantt charts
+    has_schedule_head = any(
+        cue in head_upper
+        for cue in (
+            "BANG TIEN DO",
+            "TIEN DO THI CONG",
+            "TIEN DO TONG THE",
+            "TIEN DO CHI TIET",
+            "BIEU DO TIEN DO",
+            "KE HOACH TIEN DO",
+            "TIEN DO THUC HIEN",
+            "TIEN DO DU AN",
+            "MASTER SCHEDULE",
+            "CONSTRUCTION SCHEDULE",
+            "WORK SCHEDULE",
+            "GANTT",
+        )
+    )
+    has_schedule_fname = bool(
+        re.search(r"\b(?:BTD|TDTC|TIEN[\s_\-]?DO|SCHEDULE|GANTT)\b", fname_upper)
+        or "TIEN DO" in fname_upper
+    )
+    if not has_strict_admin_type and not has_vv_header and (has_schedule_head or has_schedule_fname):
+        sched_summary = existing_summary
+        if not sched_summary:
+            for ln in head_lines:
+                up_ln = to_matching_upper(ln)
+                if any(
+                    k in up_ln
+                    for k in ("TIEN DO", "SCHEDULE", "GANTT", "BIEU DO")
+                ) and len(ln) >= 6:
+                    sched_summary = ln[:220]
+                    break
+        return EngineeringClassificationResult(
+            doc_type="Bảng tiến độ",
+            doc_type_code="BTD",
+            document_group="Thi công",
+            doc_number=existing_doc_number,
+            summary=sched_summary,
+            confidence=0.93 if has_schedule_head else 0.87,
+            rule_name="engineering_schedule",
+        )
+
+    # 10b. Hồ sơ thiết kế (HSTK) — design dossiers, TKKT, TKBVTC, TKCS, thuyết minh thiết kế
+    # Note: pure single-sheet landscape CAD drawings with explicit "BẢN VẼ" / "TỶ LỆ 1:" fall through to rule 11 (Bản vẽ).
     landscape = is_landscape_page(p1) if p1 is not None else False
+    has_design_dossier_head = any(
+        cue in head_upper
+        for cue in (
+            "HO SO THIET KE",
+            "THUYET MINH THIET KE",
+            "THUYET MINH TINH TOAN",
+            "THUYET MINH TONG HOP",
+            "THIET KE KY THUAT",
+            "THIET KE CO SO",
+            "THIET KE BAN VE THI CONG",
+            "HO SO HOAN CONG",
+            "TECHNICAL DESIGN",
+            "DETAILED DESIGN",
+            "BASIC DESIGN",
+            "DESIGN REPORT",
+        )
+    )
+    has_design_dossier_fname = bool(
+        re.search(r"\b(?:HSTK|TKKT|TKBVTC|TKCS|THUYET[\s_\-]?MINH|THIET[\s_\-]?KE)\b", fname_upper)
+        or "HO SO THIET KE" in fname_upper
+        or "THUYET MINH" in fname_upper
+    )
+    is_pure_cad_sheet = (
+        landscape
+        and ("TY LE 1:" in full_upper or "TY LE: 1:" in full_upper or "KHUNG TEN" in full_upper)
+        and "THUYET MINH" not in head_upper
+        and "HO SO THIET KE" not in head_upper
+    )
+    if (
+        not has_strict_admin_type
+        and not has_vv_header
+        and not is_pure_cad_sheet
+        and (has_design_dossier_head or has_design_dossier_fname)
+    ):
+        design_summary = existing_summary
+        if not design_summary:
+            for ln in head_lines:
+                up_ln = to_matching_upper(ln)
+                if any(
+                    k in up_ln
+                    for k in ("THIET KE", "THUYET MINH", "HOAN CONG", "DESIGN")
+                ) and len(ln) >= 6:
+                    design_summary = ln[:220]
+                    break
+        return EngineeringClassificationResult(
+            doc_type="Hồ sơ thiết kế",
+            doc_type_code="HSTK",
+            document_group="Thiết kế",
+            doc_number=existing_doc_number,
+            summary=design_summary,
+            confidence=0.93 if has_design_dossier_head else 0.87,
+            rule_name="engineering_design_dossier",
+        )
+
+    # 11. Bản vẽ (BV) — landscape sheet or explicit drawing/title block signals
     has_drawing_cue = any(
         cue in full_upper
         for cue in (

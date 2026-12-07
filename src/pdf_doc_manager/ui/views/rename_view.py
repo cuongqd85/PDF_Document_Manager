@@ -163,7 +163,7 @@ class RenameFullScreenDialog(QDialog):
 
         footer = QHBoxLayout()
         self.lbl_count = QLabel(f"Tổng: {source_table.rowCount()} tệp")
-        self.btn_apply = QPushButton("✓ Áp dụng thay đổi & Đóng")
+        self.btn_apply = QPushButton("✓ Áp dụng thay đổi && Đóng")
         self.btn_apply.setProperty("primary", True)
         self.btn_close = QPushButton("Đóng")
         footer.addWidget(self.lbl_count)
@@ -297,13 +297,13 @@ class RenameView(QWidget):
         top_cfg_row.addWidget(gb_tokens, 4)
 
         # 2. Save Modes & Ban QLDA Archive Filing
-        gb_mode = QGroupBox("2. Chế độ lưu trữ & Kho Ban QLDA")
+        gb_mode = QGroupBox("2. Chế độ lưu trữ && Kho Ban QLDA")
         vm = QVBoxLayout(gb_mode)
         vm.setContentsMargins(8, 6, 8, 6)
         vm.setSpacing(3)
         self.mode_group = QButtonGroup(self)
         self.rad_in_place = QRadioButton("Chế độ 1: Đổi tên trực tiếp (In-place)")
-        self.rad_copy_folder = QRadioButton("Chế độ 2: Sao chép & đổi tên sang thư mục đích")
+        self.rad_copy_folder = QRadioButton("Chế độ 2: Sao chép && đổi tên sang thư mục đích")
         self.rad_archive_qlda = QRadioButton("Chế độ 3: Lưu trữ cây Ban QLDA (01_Phap_ly → 06_GPMB)")
         self.mode_group.addButton(self.rad_in_place, 0)
         self.mode_group.addButton(self.rad_copy_folder, 1)
@@ -347,7 +347,7 @@ class RenameView(QWidget):
         self.btn_smart_file_selected.setToolTip(
             "Tự động đổi tên & xếp các tệp đã tích chọn vào 9 thư mục chuẩn của Dự án (có thể Hoàn tác)"
         )
-        self.btn_execute = QPushButton("Thực thi Đổi tên & Lưu trữ")
+        self.btn_execute = QPushButton("Thực thi Đổi tên && Lưu trữ")
         self.btn_execute.setProperty("primary", True)
         for w in (
             self.btn_select_all,
@@ -693,7 +693,7 @@ class RenameView(QWidget):
         self.lbl_summary.setText(
             f"Đã chọn {checked_cnt} / {self.tbl_files.rowCount()} tệp"
         )
-        self.btn_execute.setText(f"Thực thi Đổi tên & Lưu trữ ({checked_cnt} tệp)")
+        self.btn_execute.setText(f"Thực thi Đổi tên && Lưu trữ ({checked_cnt} tệp)")
         self.btn_execute.setEnabled(checked_cnt > 0)
         self.btn_smart_file_selected.setEnabled(checked_cnt > 0)
 
