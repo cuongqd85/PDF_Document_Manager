@@ -11,6 +11,7 @@ from typing import Any, Callable
 from pdf_doc_manager.application.file_renamer import (
     _unique_destination,
     build_standardized_filename,
+    fit_filename_to_path_limit,
     is_standardized_filename,
     rename_or_move_document,
 )
@@ -358,7 +359,9 @@ class DocumentService:
                 summary=doc.summary,
                 rename_config=cfg,
             )
-            dest_cand = _unique_destination(src.parent, desired, src)
+            dest_cand = _unique_destination(
+                src.parent, fit_filename_to_path_limit(src.parent, desired), src
+            )
             if os.path.normcase(dest_cand.name) == os.path.normcase(src.name):
                 previews.append(
                     RenamePreviewItem(

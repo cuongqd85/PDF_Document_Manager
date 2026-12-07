@@ -114,6 +114,7 @@ def test_rename_tab_paginates_full_list_and_protects_standardized_names(
 
     # 4. Execute across ALL pages (silent → no dialogs), protected files untouched
     ok, skipped, errors = view.execute_selected(silent=True)
+    qtbot.waitUntil(lambda: not view.is_loading(), timeout=8000)
     assert errors == []
     assert ok == N_RAW
     assert all(not p.exists() for p in raw_paths)
@@ -131,6 +132,7 @@ def test_rename_tab_paginates_full_list_and_protects_standardized_names(
     assert doc is not None and doc.file_name == raw_paths[0].name
     # A second undo of the same batch is a safe no-op
     assert hist.list_batches()[0].undoable_count == 0
+    view.shutdown_async()
 
 
 def test_mode_switch_resets_selection_and_auto_mode_is_visible(
@@ -157,6 +159,8 @@ def test_mode_switch_resets_selection_and_auto_mode_is_visible(
     assert len(view.selected_documents_all_pages()) == N_RAW + N_STD
     view.rad_in_place.setChecked(True)
     assert len(view.selected_documents_all_pages()) == N_RAW
+    qtbot.waitUntil(lambda: not view.is_loading(), timeout=8000)
+    view.shutdown_async()
 
 
 def test_legacy_rename_rows_are_grouped_into_undoable_batch(

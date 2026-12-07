@@ -308,6 +308,46 @@ def sanitize_target_filename(filename: str, *, fallback_ext: str = ".pdf") -> st
     return cleaned
 
 
+# Classic Windows MAX_PATH is 260 chars (incl. drive + NUL). Keep generated full paths <= 250 so
+# Explorer, Office, Adobe Reader, Zalo, backup tools... can still open the renamed files.
+MAX_SAFE_FULL_PATH = 250
+_SUFFIX_RESERVE = 4  # room for `_1` .. `_99` anti-collision suffixes
+
+
+def fit_filename_to_path_limit(
+    dest_dir: Path | str,
+    filename: str,
+    *,
+    limit: int = MAX_SAFE_FULL_PATH,
+) -> str:
+    """Shorten `filename` (keeping its extension) so `dest_dir/filename` stays within `limit` chars.
+
+    Returns the name unchanged when it already fits, or when the folder path itself is so deep that
+    fewer than 12 characters would remain (the caller then reports a clear 'path too long' error).
+    """
+    dir_len = len(str(dest_dir).rstrip("\\/")) + 1
+    if dir_len + len(filename) + _SUFFIX_RESERVE <= limit:
+        return filename
+    ext = Path(filename).suffix
+    stem = filename[: len(filename) - len(ext)] if ext else filename
+    avail = limit - dir_len - len(ext) - _SUFFIX_RESERVE
+    if avail < 12:
+        return filename
+    trimmed = stem[:avail].rstrip(" _-.") or stem[:avail]
+    return f"{trimmed}{ext}"
+
+
+def _is_path_too_long_error(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and getattr(exc, "winerror", None) in (3, 206)
+
+
+def _path_too_long_message(dest_dir: Path) -> str:
+    return (
+        f"Đường dẫn quá dài so với giới hạn 260 ký tự của Windows (thư mục dài {len(str(dest_dir))} ký tự). "
+        "Hãy rút ngắn tên thư mục chứa hoặc chọn Chế độ 2/3 với thư mục đích ngắn hơn."
+    )
+
+
 def _cleanup_rendered_stem(stem: str) -> str:
     """Collapse duplicate adjacent separators left behind when optional placeholders are empty."""
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem)
@@ -683,8 +723,33 @@ def execute_file_operation(
     mode = (save_mode or SAVE_MODE_IN_PLACE).strip().upper()
     act = (archive_action or "COPY").strip().upper()
 
+    try:
+        return _execute_file_operation_inner(
+            item, src, safe_name, mode, act, target_root
+        )
+    except OSError as exc:
+        if _is_path_too_long_error(exc):
+            return FileOperationOutcome(
+                doc_id=item.doc_id,
+                source_path=src,
+                dest_path=None,
+                action="ERROR",
+                message=_path_too_long_message(src.parent if mode == SAVE_MODE_IN_PLACE else Path(target_root or src.parent)),
+            )
+        raise
+
+
+def _execute_file_operation_inner(
+    item: FileOperationPlanItem,
+    src: Path,
+    safe_name: str,
+    mode: str,
+    act: str,
+    target_root: Path | None,
+) -> FileOperationOutcome:
     if mode == SAVE_MODE_IN_PLACE:
         dest_dir = src.parent
+        safe_name = fit_filename_to_path_limit(dest_dir, safe_name)
         dest_path = _unique_destination(dest_dir, safe_name, src)
         if _same_path_or_file(dest_path, src):
             return FileOperationOutcome(
@@ -715,6 +780,7 @@ def execute_file_operation(
 
     if mode == SAVE_MODE_COPY_TO_FOLDER:
         dest_dir = Path(target_root)
+        safe_name = fit_filename_to_path_limit(dest_dir, safe_name)
         dest_path = _unique_destination(dest_dir, safe_name, src)
         if _same_path_or_file(dest_path, src):
             return FileOperationOutcome(
@@ -737,6 +803,7 @@ def execute_file_operation(
     if mode == SAVE_MODE_ARCHIVE_BAN_QLDA:
         sub = item.archive_subfolder.strip() or BAN_QLDA_ARCHIVE_FOLDERS[0]
         dest_dir = Path(target_root) / sub
+        safe_name = fit_filename_to_path_limit(dest_dir, safe_name)
         dest_path = _unique_destination(dest_dir, safe_name, src)
         if _same_path_or_file(dest_path, src):
             return FileOperationOutcome(
@@ -827,6 +894,7 @@ def rename_or_move_document(
     else:
         desired_name = src.name
 
+    desired_name = fit_filename_to_path_limit(dest_folder, desired_name)
     dest_path = _unique_destination(dest_folder, desired_name, src)
     if _same_path_or_file(dest_path, src):
         return src

@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.6.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.7.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.6"
-RELEASE_TITLE = "PDF Document Manager v1.4.6 (Safe Rename: Confirm + Undo + Full-List Pagination)"
+TAG_NAME = "v1.4.7"
+RELEASE_TITLE = "PDF Document Manager v1.4.7 (Fix WinError 3 on deep folders + Safe Rename, Undo, Full-List Pagination)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -80,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.4.6",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.7",
             "Content-Type": content_type,
         }
 
@@ -144,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.6")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.7")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -246,10 +246,12 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.6 (Safe Rename: Confirm + Undo + Full-List Pagination)\n\n"
+        "## PDF Document Manager v1.4.7 (Fix WinError 3 on deep folders + Safe Rename, Undo, Full-List Pagination)\n\n"
+        "**Mới trong v1.4.7:** Sửa lỗi `[WinError 3] The system cannot find the path specified` khi đổi tên file nằm trong thư mục rất sâu "
+        "(đường dẫn vượt 260 ký tự của Windows): tên mới tự rút gọn vừa giới hạn, xem trước hiển thị đúng tên sẽ đổi, và báo lỗi tiếng Việt rõ ràng nếu thư mục quá dài.\n\n"
         "Bản nâng cấp an toàn cho tab **Đổi tên & Lưu trữ**: không còn giới hạn 100 tệp, luôn hỏi xác nhận trước khi đổi tên, "
         "bảo vệ file đã đúng chuẩn và có nút **↶ Hoàn tác đổi tên** để khôi phục tên cũ theo từng lô.\n\n"
-        "### Các nâng cấp & sửa lỗi trong v1.4.6\n"
+        "### Các nâng cấp an toàn đổi tên (từ v1.4.6)\n"
         "1. **Hết giới hạn 100/100 tệp:** Tải toàn bộ danh sách, phân trang 100 dòng/trang (◀ ▶), bộ đếm hiển thị tổng thật; "
         "'Chọn tất cả' và 'Thực thi' áp dụng cho mọi trang; lọc 'Chỉ hiện file chưa đúng chuẩn' trên toàn bộ CSDL.\n"
         "2. **Chống đổi tên ngoài ý muốn:** Hộp xác nhận (số tệp, chế độ, 5 ví dụ Tên cũ → Tên mới) trước khi thực thi; "

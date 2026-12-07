@@ -36,6 +36,7 @@ from pdf_doc_manager.application.file_renamer import (
     FileOperationPlanItem,
     build_standardized_filename,
     execute_file_operation,
+    fit_filename_to_path_limit,
     is_standardized_filename,
     resolve_ban_qlda_archive_subfolder,
 )
@@ -1169,7 +1170,7 @@ class RenameView(QWidget):
         return self._check_state.get(int(doc.id), self._default_checked(doc))
 
     def _generated_target(self, doc: DocumentRecord, rcfg: AutoRenameConfig) -> str:
-        return build_standardized_filename(
+        name = build_standardized_filename(
             doc.file_name,
             issue_date=doc.issue_date,
             doc_type=doc.doc_type,
@@ -1178,6 +1179,10 @@ class RenameView(QWidget):
             summary=doc.summary,
             rename_config=rcfg,
         )
+        if self.current_save_mode() == SAVE_MODE_IN_PLACE:
+            # Preview the exact name that will fit within Windows' 260-char path limit
+            name = fit_filename_to_path_limit(Path(doc.file_path).parent, name)
+        return name
 
     def _target_for(self, doc: DocumentRecord, rcfg: AutoRenameConfig) -> str:
         doc_id = int(doc.id or 0)
