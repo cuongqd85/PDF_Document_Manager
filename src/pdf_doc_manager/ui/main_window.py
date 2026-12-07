@@ -57,6 +57,7 @@ from pdf_doc_manager.application.notification_service import (
     CompletionAlertPayload,
     NotificationService,
     ProjectNotificationItem,
+    describe_document_for_notification,
     QuotaExhaustedPayload,
     QuotaKeySwitchPayload,
     build_project_notifications,
@@ -902,7 +903,9 @@ class MainWindow(QMainWindow):
                 )
 
     def _load_persisted_notifications(self) -> None:
-        persisted = self.notification_service.load_persisted_project_notifications(self.db, limit=50)
+        persisted = self.notification_service.load_persisted_project_notifications(
+            self.db, limit=50, rename_config=self.config.auto_rename
+        )
         self.notification_drawer.set_notifications(persisted)
         self._update_notification_badge()
 
@@ -950,7 +953,7 @@ class MainWindow(QMainWindow):
         for it in valid:
             self._last_tray_alert_kind = "project_notification"
             self._last_tray_project_alert = it
-            self.notify_tray(it.format_toast_title(), it.format_toast_message(), 5500)
+            self.notify_tray(it.format_toast_title(), it.format_toast_body(), 7000)
 
     def open_project_notification(self, item: object) -> None:
         """Restore window, switch Project scope to `item.folder_id`, and filter directly to new/urgent/overdue items."""
@@ -1671,10 +1674,16 @@ class MainWindow(QMainWindow):
             self.lbl_watcher_recommend.clear()
             return
         sample = actionable[0]
-        self.lbl_watcher_recommend.setText(
-            f"💡 Phát hiện {len(actionable)} văn bản mới chưa đạt chuẩn tên file "
-            f"(VD: {sample.old_name} → {sample.new_name})."
+        lines = [f"💡 Phát hiện {len(actionable)} văn bản mới chưa đạt chuẩn tên file — đề xuất đổi tên:"]
+        for it in actionable[:3]:
+            lines.append(f"   • {it.old_name}  →  {it.new_name}")
+        if len(actionable) > 3:
+            lines.append(f"   … và {len(actionable) - 3} tệp khác")
+        self.lbl_watcher_recommend.setText("\n".join(lines))
+        self.lbl_watcher_recommend.setToolTip(
+            "\n".join(f"{it.old_name} → {it.new_name}" for it in actionable[:30])
         )
+        del sample
         self.btn_open_rename_recommend.setText(
             f"Kiến nghị đổi tên ({len(actionable)} tệp)"
         )
@@ -1805,7 +1814,9 @@ class MainWindow(QMainWindow):
         # Build per-project grouped notifications (avoiding a merged global count across projects)
         # Note: FolderWatcherService may have already emitted via `project_notifications_emitted`;
         # if triggered directly via signal in UI/tests without prior emission, dispatch per-project alerts now.
-        project_alerts = build_project_notifications(self.db, unique_ids)
+        project_alerts = build_project_notifications(
+            self.db, unique_ids, rename_config=self.config.auto_rename
+        )
         if project_alerts:
             recent_pool = (
                 self.notification_drawer.get_notifications()[: len(project_alerts) + 4]
@@ -1829,11 +1840,13 @@ class MainWindow(QMainWindow):
             if len(unique_ids) == 1:
                 detail = self.doc_service.get_document_detail(unique_ids[0])
                 if detail is not None:
-                    doc = detail.document
-                    num_txt = f" ({doc.doc_number})" if doc.doc_number else ""
+                    headline, proposal = describe_document_for_notification(
+                        detail.document, self.config.auto_rename
+                    )
+                    prop_txt = f"\n✏ Đề xuất tên: {proposal}" if proposal else ""
                     self.notify_tray(
                         "Đã tự động nạp văn bản mới",
-                        f"{doc.file_name}{num_txt}{rec_suffix}",
+                        f"📄 {headline}{prop_txt}",
                     )
                 else:
                     self.notify_tray(

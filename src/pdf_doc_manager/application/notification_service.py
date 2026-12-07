@@ -61,6 +61,8 @@ class ProjectNotificationItem:
     is_read: bool = False
     created_at: str = field(default_factory=_utc_now_iso)
     notification_id: int | None = None
+    # v1.4.8: human-readable per-document lines (what the document is + proposed standard filename)
+    doc_previews: list[str] = field(default_factory=list)
 
     @property
     def project_tag(self) -> str:
@@ -91,11 +93,108 @@ class ProjectNotificationItem:
         details = self.format_detail_parts()
         if self.new_docs_count > 0:
             if details:
-                return f"[{self.project_name}] +{self.new_docs_count} văn bản mới ({', '.join(details)})"
-            return f"[{self.project_name}] +{self.new_docs_count} văn bản mới"
-        if details:
-            return f"[{self.project_name}] Cần chú ý: {', '.join(details)}"
-        return f"[{self.project_name}] Có cập nhật hồ sơ mới"
+                base = f"[{self.project_name}] +{self.new_docs_count} văn bản mới ({', '.join(details)})"
+            else:
+                base = f"[{self.project_name}] +{self.new_docs_count} văn bản mới"
+        elif details:
+            base = f"[{self.project_name}] Cần chú ý: {', '.join(details)}"
+        else:
+            base = f"[{self.project_name}] Có cập nhật hồ sơ mới"
+        return base
+
+    def format_toast_body(self) -> str:
+        """Tray toast body: summary line + the first document (what it is + rename proposal)."""
+        base = self.format_toast_message()
+        if self.doc_previews:
+            first = self.doc_previews[0]
+            extra = len(self.document_ids) - 1 if self.document_ids else len(self.doc_previews) - 1
+            more = f"\n(+{extra} văn bản khác)" if extra > 0 else ""
+            return f"{base}\n{first}{more}"
+        return base
+
+
+_PREVIEW_SUMMARY_MAX = 80
+
+
+def _fmt_vn_date(iso: str | None) -> str:
+    d = _parse_iso_date_safe(iso)
+    return d.strftime("%d/%m/%Y") if d is not None else ""
+
+
+def describe_document_for_notification(
+    doc: DocumentRecord,
+    rename_config: Any | None = None,
+) -> tuple[str, str | None]:
+    """Return `(headline, proposed_filename_or_None)` for a newly arrived document.
+
+    Headline example: `Công văn 128/BQLDA-KT (18/05/2026): Thẩm định hồ sơ thiết kế...`.
+    A rename proposal is only offered when the current filename is not standardized yet and
+    enough metadata (date + number or summary) has been extracted.
+    """
+    from pdf_doc_manager.application.file_renamer import (
+        build_standardized_filename,
+        is_standardized_filename,
+    )
+
+    parts: list[str] = []
+    if (doc.doc_type or "").strip():
+        parts.append(doc.doc_type.strip())
+    if (doc.doc_number or "").strip():
+        parts.append(doc.doc_number.strip())
+    head = " ".join(parts)
+    date_txt = _fmt_vn_date(doc.issue_date)
+    if date_txt:
+        head = f"{head} ({date_txt})" if head else f"Ngày {date_txt}"
+    summary = " ".join((doc.summary or "").split())
+    if len(summary) > _PREVIEW_SUMMARY_MAX:
+        summary = summary[: _PREVIEW_SUMMARY_MAX - 1].rstrip(" ,.;:-") + "…"
+    if head and summary:
+        headline = f"{head}: {summary}"
+    else:
+        headline = head or summary or doc.file_name
+
+    proposal: str | None = None
+    iso = (doc.issue_date or "").strip()
+    has_date = len(iso) >= 10 and not iso.startswith("0000")
+    has_num_or_sum = bool((doc.doc_number or "").strip()) or bool(summary)
+    if (
+        doc.file_name
+        and not is_standardized_filename(doc.file_name)
+        and has_date
+        and has_num_or_sum
+    ):
+        try:
+            cand = build_standardized_filename(
+                doc.file_name,
+                issue_date=doc.issue_date,
+                doc_type=doc.doc_type,
+                doc_number=doc.doc_number,
+                issuer_name=doc.issuer_name,
+                summary=doc.summary,
+                rename_config=rename_config,
+            )
+            if cand and cand != doc.file_name:
+                proposal = cand
+        except Exception:
+            proposal = None
+    return headline, proposal
+
+
+def build_document_preview_lines(
+    docs: list[DocumentRecord],
+    rename_config: Any | None = None,
+    *,
+    limit: int = 5,
+) -> list[str]:
+    """Build compact lines `📄 <what it is>` + `✏ Đề xuất tên: <new name>` for notifications."""
+    lines: list[str] = []
+    for d in docs[: max(1, int(limit))]:
+        headline, proposal = describe_document_for_notification(d, rename_config)
+        line = f"📄 {headline}"
+        if proposal:
+            line += f"\n   ✏ Đề xuất tên: {proposal}"
+        lines.append(line)
+    return lines
 
 
 def _classify_doc_sla_and_urgency(
@@ -133,6 +232,7 @@ def build_project_notifications(
     *,
     today: date | None = None,
     due_soon_days: int = DEFAULT_SLA_DUE_SOON_DAYS,
+    rename_config: Any | None = None,
 ) -> list[ProjectNotificationItem]:
     """Group newly detected/updated documents strictly by Project / WatchedFolder and respect per-folder toggles."""
     from pdf_doc_manager.infrastructure.db.repositories import (
@@ -252,6 +352,8 @@ def build_project_notifications(
             category = "NEW_DOCS"
 
         target_ids = all_new_ids if eff_new > 0 else list(dict.fromkeys([*urgent_ids, *overdue_ids, *due_soon_ids]))
+        doc_by_id = {d.id: d for d, *_ in bucket["docs_with_flags"] if d.id is not None}
+        preview_docs = [doc_by_id[i] for i in target_ids if i in doc_by_id]
         notifications.append(
             ProjectNotificationItem(
                 folder_id=primary_fid,
@@ -268,6 +370,7 @@ def build_project_notifications(
                 overdue_doc_ids=overdue_ids,
                 due_soon_doc_ids=due_soon_ids,
                 category=category,
+                doc_previews=build_document_preview_lines(preview_docs, rename_config),
             )
         )
     return notifications
@@ -278,6 +381,7 @@ def scan_overdue_sla_notifications(
     *,
     today: date | None = None,
     due_soon_days: int = DEFAULT_SLA_DUE_SOON_DAYS,
+    rename_config: Any | None = None,
 ) -> list[ProjectNotificationItem]:
     """Scan all active folders with `notify_overdue_sla=True`, consolidated by Unified Project."""
     from pdf_doc_manager.infrastructure.db.repositories import (
@@ -563,6 +667,7 @@ class NotificationService:
         db: DatabaseManager,
         *,
         limit: int = 50,
+        rename_config: Any | None = None,
     ) -> list[ProjectNotificationItem]:
         try:
             with db.read_connection() as conn:
@@ -598,6 +703,18 @@ class NotificationService:
                     created_at=str(r["created_at"]),
                 )
             )
+        # Rebuild per-document previews (what the document is + rename proposal) from current metadata
+        try:
+            from pdf_doc_manager.infrastructure.db.repositories import DocumentRepository
+
+            repo = DocumentRepository(db)
+            for it in items:
+                if it.document_ids:
+                    by_id = {d.id: d for d in repo.list_by_ids(it.document_ids[:5])}
+                    docs = [by_id[i] for i in it.document_ids[:5] if i in by_id]
+                    it.doc_previews = build_document_preview_lines(docs, rename_config)
+        except Exception:
+            pass
         return items
 
     @staticmethod

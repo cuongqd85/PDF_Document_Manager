@@ -824,7 +824,9 @@ class NetworkRecoveryWatcher:
             project_alerts: list[ProjectNotificationItem] = []
             if succeeded_ids:
                 try:
-                    project_alerts = build_project_notifications(self.db, succeeded_ids)
+                    project_alerts = build_project_notifications(
+                        self.db, succeeded_ids, rename_config=self.config.auto_rename
+                    )
                 except Exception as exc:
                     logger.debug("Lỗi nhóm thông báo dự án sau xả hàng đợi AI: %s", exc)
                 if project_alerts:

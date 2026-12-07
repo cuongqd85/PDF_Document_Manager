@@ -77,10 +77,10 @@ from tests.fixtures.pdf_factory import create_text_pdf
 # 0. Version v1.2.0 metadata & migration 008 consistency
 # ---------------------------------------------------------------------------
 def test_v120_version_metadata_consistency() -> None:
-    assert APP_VERSION == "1.4.7"
+    assert APP_VERSION == "1.4.8"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.4.7"
+    assert parsed["project"]["version"] == "1.4.8"
     assert GITHUB_LATEST_RELEASE_URL == (
         "https://api.github.com/repos/cuongqd85/PDF_Document_Manager/releases/latest"
     )
@@ -668,8 +668,9 @@ def test_v120_grouped_project_notifications_toggles_tray_and_drawer_click_throug
     notif_svc.notify_project_alerts(alerts, db=initialized_db)
     qtbot.waitUntil(lambda: len(tray_toasts) == 2, timeout=5000)
 
-    # Separate per-project toasts emitted
-    toast_texts = [msg for _, msg in tray_toasts]
+    # Separate per-project toasts emitted (v1.4.8: first line = summary, next lines = document details)
+    toast_texts = [msg.split("\n", 1)[0] for _, msg in tray_toasts]
+    assert all("📄 " in msg for _, msg in tray_toasts)
     assert "[Dự án Cầu Cẩm Lý] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)" in toast_texts
     assert "[Dự án Cao tốc Bắc Ninh] +2 văn bản mới (1 Khẩn, 1 quá hạn)" in toast_texts
 

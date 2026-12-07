@@ -543,7 +543,9 @@ class FolderWatcherService:
         self.last_batch_summary = summary
         project_alerts: list[ProjectNotificationItem] = []
         try:
-            project_alerts = build_project_notifications(self.db, unique_ids)
+            project_alerts = build_project_notifications(
+                self.db, unique_ids, rename_config=self.config.auto_rename
+            )
         except Exception as exc:
             logger.debug("Lỗi nhóm thông báo theo dự án: %s", exc)
         if project_alerts:

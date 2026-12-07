@@ -155,8 +155,21 @@ class ProjectNotificationCenterDrawer(QFrame):
             for it in proj_items:
                 ts_short = format_scan_timestamp(it.created_at, fallback="")
                 dot = "● " if not it.is_read else "○ "
-                label = f"{dot}{it.format_toast_message()}\n   {ts_short}"
+                head = it.format_toast_message().split("\n", 1)[0]
+                previews = list(getattr(it, "doc_previews", []) or [])
+                preview_txt = ""
+                if previews:
+                    shown = previews[:3]
+                    preview_txt = "\n" + "\n".join(
+                        "   " + ln.replace("\n", "\n   ") for ln in shown
+                    )
+                    rest = max(0, len(it.document_ids) - len(shown))
+                    if rest:
+                        preview_txt += f"\n   … và {rest} văn bản khác"
+                label = f"{dot}{head}{preview_txt}\n   {ts_short}"
                 child = QTreeWidgetItem([label])
+                if previews:
+                    child.setToolTip(0, "\n".join(previews))
                 child.setData(0, Qt.ItemDataRole.UserRole, it)
                 if not it.is_read:
                     child.setFont(0, bold_font)
