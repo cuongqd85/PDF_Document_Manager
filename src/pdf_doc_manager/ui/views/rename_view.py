@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -35,8 +37,14 @@ from pdf_doc_manager.application.file_renamer import (
     resolve_ban_qlda_archive_subfolder,
 )
 from pdf_doc_manager.application.settings_service import SettingsService
+from pdf_doc_manager.config import AutoRenameConfig
 from pdf_doc_manager.constants import (
     BAN_QLDA_ARCHIVE_FOLDERS,
+    RENAME_DATE_FMT_DOT,
+    RENAME_DATE_FMT_ISO,
+    RENAME_DATE_FMT_YYMMDD,
+    RENAME_DATE_FMT_YYYYMMDD,
+    RENAME_NAMING_PRESETS,
     RENAME_TOKEN_DATE,
     RENAME_TOKEN_DOC_NUMBER,
     RENAME_TOKEN_DOC_TYPE,
@@ -58,6 +66,261 @@ from pdf_doc_manager.ui.workers.async_runner import (
     UiTaskSlot,
     suspend_widget_updates,
 )
+
+
+_DATE_FORMAT_CHOICES: tuple[tuple[str, str], ...] = (
+    (RENAME_DATE_FMT_YYMMDD, "YYMMDD (260722)"),
+    (RENAME_DATE_FMT_YYYYMMDD, "YYYYMMDD (20260722)"),
+    (RENAME_DATE_FMT_ISO, "YYYY-MM-DD (2026-07-22)"),
+    (RENAME_DATE_FMT_DOT, "YY.MM.DD (26.07.22)"),
+)
+_SEPARATOR_CHOICES: tuple[tuple[str, str], ...] = (
+    ("_", "Gạch dưới (_)"),
+    ("-", "Gạch ngang (-)"),
+    (" ", "Khoảng trắng ( )"),
+)
+
+
+class CustomNamingBuilderDialog(QDialog):
+    """Interactive personal filename builder (Option A defaults + arbitrary custom template & live 3-doc preview)."""
+
+    def __init__(
+        self,
+        initial_config: AutoRenameConfig,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Tùy biến Quy tắc Đặt tên File Cá nhân")
+        self.setMinimumSize(680, 520)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+
+        lbl_intro = QLabel(
+            "Chọn mẫu có sẵn (mặc định Phương án A gọn chuẩn Ban QLDA) hoặc tự xây dựng mẫu riêng theo ý cá nhân "
+            "bằng các biến như <code>{date}</code>, <code>{doc_type}</code>, <code>{doc_number}</code>, "
+            "<code>{issuer}</code>, <code>{summary}</code>."
+        )
+        lbl_intro.setWordWrap(True)
+        lbl_intro.setStyleSheet("color: #334155;")
+        root.addWidget(lbl_intro)
+
+        # Preset row
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel("<b>Áp dụng nhanh mẫu gợi ý:</b>"))
+        self.cmb_preset = QComboBox()
+        self.cmb_preset.addItem("— Chọn mẫu gợi ý —", "")
+        for pid, pdata in RENAME_NAMING_PRESETS.items():
+            self.cmb_preset.addItem(str(pdata["label"]), pid)
+        preset_row.addWidget(self.cmb_preset, 1)
+        root.addLayout(preset_row)
+
+        # Format options group
+        gb_opts = QGroupBox("1. Định dạng Ngày, Dấu nối && Tối ưu gọn tên")
+        form = QFormLayout(gb_opts)
+        form.setSpacing(6)
+
+        self.cmb_date_format = QComboBox()
+        for code, lbl in _DATE_FORMAT_CHOICES:
+            self.cmb_date_format.addItem(lbl, code)
+        form.addRow("Định dạng ngày:", self.cmb_date_format)
+
+        sep_row = QHBoxLayout()
+        self.cmb_field_sep = QComboBox()
+        for code, lbl in _SEPARATOR_CHOICES:
+            self.cmb_field_sep.addItem(lbl, code)
+        self.cmb_summary_sep = QComboBox()
+        for code, lbl in _SEPARATOR_CHOICES:
+            self.cmb_summary_sep.addItem(lbl, code)
+        sep_row.addWidget(QLabel("Ngăn cách trường:"))
+        sep_row.addWidget(self.cmb_field_sep, 1)
+        sep_row.addWidget(QLabel("Nối từ trích yếu:"))
+        sep_row.addWidget(self.cmb_summary_sep, 1)
+        form.addRow("Dấu phân cách:", sep_row)
+
+        lim_row = QHBoxLayout()
+        self.spn_max_words = QSpinBox()
+        self.spn_max_words.setRange(3, 20)
+        self.spn_max_len = QSpinBox()
+        self.spn_max_len.setRange(55, 180)
+        lim_row.addWidget(QLabel("Số từ trích yếu:"))
+        lim_row.addWidget(self.spn_max_words)
+        lim_row.addSpacing(12)
+        lim_row.addWidget(QLabel("Độ dài tối đa (ký tự):"))
+        lim_row.addWidget(self.spn_max_len)
+        lim_row.addStretch(1)
+        form.addRow("Giới hạn độ dài:", lim_row)
+
+        self.chk_dedupe_type = QCheckBox(
+            "Tự chống lặp Loại VB khi Số hiệu đã có sẵn (VD: 125-QD-UBND bỏ tiền tố QD_)"
+        )
+        self.chk_omit_empty = QCheckBox(
+            "Ẩn mục trống (không chèn KhongSo / 000000 khi hồ sơ không có số hoặc ngày)"
+        )
+        form.addRow("", self.chk_dedupe_type)
+        form.addRow("", self.chk_omit_empty)
+        root.addWidget(gb_opts)
+
+        # Custom template builder group
+        gb_tpl = QGroupBox("2. Mẫu tự do theo ý cá nhân (tùy chọn — để trống để dùng các ô tích chọn)")
+        vt = QVBoxLayout(gb_tpl)
+        vt.setSpacing(6)
+
+        tpl_row = QHBoxLayout()
+        self.txt_custom_template = QLineEdit()
+        self.txt_custom_template.setPlaceholderText(
+            "VD: {date}_{doc_type}_{doc_number}_{summary}  hoặc  [DA1] {date}_{issuer}_{so}_{trich_yeu}"
+        )
+        self.btn_clear_template = QPushButton("Xóa mẫu tự do")
+        tpl_row.addWidget(self.txt_custom_template, 1)
+        tpl_row.addWidget(self.btn_clear_template)
+        vt.addLayout(tpl_row)
+
+        chips_wrap = QWidget()
+        chips_flow = FlowLayout(chips_wrap, margin=0, h_spacing=6, v_spacing=4)
+        for token_str, tip in (
+            ("{date}", "Ngày theo định dạng đã chọn"),
+            ("{doc_type}", "Mã loại VB (CV, QD, HSTK, BTD...)"),
+            ("{doc_number}", "Số hiệu văn bản"),
+            ("{issuer}", "Cơ quan / Ngân hàng ban hành viết tắt"),
+            ("{summary}", "Trích yếu rút gọn"),
+            ("{yyyy}", "Năm 4 số"),
+            ("{yy}", "Năm 2 số"),
+            ("{mm}", "Tháng 2 số"),
+            ("{dd}", "Ngày 2 số"),
+        ):
+            chip = QPushButton(f"+ {token_str}")
+            chip.setToolTip(tip)
+            chip.setStyleSheet("QPushButton { padding: 2px 7px; font-size: 8.5pt; }")
+            chip.clicked.connect(lambda _=False, t=token_str: self._insert_token(t))
+            chips_flow.addWidget(chip)
+        vt.addWidget(chips_wrap)
+        root.addWidget(gb_tpl)
+
+        # Live 3-sample preview
+        gb_prev = QGroupBox("3. Xem trước trực tiếp trên 3 loại hồ sơ mẫu")
+        vp = QVBoxLayout(gb_prev)
+        self.lbl_preview = QLabel("")
+        self.lbl_preview.setWordWrap(True)
+        self.lbl_preview.setStyleSheet(
+            "color: #0F4C75; background-color: #EFF6FF; padding: 8px; "
+            "border-radius: 5px; font-family: Consolas, monospace; font-size: 9pt;"
+        )
+        vp.addWidget(self.lbl_preview)
+        root.addWidget(gb_prev)
+
+        # Dialog action buttons
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.btn_cancel = QPushButton("Hủy")
+        self.btn_ok = QPushButton("✓ Lưu && Áp dụng quy tắc")
+        self.btn_ok.setProperty("primary", True)
+        btns.addWidget(self.btn_cancel)
+        btns.addWidget(self.btn_ok)
+        root.addLayout(btns)
+
+        self._tokens = list(initial_config.tokens)
+        self._load_values(initial_config)
+
+        # Signals
+        self.cmb_preset.currentIndexChanged.connect(self._on_preset_selected)
+        self.cmb_date_format.currentIndexChanged.connect(self._refresh_preview)
+        self.cmb_field_sep.currentIndexChanged.connect(self._refresh_preview)
+        self.cmb_summary_sep.currentIndexChanged.connect(self._refresh_preview)
+        self.spn_max_words.valueChanged.connect(self._refresh_preview)
+        self.spn_max_len.valueChanged.connect(self._refresh_preview)
+        self.chk_dedupe_type.toggled.connect(self._refresh_preview)
+        self.chk_omit_empty.toggled.connect(self._refresh_preview)
+        self.txt_custom_template.textChanged.connect(self._refresh_preview)
+        self.btn_clear_template.clicked.connect(self.txt_custom_template.clear)
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_ok.clicked.connect(self.accept)
+
+        self._refresh_preview()
+        install_wheel_guard(self)
+
+    def _load_values(self, cfg: AutoRenameConfig) -> None:
+        self.cmb_date_format.setCurrentIndex(max(0, self.cmb_date_format.findData(cfg.date_format)))
+        self.cmb_field_sep.setCurrentIndex(max(0, self.cmb_field_sep.findData(cfg.field_separator)))
+        self.cmb_summary_sep.setCurrentIndex(max(0, self.cmb_summary_sep.findData(cfg.summary_separator)))
+        self.spn_max_words.setValue(int(cfg.max_summary_words))
+        self.spn_max_len.setValue(int(cfg.max_name_length))
+        self.chk_dedupe_type.setChecked(bool(cfg.dedupe_doc_type))
+        self.chk_omit_empty.setChecked(bool(cfg.omit_empty_placeholders))
+        self.txt_custom_template.setText(cfg.custom_template or "")
+
+    def _on_preset_selected(self) -> None:
+        pid = str(self.cmb_preset.currentData() or "")
+        spec = RENAME_NAMING_PRESETS.get(pid)
+        if not spec:
+            return
+        self._tokens = list(spec["tokens"])  # type: ignore[arg-type]
+        self.cmb_date_format.setCurrentIndex(max(0, self.cmb_date_format.findData(spec["date_format"])))
+        self.cmb_field_sep.setCurrentIndex(max(0, self.cmb_field_sep.findData(spec["field_separator"])))
+        self.cmb_summary_sep.setCurrentIndex(max(0, self.cmb_summary_sep.findData(spec["summary_separator"])))
+        self.spn_max_words.setValue(int(spec["max_summary_words"]))  # type: ignore[arg-type]
+        self.chk_dedupe_type.setChecked(bool(spec["dedupe_doc_type"]))
+        self.chk_omit_empty.setChecked(bool(spec["omit_empty_placeholders"]))
+        self.txt_custom_template.setText(str(spec.get("custom_template") or ""))
+        self._refresh_preview()
+
+    def _insert_token(self, token_str: str) -> None:
+        cur = self.txt_custom_template.text()
+        sep = str(self.cmb_field_sep.currentData() or "_")
+        if cur and not cur.endswith(("_", "-", " ", "/", "]")):
+            self.txt_custom_template.insert(sep + token_str)
+        else:
+            self.txt_custom_template.insert(token_str)
+        self.txt_custom_template.setFocus()
+
+    def build_config(self) -> AutoRenameConfig:
+        return AutoRenameConfig(
+            tokens=list(self._tokens),
+            date_format=str(self.cmb_date_format.currentData() or RENAME_DATE_FMT_YYMMDD),
+            field_separator=str(self.cmb_field_sep.currentData() or "_"),
+            summary_separator=str(self.cmb_summary_sep.currentData() or "-"),
+            max_summary_words=int(self.spn_max_words.value()),
+            max_name_length=int(self.spn_max_len.value()),
+            dedupe_doc_type=self.chk_dedupe_type.isChecked(),
+            omit_empty_placeholders=self.chk_omit_empty.isChecked(),
+            custom_template=self.txt_custom_template.text().strip(),
+        )
+
+    def _refresh_preview(self) -> None:
+        cfg = self.build_config()
+        s1 = build_standardized_filename(
+            "scan1.pdf",
+            issue_date="2026-07-22",
+            doc_type="Công văn",
+            doc_number="2591/BQLDA-DA5",
+            issuer_name="BAN QUẢN LÝ DỰ ÁN",
+            summary="V/v tình hình GPMB bồi thường hỗ trợ tái định cư cầu Sông Hồng",
+            rename_config=cfg,
+        )
+        s2 = build_standardized_filename(
+            "scan2.pdf",
+            issue_date="2026-05-18",
+            doc_type="Quyết định",
+            doc_number="125/QĐ-UBND",
+            issuer_name="ỦY BAN NHÂN DÂN TỈNH MẪU",
+            summary="Phê duyệt hồ sơ thiết kế bản vẽ thi công gói thầu XL-01",
+            rename_config=cfg,
+        )
+        s3 = build_standardized_filename(
+            "scan3.pdf",
+            issue_date="2026-01-02",
+            doc_type="Bảng tiến độ",
+            doc_number=None,
+            issuer_name="Nhà thầu Mẫu",
+            summary="Bảng tiến độ thi công tổng thể dự án cầu Sông Hồng",
+            rename_config=cfg,
+        )
+        self.lbl_preview.setText(
+            f"1. Công văn:     {s1}\n"
+            f"2. Quyết định:   {s2}\n"
+            f"3. Bảng tiến độ: {s3}"
+        )
 
 
 class RenameFullScreenDialog(QDialog):
@@ -261,11 +524,43 @@ class RenameView(QWidget):
         top_cfg_row = QHBoxLayout()
         top_cfg_row.setSpacing(8)
 
-        # 1. Naming Token Builder (FlowLayout prevents button clipping at 1280px)
-        gb_tokens = QGroupBox("1. Thành phần tên file")
+        # 1. Naming Rule Builder (Option A default + 1-click Preset, Date Format & Personal Custom Builder)
+        gb_tokens = QGroupBox("1. Quy tắc đặt tên file (Phương án A && Tùy biến cá nhân)")
         vt = QVBoxLayout(gb_tokens)
         vt.setContentsMargins(8, 6, 8, 6)
         vt.setSpacing(4)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(4)
+        self.cmb_naming_preset = QComboBox()
+        self.cmb_naming_preset.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cmb_naming_preset.setMinimumContentsLength(14)
+        for pid, pdata in RENAME_NAMING_PRESETS.items():
+            self.cmb_naming_preset.addItem(str(pdata["label"]), pid)
+        self.cmb_naming_preset.addItem("✨ Tùy biến theo ý cá nhân", "__custom__")
+
+        self.cmb_date_format = QComboBox()
+        self.cmb_date_format.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cmb_date_format.setMinimumContentsLength(9)
+        for code, lbl in _DATE_FORMAT_CHOICES:
+            self.cmb_date_format.addItem(code, code)
+        self.cmb_date_format.setToolTip(
+            "Định dạng ngày gọn: YYMMDD (260722) | YYYYMMDD (20260722) | YYYY-MM-DD | YY.MM.DD"
+        )
+
+        self.btn_custom_builder = QPushButton("⚙ Tùy biến sâu...")
+        self.btn_custom_builder.setToolTip(
+            "Tự xây dựng mẫu đặt tên cá nhân: mẫu tự do {date}_{issuer}_{doc_number}_{summary}, dấu nối, số từ, chống lặp"
+        )
+        preset_row.addWidget(self.cmb_naming_preset, 3)
+        preset_row.addWidget(self.cmb_date_format, 1)
+        preset_row.addWidget(self.btn_custom_builder)
+        vt.addLayout(preset_row)
+
         tok_wrap = QWidget()
         tok_flow = FlowLayout(tok_wrap, margin=0, h_spacing=6, v_spacing=4)
         self.chk_tok_date = QCheckBox("[Ngày]")
@@ -294,7 +589,7 @@ class RenameView(QWidget):
             "border-radius: 4px; font-family: Consolas, monospace; font-size: 8.5pt;"
         )
         vt.addWidget(self.lbl_pattern_preview)
-        top_cfg_row.addWidget(gb_tokens, 4)
+        top_cfg_row.addWidget(gb_tokens, 5)
 
         # 2. Save Modes & Ban QLDA Archive Filing
         gb_mode = QGroupBox("2. Chế độ lưu trữ && Kho Ban QLDA")
@@ -329,7 +624,7 @@ class RenameView(QWidget):
         target_row.addWidget(self.btn_browse_target)
         target_row.addWidget(self.cmb_archive_action)
         vm.addLayout(target_row)
-        top_cfg_row.addWidget(gb_mode, 6)
+        top_cfg_row.addWidget(gb_mode, 5)
         root.addLayout(top_cfg_row)
 
         # 3. Editable Preview Table with responsive FlowLayout action toolbar + Fullscreen pop-out
@@ -399,6 +694,9 @@ class RenameView(QWidget):
         root.addWidget(self.smart_filing_collapsible)
 
         # Signals
+        self.cmb_naming_preset.currentIndexChanged.connect(self._on_preset_changed)
+        self.cmb_date_format.currentIndexChanged.connect(self._on_date_format_changed)
+        self.btn_custom_builder.clicked.connect(self.open_custom_naming_builder)
         for _, cb in self._token_checkboxes:
             cb.toggled.connect(self._on_token_changed)
         self.btn_rebuild_names.clicked.connect(self._rebuild_target_filenames)
@@ -456,6 +754,12 @@ class RenameView(QWidget):
             cb.setChecked(tok in active)
             cb.blockSignals(False)
 
+        self.cmb_date_format.blockSignals(True)
+        idx_df = self.cmb_date_format.findData(rcfg.date_format)
+        self.cmb_date_format.setCurrentIndex(max(0, idx_df))
+        self.cmb_date_format.blockSignals(False)
+        self._sync_preset_selector_from_config(rcfg)
+
         if rcfg.save_mode == SAVE_MODE_COPY_TO_FOLDER:
             self.rad_copy_folder.setChecked(True)
         elif rcfg.save_mode == SAVE_MODE_ARCHIVE_BAN_QLDA:
@@ -469,6 +773,116 @@ class RenameView(QWidget):
         self._update_pattern_preview()
         self._sync_mode_controls()
 
+    def _sync_preset_selector_from_config(self, rcfg: AutoRenameConfig) -> None:
+        matched_pid = "__custom__"
+        if not rcfg.custom_template:
+            for pid, spec in RENAME_NAMING_PRESETS.items():
+                if (
+                    rcfg.date_format == spec["date_format"]
+                    and rcfg.field_separator == spec["field_separator"]
+                    and rcfg.summary_separator == spec["summary_separator"]
+                    and int(rcfg.max_summary_words) == int(spec["max_summary_words"])  # type: ignore[arg-type]
+                    and bool(rcfg.dedupe_doc_type) == bool(spec["dedupe_doc_type"])
+                    and bool(rcfg.omit_empty_placeholders) == bool(spec["omit_empty_placeholders"])
+                    and list(rcfg.tokens) == list(spec["tokens"])  # type: ignore[arg-type]
+                ):
+                    matched_pid = pid
+                    break
+        self.cmb_naming_preset.blockSignals(True)
+        idx_p = self.cmb_naming_preset.findData(matched_pid)
+        self.cmb_naming_preset.setCurrentIndex(max(0, idx_p))
+        self.cmb_naming_preset.blockSignals(False)
+
+    def _active_rename_config(self) -> AutoRenameConfig:
+        rcfg = self.settings_service.get_config().auto_rename
+        return AutoRenameConfig(
+            enabled=rcfg.enabled,
+            mode=rcfg.mode,
+            max_summary_words=rcfg.max_summary_words,
+            max_name_length=rcfg.max_name_length,
+            tokens=self.selected_tokens(),
+            date_format=str(self.cmb_date_format.currentData() or rcfg.date_format),
+            field_separator=rcfg.field_separator,
+            summary_separator=rcfg.summary_separator,
+            dedupe_doc_type=rcfg.dedupe_doc_type,
+            omit_empty_placeholders=rcfg.omit_empty_placeholders,
+            custom_template=rcfg.custom_template,
+            save_mode=self.current_save_mode(),
+            archive_action=str(self.cmb_archive_action.currentData() or rcfg.archive_action),
+            target_dir=self.txt_target_dir.text().strip() or None,
+        )
+
+    def _on_preset_changed(self) -> None:
+        pid = str(self.cmb_naming_preset.currentData() or "")
+        spec = RENAME_NAMING_PRESETS.get(pid)
+        if not spec:
+            return
+        cfg = self.settings_service.get_config()
+        rcfg = cfg.auto_rename
+        rcfg.date_format = str(spec["date_format"])
+        rcfg.field_separator = str(spec["field_separator"])
+        rcfg.summary_separator = str(spec["summary_separator"])
+        rcfg.max_summary_words = int(spec["max_summary_words"])  # type: ignore[arg-type]
+        rcfg.dedupe_doc_type = bool(spec["dedupe_doc_type"])
+        rcfg.omit_empty_placeholders = bool(spec["omit_empty_placeholders"])
+        rcfg.tokens = list(spec["tokens"])  # type: ignore[arg-type]
+        rcfg.custom_template = str(spec.get("custom_template") or "")
+        self.settings_service.save_config()
+
+        active = set(rcfg.tokens)
+        for tok, cb in self._token_checkboxes:
+            cb.blockSignals(True)
+            cb.setChecked(tok in active)
+            cb.blockSignals(False)
+        self.cmb_date_format.blockSignals(True)
+        self.cmb_date_format.setCurrentIndex(max(0, self.cmb_date_format.findData(rcfg.date_format)))
+        self.cmb_date_format.blockSignals(False)
+        self._update_pattern_preview()
+        self._rebuild_target_filenames()
+
+    def _on_date_format_changed(self) -> None:
+        cfg = self.settings_service.get_config()
+        cfg.auto_rename.date_format = str(
+            self.cmb_date_format.currentData() or RENAME_DATE_FMT_YYMMDD
+        )
+        self.settings_service.save_config()
+        self._sync_preset_selector_from_config(cfg.auto_rename)
+        self._update_pattern_preview()
+        self._rebuild_target_filenames()
+
+    def open_custom_naming_builder(self) -> bool:
+        """Open `CustomNamingBuilderDialog` so user can craft any personal naming template & rules."""
+        cur_rcfg = self._active_rename_config()
+        dlg = CustomNamingBuilderDialog(cur_rcfg, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        new_cfg = dlg.build_config()
+        cfg = self.settings_service.get_config()
+        rcfg = cfg.auto_rename
+        rcfg.tokens = list(new_cfg.tokens)
+        rcfg.date_format = new_cfg.date_format
+        rcfg.field_separator = new_cfg.field_separator
+        rcfg.summary_separator = new_cfg.summary_separator
+        rcfg.max_summary_words = new_cfg.max_summary_words
+        rcfg.max_name_length = new_cfg.max_name_length
+        rcfg.dedupe_doc_type = new_cfg.dedupe_doc_type
+        rcfg.omit_empty_placeholders = new_cfg.omit_empty_placeholders
+        rcfg.custom_template = new_cfg.custom_template
+        self.settings_service.save_config()
+
+        active = set(rcfg.tokens)
+        for tok, cb in self._token_checkboxes:
+            cb.blockSignals(True)
+            cb.setChecked(tok in active)
+            cb.blockSignals(False)
+        self.cmb_date_format.blockSignals(True)
+        self.cmb_date_format.setCurrentIndex(max(0, self.cmb_date_format.findData(rcfg.date_format)))
+        self.cmb_date_format.blockSignals(False)
+        self._sync_preset_selector_from_config(rcfg)
+        self._update_pattern_preview()
+        self._rebuild_target_filenames()
+        return True
+
     def selected_tokens(self) -> list[str]:
         tokens = [tok for tok, cb in self._token_checkboxes if cb.isChecked()]
         return tokens or [RENAME_TOKEN_DATE, RENAME_TOKEN_DOC_TYPE, RENAME_TOKEN_DOC_NUMBER, RENAME_TOKEN_SUMMARY]
@@ -481,6 +895,7 @@ class RenameView(QWidget):
         return SAVE_MODE_IN_PLACE
 
     def _update_pattern_preview(self) -> None:
+        rcfg = self._active_rename_config()
         sample = build_standardized_filename(
             "scan.pdf",
             issue_date="2026-05-18",
@@ -488,9 +903,10 @@ class RenameView(QWidget):
             doc_number="128/BQLDA-KT",
             issuer_name="BAN QUẢN LÝ DỰ ÁN",
             summary="V/v thẩm định hồ sơ thiết kế bản vẽ thi công",
-            tokens=self.selected_tokens(),
+            rename_config=rcfg,
         )
-        self.lbl_pattern_preview.setText(f"Ví dụ tên đích: {sample}")
+        prefix = f"Mẫu tự do [{rcfg.custom_template}] → " if rcfg.custom_template else "Ví dụ tên đích: "
+        self.lbl_pattern_preview.setText(f"{prefix}{sample}")
 
     def _sync_mode_controls(self) -> None:
         mode = self.current_save_mode()
@@ -503,6 +919,10 @@ class RenameView(QWidget):
         )
 
     def _on_token_changed(self) -> None:
+        cfg = self.settings_service.get_config()
+        cfg.auto_rename.tokens = self.selected_tokens()
+        cfg.auto_rename.custom_template = ""
+        self._sync_preset_selector_from_config(cfg.auto_rename)
         self._update_pattern_preview()
         self._rebuild_target_filenames()
 
@@ -517,7 +937,16 @@ class RenameView(QWidget):
 
     def _persist_rename_preferences(self) -> None:
         cfg = self.settings_service.get_config()
-        cfg.auto_rename.tokens = self.selected_tokens()
+        active = self._active_rename_config()
+        cfg.auto_rename.tokens = list(active.tokens)
+        cfg.auto_rename.date_format = active.date_format
+        cfg.auto_rename.field_separator = active.field_separator
+        cfg.auto_rename.summary_separator = active.summary_separator
+        cfg.auto_rename.max_summary_words = active.max_summary_words
+        cfg.auto_rename.max_name_length = active.max_name_length
+        cfg.auto_rename.dedupe_doc_type = active.dedupe_doc_type
+        cfg.auto_rename.omit_empty_placeholders = active.omit_empty_placeholders
+        cfg.auto_rename.custom_template = active.custom_template
         cfg.auto_rename.save_mode = self.current_save_mode()
         cfg.auto_rename.archive_action = str(self.cmb_archive_action.currentData() or "COPY")
         cfg.auto_rename.target_dir = self.txt_target_dir.text().strip() or None
@@ -564,8 +993,7 @@ class RenameView(QWidget):
         self._task_slot.submit(_work, _on_done)
 
     def _populate_table(self) -> None:
-        tokens = self.selected_tokens()
-        rcfg = self.settings_service.get_config().auto_rename
+        rcfg = self._active_rename_config()
         self.tbl_files.blockSignals(True)
         with suspend_widget_updates(self.tbl_files):
             self.tbl_files.setRowCount(len(self._documents))
@@ -579,9 +1007,7 @@ class RenameView(QWidget):
                     doc_number=doc.doc_number,
                     issuer_name=doc.issuer_name,
                     summary=doc.summary,
-                    tokens=tokens,
-                    max_summary_words=rcfg.max_summary_words,
-                    max_name_length=rcfg.max_name_length,
+                    rename_config=rcfg,
                 )
                 target_name = self._custom_targets.get(doc_id, generated)
 
@@ -642,8 +1068,7 @@ class RenameView(QWidget):
 
     def _rebuild_target_filenames(self) -> None:
         self._custom_targets.clear()
-        tokens = self.selected_tokens()
-        rcfg = self.settings_service.get_config().auto_rename
+        rcfg = self._active_rename_config()
         self.tbl_files.blockSignals(True)
         for r, doc in enumerate(self._documents):
             if r >= self.tbl_files.rowCount():
@@ -655,9 +1080,7 @@ class RenameView(QWidget):
                 doc_number=doc.doc_number,
                 issuer_name=doc.issuer_name,
                 summary=doc.summary,
-                tokens=tokens,
-                max_summary_words=rcfg.max_summary_words,
-                max_name_length=rcfg.max_name_length,
+                rename_config=rcfg,
             )
             item = self.tbl_files.item(r, self.COL_TARGET)
             if item is not None:

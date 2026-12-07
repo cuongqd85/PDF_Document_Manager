@@ -406,7 +406,7 @@ def test_v100_split_rename_modes_preview_dialog_and_strict_anti_duplication(
     previews_1 = doc_svc.preview_standardized_renames([doc.id], r_man)
     assert len(previews_1) == 1
     assert previews_1[0].will_rename is True
-    assert previews_1[0].new_name.startswith("2024-11-05_QD_429-QD-BQLDADS_")
+    assert previews_1[0].new_name.startswith("241105_429-QD-BQLDADS_")
 
     dlg = RenamePreviewDialog(previews_1)
     qtbot.addWidget(dlg)
@@ -456,7 +456,7 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
     initialized_db: DatabaseManager,
 ) -> None:
     # Version & pyproject consistency
-    assert APP_VERSION == "1.4.1"
+    assert APP_VERSION == "1.4.2"
     assert APP_COPYRIGHT_FULL == "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
     assert DONATE_ACCOUNT_OWNER == "NGUYỄN HOÀNG CƯỜNG"
     assert DONATE_ACCOUNT_NUMBER == "PSP2632619700000020"
@@ -464,9 +464,9 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
 
     repo_root = Path(__file__).resolve().parents[2]
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "1.4.1"
+    assert pyproject["project"]["version"] == "1.4.2"
     donate_txt = (repo_root / "GIOI_THIEU_VA_UNG_HO.txt").read_text(encoding="utf-8")
-    assert "v1.4.1" in donate_txt
+    assert "v1.4.2" in donate_txt
     assert "NGUYỄN HOÀNG CƯỜNG" in donate_txt
     assert "PSP2632619700000020" in donate_txt
 
@@ -495,7 +495,7 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
     win.show()
     qtbot.waitUntil(lambda: not win.is_ui_loading(), timeout=5000)
 
-    assert win.windowTitle() == f"{APP_NAME} v1.4.1"
+    assert win.windowTitle() == f"{APP_NAME} v1.4.2"
     tbl = win.dashboard_view.tbl_recent_jobs
     assert tbl.rowCount() >= 1
     assert tbl.item(0, 2).text().startswith("2026-12-03 ")

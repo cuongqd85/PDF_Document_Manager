@@ -126,10 +126,10 @@ def _ok_gemini_json(obj: dict[str, Any]) -> tuple[int, str]:
 # 0. Version 1.3.1 consistency
 # ---------------------------------------------------------------------------
 def test_v110_version_metadata() -> None:
-    assert APP_VERSION == "1.4.1"
+    assert APP_VERSION == "1.4.2"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.4.1"
+    assert parsed["project"]["version"] == "1.4.2"
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +349,8 @@ def test_v110_file_renamer_tokens_save_modes_and_ban_qlda_archive(
             RENAME_TOKEN_SUMMARY,
         ],
     )
-    assert name_with_issuer.startswith("2026-06-10_BBNT_31-BBNT-DA5_BQLDADS_")
+    # Option A default: YYMMDD + auto-dedupe BBNT already inside 31-BBNT-DA5
+    assert name_with_issuer.startswith("260610_31-BBNT-DA5_BQLDADS_")
 
     # 2. Ban QLDA 6 standard archive subfolders mapping
     assert resolve_ban_qlda_archive_subfolder(document_group="Pháp lý") == "01_Phap_ly"

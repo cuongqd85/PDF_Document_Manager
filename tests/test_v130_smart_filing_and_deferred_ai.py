@@ -90,10 +90,10 @@ def _fake_gemini_json_body(payload: dict[str, object]) -> str:
 def test_v130_version_metadata_and_pre_migration_backup_before_009_010(
     tmp_path: Path,
 ) -> None:
-    assert APP_VERSION == "1.4.1"
+    assert APP_VERSION == "1.4.2"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.4.1"
+    assert parsed["project"]["version"] == "1.4.2"
     assert (DEFAULT_MIGRATIONS_DIR / "009_smart_project_filing.sql").is_file()
     assert (DEFAULT_MIGRATIONS_DIR / "010_ai_deferred_queue.sql").is_file()
 
@@ -275,7 +275,7 @@ def test_v130_keyword_prefix_ai_matching_confidence_and_undo_move(
     assert outcome.dest_path is not None and outcome.dest_path.is_file()
     assert not src_pdf.exists()
     assert outcome.dest_path.parent == (archive_root / "07_Thanh_quyet_toan_Giai_ngan").resolve()
-    assert outcome.dest_path.name.startswith("2026-06-02_CV_215-XL-01-TC_")
+    assert outcome.dest_path.name.startswith("260602_CV_215-XL-01-TC_")
     assert outcome.history_id is not None
 
     # Verify SQLite & FTS5 reflect moved path
@@ -515,7 +515,7 @@ def test_v130_network_recovery_watcher_drains_queue_files_and_notifies_per_proje
     final_path = Path(updated.file_path)
     assert final_path.is_file()
     assert final_path.parent == (archive_root / "07_Thanh_quyet_toan_Giai_ngan").resolve()
-    assert final_path.name.startswith("2026-06-12_CV_308-XL-01-TC_")
+    assert final_path.name.startswith("260612_CV_308-XL-01-TC_")
     assert not pdf_a.exists()
 
     # Verify per-project notification emitted

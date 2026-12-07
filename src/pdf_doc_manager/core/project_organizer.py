@@ -959,9 +959,7 @@ class ProjectOrganizerService:
                 doc_number=doc.doc_number,
                 issuer_name=doc.issuer_name,
                 summary=doc.summary,
-                tokens=rcfg.tokens,
-                max_summary_words=rcfg.max_summary_words,
-                max_name_length=rcfg.max_name_length,
+                rename_config=rcfg,
             )
         else:
             target_name = src_path.name

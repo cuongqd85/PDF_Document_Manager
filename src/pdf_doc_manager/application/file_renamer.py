@@ -25,6 +25,10 @@ from pdf_doc_manager.constants import (
     ALL_RENAME_TOKENS,
     BAN_QLDA_ARCHIVE_FOLDERS,
     DEFAULT_RENAME_TOKENS,
+    RENAME_DATE_FMT_DOT,
+    RENAME_DATE_FMT_ISO,
+    RENAME_DATE_FMT_YYMMDD,
+    RENAME_DATE_FMT_YYYYMMDD,
     RENAME_TOKEN_DATE,
     RENAME_TOKEN_DOC_NUMBER,
     RENAME_TOKEN_DOC_TYPE,
@@ -33,6 +37,8 @@ from pdf_doc_manager.constants import (
     SAVE_MODE_ARCHIVE_BAN_QLDA,
     SAVE_MODE_COPY_TO_FOLDER,
     SAVE_MODE_IN_PLACE,
+    SUPPORTED_RENAME_DATE_FORMATS,
+    SUPPORTED_RENAME_SEPARATORS,
 )
 from pdf_doc_manager.domain.models import ExtractionResult
 from pdf_doc_manager.infrastructure.extraction.normalizer import (
@@ -40,15 +46,26 @@ from pdf_doc_manager.infrastructure.extraction.normalizer import (
     to_matching_upper,
 )
 
+# Matches both legacy ISO (`2026-07-22_CV_...`) and compact Option A (`260722_CV_...`, `20260722_...`, `26.07.22_...`)
+# Strictly requires consistent field separator (`_` without spaces, OR clean space-delimited Option B) so raw files
+# like `260518-BDS-1704bqlda-da5 ho so thanh toan.pdf` are NOT falsely considered already standardized.
+_STANDARD_DATE_PREFIX = (
+    r"(?:"
+    r"(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|"
+    r"0000-00-00|"
+    r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|"
+    r"\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|"
+    r"\d{2}\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])"
+    r")"
+)
 _STANDARD_FILENAME_RE = re.compile(
-    r"^(?:(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|0000-00-00)"
-    r"_[A-Za-z0-9]{1,12}_[A-Za-z0-9\-\.]{1,40}_.+\.(?:pdf|docx?)$",
-    re.IGNORECASE,
+    rf"^(?:{_STANDARD_DATE_PREFIX}_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?)|"
+    rf"{_STANDARD_DATE_PREFIX} (?:[A-Z]{{2,6}} )?\d{{1,6}}-[A-Z0-9\-\.]{{2,30}} [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?))$",
 )
 
 
 def is_standardized_filename(file_name: str | Path) -> bool:
-    """Return True if `file_name` already matches `[YYYY-MM-DD]_[LoaiVB]_[SoVB]_[TrichYeu].[ext]`."""
+    """Return True if `file_name` matches a standardized naming format (YYMMDD / YYYYMMDD / YYYY-MM-DD / YY.MM.DD)."""
     name = Path(str(file_name)).name
     if not name:
         return False
@@ -103,9 +120,15 @@ _SUMMARY_LEAD_RE = re.compile(
     r"^(?:V/v|Ve\s+viec|Subject|Re)\s*[:\.\-]?\s*",
     re.IGNORECASE,
 )
+_SUMMARY_FILLER_LEAD_RE = re.compile(
+    r"^(?:ve\s+cong\s+tac|ve\s+tinh\s+hinh|tinh\s+hinh\s+thuc\s+hien|bao\s+cao\s+tinh\s+hinh)\s+",
+    re.IGNORECASE,
+)
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
 _NON_TOKEN_CHARS_RE = re.compile(r"[^A-Za-z0-9\-]+")
 _MULTI_UNDERSCORE_RE = re.compile(r"_+")
 _MULTI_DASH_RE = re.compile(r"-+")
+_MULTI_SPACE_RE = re.compile(r"\s+")
 
 _ISSUER_SHORT_MAP: tuple[tuple[str, str], ...] = (
     ("BAN QUAN LY DU AN DUONG SAT", "BQLDADS"),
@@ -139,57 +162,114 @@ def _slug_doc_type(doc_type: str | None) -> str:
     return "".join(w[0].upper() for w in ascii_words[:5])
 
 
-def _slug_doc_number(doc_number: str | None) -> str:
+def _slug_doc_number(doc_number: str | None, *, omit_empty: bool = True) -> str:
     raw = strip_accents(doc_number or "").strip()
     if not raw:
-        return "KhongSo"
+        return "" if omit_empty else "KhongSo"
     cleaned = raw.replace("/", "-").replace("\\", "-")
     cleaned = re.sub(r"[^A-Za-z0-9\-\.]+", "-", cleaned)
     cleaned = _MULTI_DASH_RE.sub("-", cleaned).strip("-.")
-    return cleaned[:36] or "KhongSo"
+    if not cleaned:
+        return "" if omit_empty else "KhongSo"
+    return cleaned[:36]
 
 
-def _slug_issuer(issuer_name: str | None) -> str:
+def _doc_number_contains_type_code(doc_type_code: str, doc_number_slug: str) -> bool:
+    """Return True when `doc_number_slug` already embeds `doc_type_code` (e.g. `125-QD-UBND` has `QD`)."""
+    tc = re.sub(r"[^A-Za-z0-9]+", "", doc_type_code or "").upper()
+    if not tc or not doc_number_slug:
+        return False
+    segments = [seg.upper() for seg in re.split(r"[^A-Za-z0-9]+", doc_number_slug) if seg]
+    return tc in segments
+
+
+def _slug_issuer(issuer_name: str | None, *, omit_empty: bool = True) -> str:
     raw = strip_accents(issuer_name or "").strip()
     if not raw:
-        return "CoQuan"
+        return "" if omit_empty else "CoQuan"
     up = to_matching_upper(raw)
     for phrase, abbr in _ISSUER_SHORT_MAP:
         if phrase in up:
             return strip_accents(abbr)
     words = [w for w in re.split(r"[^A-Za-z0-9]+", raw) if w]
     if not words:
-        return "CoQuan"
+        return "" if omit_empty else "CoQuan"
     if len(words) <= 2:
         return "_".join(words)[:24]
     # Compact acronym for long agency names
     acronym = "".join(w[0].upper() for w in words[:8] if w)
-    return acronym[:16] or "CoQuan"
+    return acronym[:16] or ("" if omit_empty else "CoQuan")
 
 
-def _slug_summary(summary: str | None, fallback_stem: str, max_words: int = 12) -> str:
+def _slug_summary(
+    summary: str | None,
+    fallback_stem: str,
+    max_words: int = 8,
+    *,
+    word_separator: str = "-",
+) -> str:
+    sep = word_separator if word_separator in SUPPORTED_RENAME_SEPARATORS else "-"
     ascii_txt = strip_accents(summary or "").strip()
     ascii_txt = _SUMMARY_LEAD_RE.sub("", ascii_txt).strip()
+    if ascii_txt:
+        trimmed_filler = _SUMMARY_FILLER_LEAD_RE.sub("", ascii_txt).strip()
+        if len([w for w in re.split(r"[^A-Za-z0-9]+", trimmed_filler) if w]) >= 4:
+            ascii_txt = trimmed_filler
     if not ascii_txt:
         ascii_txt = strip_accents(fallback_stem or "").strip()
     words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_txt) if w]
     if not words:
-        return "Van_ban"
-    selected = words[: max(3, int(max_words or 12))]
+        return "Van-ban" if sep == "-" else ("Van ban" if sep == " " else "Van_ban")
+    selected = words[: max(3, int(max_words or 8))]
     if selected:
         selected[0] = selected[0][:1].upper() + selected[0][1:]
-    joined = "_".join(selected)
-    joined = _NON_TOKEN_CHARS_RE.sub("_", joined)
-    return _MULTI_UNDERSCORE_RE.sub("_", joined).strip("_") or "Van_ban"
+    joined = sep.join(selected)
+    if sep == "_":
+        joined = _NON_TOKEN_CHARS_RE.sub("_", joined)
+        return _MULTI_UNDERSCORE_RE.sub("_", joined).strip("_") or "Van_ban"
+    if sep == " ":
+        joined = re.sub(r"[^A-Za-z0-9\- ]+", " ", joined)
+        return _MULTI_SPACE_RE.sub(" ", joined).strip(" -_") or "Van ban"
+    joined = re.sub(r"[^A-Za-z0-9\-]+", "-", joined)
+    return _MULTI_DASH_RE.sub("-", joined).strip("-") or "Van-ban"
 
 
-def _slug_issue_date(issue_date: str | None) -> str:
+def _parse_iso_date_obj(issue_date: str | None) -> date | None:
     raw = (issue_date or "").strip()[:10]
-    if raw:
-        try:
-            return date.fromisoformat(raw).isoformat()
-        except ValueError:
-            pass
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _slug_issue_date(
+    issue_date: str | None,
+    *,
+    date_format: str = RENAME_DATE_FMT_YYMMDD,
+    omit_empty: bool = True,
+) -> str:
+    fmt = (date_format or RENAME_DATE_FMT_YYMMDD).strip().upper()
+    if fmt not in SUPPORTED_RENAME_DATE_FORMATS:
+        fmt = RENAME_DATE_FMT_YYMMDD
+    parsed = _parse_iso_date_obj(issue_date)
+    if parsed is not None:
+        if fmt == RENAME_DATE_FMT_YYMMDD:
+            return parsed.strftime("%y%m%d")
+        if fmt == RENAME_DATE_FMT_YYYYMMDD:
+            return parsed.strftime("%Y%m%d")
+        if fmt == RENAME_DATE_FMT_DOT:
+            return parsed.strftime("%y.%m.%d")
+        return parsed.isoformat()
+    if omit_empty:
+        return ""
+    if fmt == RENAME_DATE_FMT_YYMMDD:
+        return "000000"
+    if fmt == RENAME_DATE_FMT_YYYYMMDD:
+        return "00000000"
+    if fmt == RENAME_DATE_FMT_DOT:
+        return "00.00.00"
     return "0000-00-00"
 
 
@@ -204,6 +284,18 @@ def sanitize_target_filename(filename: str, *, fallback_ext: str = ".pdf") -> st
     return cleaned
 
 
+def _cleanup_rendered_stem(stem: str) -> str:
+    """Collapse duplicate adjacent separators left behind when optional placeholders are empty."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem)
+    cleaned = re.sub(r"_+", "_", cleaned)
+    cleaned = re.sub(r"-{2,}", "-", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"[_ ]+-[_ ]+|_-\s*|\s*-_", "_", cleaned)
+    cleaned = re.sub(r"_\s+|\s+_", "_", cleaned)
+    cleaned = cleaned.strip(" _-.")
+    return cleaned or "Van_ban"
+
+
 def build_standardized_filename(
     original_name: str | Path,
     *,
@@ -213,41 +305,168 @@ def build_standardized_filename(
     issuer_name: str | None = None,
     summary: str | None = None,
     tokens: Sequence[str] | None = None,
-    max_summary_words: int = 12,
-    max_name_length: int = 150,
+    max_summary_words: int | None = None,
+    max_name_length: int | None = None,
+    date_format: str | None = None,
+    field_separator: str | None = None,
+    summary_separator: str | None = None,
+    dedupe_doc_type: bool | None = None,
+    omit_empty_placeholders: bool | None = None,
+    custom_template: str | None = None,
+    rename_config: AutoRenameConfig | None = None,
 ) -> str:
-    """Build customizable filename from selected tokens (`date`, `doc_type`, `doc_number`, `issuer`, `summary`)."""
+    """Build compact Option A or personally customized filename from metadata + AutoRenameConfig.
+
+    Option A defaults:
+    - Date format: `YYMMDD` (6 chars, e.g. `260722`)
+    - Field separator: `_`, summary word joiner: `-`, max summary words: `8`
+    - Deduplicate `doc_type` when embedded in `doc_number` (e.g. `125-QD-UBND` drops leading `QD_`)
+    - Omit empty placeholders (`000000` / `KhongSo`) automatically
+    - Supports full personal `custom_template` using `{date}`, `{doc_type}`, `{doc_number}`,
+      `{issuer}`, `{summary}`, `{yyyy}`, `{yy}`, `{mm}`, `{dd}` (and Vietnamese aliases `{ngay}`,
+      `{loai}`, `{so}`, `{co_quan}`, `{trich_yeu}`).
+    """
     orig_path = Path(str(original_name))
     ext = orig_path.suffix.lower() or ".pdf"
     stem_fallback = orig_path.stem
 
-    active_tokens = [
-        t for t in (tokens if tokens is not None else DEFAULT_RENAME_TOKENS) if t in ALL_RENAME_TOKENS
-    ]
-    if not active_tokens:
-        active_tokens = list(DEFAULT_RENAME_TOKENS)
+    eff_tokens = (
+        tokens
+        if tokens is not None
+        else (rename_config.tokens if rename_config is not None else DEFAULT_RENAME_TOKENS)
+    )
+    active_tokens = [t for t in eff_tokens if t in ALL_RENAME_TOKENS] or list(DEFAULT_RENAME_TOKENS)
+
+    eff_date_fmt = (
+        date_format
+        if date_format is not None
+        else (rename_config.date_format if rename_config is not None else RENAME_DATE_FMT_YYMMDD)
+    )
+    eff_field_sep = (
+        field_separator
+        if field_separator is not None
+        else (rename_config.field_separator if rename_config is not None else "_")
+    )
+    if eff_field_sep not in SUPPORTED_RENAME_SEPARATORS:
+        eff_field_sep = "_"
+
+    eff_summary_sep = (
+        summary_separator
+        if summary_separator is not None
+        else (rename_config.summary_separator if rename_config is not None else "-")
+    )
+    if eff_summary_sep not in SUPPORTED_RENAME_SEPARATORS:
+        eff_summary_sep = "-"
+
+    eff_max_words = (
+        max_summary_words
+        if max_summary_words is not None
+        else (rename_config.max_summary_words if rename_config is not None else 8)
+    )
+    eff_max_len = (
+        max_name_length
+        if max_name_length is not None
+        else (rename_config.max_name_length if rename_config is not None else 120)
+    )
+    eff_dedupe = (
+        dedupe_doc_type
+        if dedupe_doc_type is not None
+        else (rename_config.dedupe_doc_type if rename_config is not None else True)
+    )
+    eff_omit_empty = (
+        omit_empty_placeholders
+        if omit_empty_placeholders is not None
+        else (rename_config.omit_empty_placeholders if rename_config is not None else True)
+    )
+    eff_template = (
+        custom_template
+        if custom_template is not None
+        else (rename_config.custom_template if rename_config is not None else "")
+    ).strip()
+
+    date_slug = _slug_issue_date(
+        issue_date, date_format=eff_date_fmt, omit_empty=eff_omit_empty
+    )
+    doc_type_slug = _slug_doc_type(doc_type)
+    doc_num_slug = _slug_doc_number(doc_number, omit_empty=eff_omit_empty)
+    issuer_slug = _slug_issuer(issuer_name, omit_empty=eff_omit_empty)
+    summary_slug = _slug_summary(
+        summary,
+        stem_fallback,
+        max_words=eff_max_words,
+        word_separator=eff_summary_sep,
+    )
+
+    # Anti-duplication: omit doc_type if doc_number already embeds the exact type code (e.g. 125-QD-UBND)
+    if eff_dedupe and doc_num_slug and _doc_number_contains_type_code(doc_type_slug, doc_num_slug):
+        doc_type_slug = ""
+
+    cap = max(45, int(eff_max_len or 120))
+
+    if eff_template:
+        parsed_dt = _parse_iso_date_obj(issue_date)
+        yyyy = parsed_dt.strftime("%Y") if parsed_dt else ("" if eff_omit_empty else "0000")
+        yy = parsed_dt.strftime("%y") if parsed_dt else ("" if eff_omit_empty else "00")
+        mm = parsed_dt.strftime("%m") if parsed_dt else ("" if eff_omit_empty else "00")
+        dd = parsed_dt.strftime("%d") if parsed_dt else ("" if eff_omit_empty else "00")
+
+        def _render_tpl(sum_val: str) -> str:
+            mapping = {
+                "date": date_slug,
+                "ngay": date_slug,
+                "doc_type": doc_type_slug,
+                "loai": doc_type_slug,
+                "doc_number": doc_num_slug,
+                "so": doc_num_slug,
+                "issuer": issuer_slug,
+                "co_quan": issuer_slug,
+                "summary": sum_val,
+                "trich_yeu": sum_val,
+                "yyyy": yyyy,
+                "yy": yy,
+                "mm": mm,
+                "dd": dd,
+            }
+            rendered = _TEMPLATE_PLACEHOLDER_RE.sub(
+                lambda m: mapping.get(m.group(1).lower(), ""),
+                eff_template,
+            )
+            return _cleanup_rendered_stem(rendered)
+
+        stem_candidate = _render_tpl(summary_slug)
+        if len(stem_candidate) + len(ext) > cap and summary_slug:
+            overflow = len(stem_candidate) + len(ext) - cap
+            trimmed_sum = summary_slug[: max(8, len(summary_slug) - overflow)].rstrip(" _-.")
+            stem_candidate = _render_tpl(trimmed_sum)
+        if len(stem_candidate) + len(ext) > cap:
+            stem_candidate = stem_candidate[: max(12, cap - len(ext))].rstrip(" _-.")
+        return f"{stem_candidate}{ext}"
 
     token_values: dict[str, str] = {
-        RENAME_TOKEN_DATE: _slug_issue_date(issue_date),
-        RENAME_TOKEN_DOC_TYPE: _slug_doc_type(doc_type),
-        RENAME_TOKEN_DOC_NUMBER: _slug_doc_number(doc_number),
-        RENAME_TOKEN_ISSUER: _slug_issuer(issuer_name),
-        RENAME_TOKEN_SUMMARY: _slug_summary(summary, stem_fallback, max_words=max_summary_words),
+        RENAME_TOKEN_DATE: date_slug,
+        RENAME_TOKEN_DOC_TYPE: doc_type_slug,
+        RENAME_TOKEN_DOC_NUMBER: doc_num_slug,
+        RENAME_TOKEN_ISSUER: issuer_slug,
+        RENAME_TOKEN_SUMMARY: summary_slug,
     }
 
-    cap = max(45, int(max_name_length or 150))
-    non_summary_parts = [token_values[t] for t in active_tokens if t != RENAME_TOKEN_SUMMARY]
-    if RENAME_TOKEN_SUMMARY in active_tokens:
+    non_summary_parts = [
+        token_values[t]
+        for t in active_tokens
+        if t != RENAME_TOKEN_SUMMARY and token_values.get(t)
+    ]
+    if RENAME_TOKEN_SUMMARY in active_tokens and token_values.get(RENAME_TOKEN_SUMMARY):
         fixed_len = sum(len(p) for p in non_summary_parts) + len(non_summary_parts) + len(ext)
         avail_summary = max(10, cap - fixed_len)
         s_part = token_values[RENAME_TOKEN_SUMMARY]
         if len(s_part) > avail_summary:
-            s_part = s_part[:avail_summary].rstrip("_-.") or "VB"
+            s_part = s_part[:avail_summary].rstrip(" _-.") or "VB"
         token_values[RENAME_TOKEN_SUMMARY] = s_part
 
-    joined = "_".join(token_values[t] for t in active_tokens if token_values.get(t))
+    parts = [token_values[t] for t in active_tokens if token_values.get(t)]
+    joined = eff_field_sep.join(parts) if parts else "Van_ban"
     if len(joined) + len(ext) > cap:
-        joined = joined[: max(12, cap - len(ext))].rstrip("_-.")
+        joined = joined[: max(12, cap - len(ext))].rstrip(" _-.")
     candidate = f"{joined}{ext}"
     candidate = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
     return candidate
@@ -579,9 +798,7 @@ def rename_or_move_document(
             doc_number=result.doc_number,
             issuer_name=result.issuer_name,
             summary=result.summary,
-            tokens=cfg.tokens,
-            max_summary_words=cfg.max_summary_words,
-            max_name_length=cfg.max_name_length,
+            rename_config=cfg,
         )
     else:
         desired_name = src.name

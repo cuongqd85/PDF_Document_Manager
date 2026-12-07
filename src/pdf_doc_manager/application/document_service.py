@@ -350,9 +350,9 @@ class DocumentService:
                 issue_date=doc.issue_date,
                 doc_type=doc.doc_type,
                 doc_number=doc.doc_number,
+                issuer_name=doc.issuer_name,
                 summary=doc.summary,
-                max_summary_words=cfg.max_summary_words,
-                max_name_length=cfg.max_name_length,
+                rename_config=cfg,
             )
             dest_cand = _unique_destination(src.parent, desired, src)
             if os.path.normcase(dest_cand.name) == os.path.normcase(src.name):

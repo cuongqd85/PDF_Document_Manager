@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v1.4.1."""
+"""Application-wide constants for PDF Document Manager v1.4.2."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -298,6 +298,102 @@ DEFAULT_RENAME_TOKENS: tuple[str, ...] = (
     RENAME_TOKEN_DOC_NUMBER,
     RENAME_TOKEN_SUMMARY,
 )
+
+# v1.4.2 Compact Option A & Personal Custom Naming Presets
+RENAME_DATE_FMT_YYMMDD = "YYMMDD"
+RENAME_DATE_FMT_YYYYMMDD = "YYYYMMDD"
+RENAME_DATE_FMT_ISO = "YYYY-MM-DD"
+RENAME_DATE_FMT_DOT = "YY.MM.DD"
+SUPPORTED_RENAME_DATE_FORMATS: tuple[str, ...] = (
+    RENAME_DATE_FMT_YYMMDD,
+    RENAME_DATE_FMT_YYYYMMDD,
+    RENAME_DATE_FMT_ISO,
+    RENAME_DATE_FMT_DOT,
+)
+SUPPORTED_RENAME_SEPARATORS: tuple[str, ...] = ("_", " ", "-")
+
+RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
+    "compact_ban_qlda": {
+        "label": "Phương án A — Gọn chuẩn Ban QLDA (Khuyên dùng)",
+        "date_format": RENAME_DATE_FMT_YYMMDD,
+        "field_separator": "_",
+        "summary_separator": "-",
+        "max_summary_words": 8,
+        "dedupe_doc_type": True,
+        "omit_empty_placeholders": True,
+        "tokens": [
+            RENAME_TOKEN_DATE,
+            RENAME_TOKEN_DOC_TYPE,
+            RENAME_TOKEN_DOC_NUMBER,
+            RENAME_TOKEN_SUMMARY,
+        ],
+        "custom_template": "",
+    },
+    "readable_spaces": {
+        "label": "Phương án B — Tối giản dễ đọc (khoảng trắng)",
+        "date_format": RENAME_DATE_FMT_YYMMDD,
+        "field_separator": " ",
+        "summary_separator": " ",
+        "max_summary_words": 8,
+        "dedupe_doc_type": True,
+        "omit_empty_placeholders": True,
+        "tokens": [
+            RENAME_TOKEN_DATE,
+            RENAME_TOKEN_DOC_TYPE,
+            RENAME_TOKEN_DOC_NUMBER,
+            RENAME_TOKEN_SUMMARY,
+        ],
+        "custom_template": "",
+    },
+    "with_issuer": {
+        "label": "Phương án C — Kèm Cơ quan ban hành",
+        "date_format": RENAME_DATE_FMT_YYMMDD,
+        "field_separator": "_",
+        "summary_separator": "-",
+        "max_summary_words": 7,
+        "dedupe_doc_type": True,
+        "omit_empty_placeholders": True,
+        "tokens": [
+            RENAME_TOKEN_DATE,
+            RENAME_TOKEN_ISSUER,
+            RENAME_TOKEN_DOC_NUMBER,
+            RENAME_TOKEN_SUMMARY,
+        ],
+        "custom_template": "",
+    },
+    "iso_compact": {
+        "label": "ISO gọn 8 số (YYYYMMDD)",
+        "date_format": RENAME_DATE_FMT_YYYYMMDD,
+        "field_separator": "_",
+        "summary_separator": "-",
+        "max_summary_words": 8,
+        "dedupe_doc_type": True,
+        "omit_empty_placeholders": True,
+        "tokens": [
+            RENAME_TOKEN_DATE,
+            RENAME_TOKEN_DOC_TYPE,
+            RENAME_TOKEN_DOC_NUMBER,
+            RENAME_TOKEN_SUMMARY,
+        ],
+        "custom_template": "",
+    },
+    "legacy_iso": {
+        "label": "Chuẩn cũ (YYYY-MM-DD, giữ KhongSo)",
+        "date_format": RENAME_DATE_FMT_ISO,
+        "field_separator": "_",
+        "summary_separator": "_",
+        "max_summary_words": 12,
+        "dedupe_doc_type": False,
+        "omit_empty_placeholders": False,
+        "tokens": [
+            RENAME_TOKEN_DATE,
+            RENAME_TOKEN_DOC_TYPE,
+            RENAME_TOKEN_DOC_NUMBER,
+            RENAME_TOKEN_SUMMARY,
+        ],
+        "custom_template": "",
+    },
+}
 
 SAVE_MODE_IN_PLACE = "IN_PLACE"
 SAVE_MODE_COPY_TO_FOLDER = "COPY_TO_FOLDER"

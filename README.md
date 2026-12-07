@@ -1,6 +1,6 @@
-# PDF Document Manager v1.4.1
+# PDF Document Manager v1.4.2
 
-[![Version](https://img.shields.io/badge/version-v1.4.1-1B3A5C.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-v1.4.2-1B3A5C.svg)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#huong-dan-su-dung-nhanh-4-buoc)
 [![UI](https://img.shields.io/badge/UI-PySide6%20(Qt6)%20Ti%E1%BA%BFng%20Vi%E1%BB%87t-41CD52.svg)](#giao-dien-thuc-te)
 [![Mode](https://img.shields.io/badge/mode-Zero--Key%20Free%20Proxy%20%2B%20Multi--Cloud%20AI%20%2B%20DPAPI-0F766E.svg)](#tinh-nang-noi-bat-v140)
@@ -27,7 +27,7 @@ Phần mềm Windows Desktop (**100% Tiếng Việt**, xây dựng bằng **PySi
 
 ---
 
-## Kiến trúc luồng xử lý v1.4.1 (Workflow)
+## Kiến trúc luồng xử lý v1.4.2 (Workflow)
 
 ```mermaid
 flowchart LR
@@ -48,7 +48,7 @@ flowchart LR
 
 ---
 
-## Tính năng nổi bật v1.4.1
+## Tính năng nổi bật v1.4.2
 
 ### 1. Zero-Key Out-of-the-Box qua Cloudflare Free Vision Proxy (`cloudflare_proxy/`, `proxy_vision_client.py`)
 - Người dùng mới mở app lần đầu chưa cần tạo API Key hay cài đặt phức tạp vẫn quét chính xác được file PDF scan nhờ **Free Vision Proxy** miễn phí (hiển thị hộp thoại xác nhận minh bạch một lần `FreeProxyConsentDialog`, cảnh báo không dùng cho tài liệu *Mật / Tối mật*).
@@ -75,7 +75,7 @@ flowchart LR
 ## Hướng dẫn sử dụng nhanh (4 bước)
 
 ### Bước 1: Khởi chạy ứng dụng
-- Giải nén `PDF_Document_Manager_v1.4.1_Portable.zip` và mở `PDFDocumentManager.exe` (hoặc chạy từ mã nguồn: `.\.venv\Scripts\python.exe -m pdf_doc_manager`).
+- Giải nén `PDF_Document_Manager_v1.4.2_Portable.zip` và mở `PDFDocumentManager.exe` (hoặc chạy từ mã nguồn: `.\.venv\Scripts\python.exe -m pdf_doc_manager`).
 
 ### Bước 2: Dùng ngay Free Proxy hoặc nhập API Key cá nhân (30 giây)
 - **Không cần Key:** Bấm **Đồng ý tiếp tục (Free Proxy)** khi app hỏi lần đầu để quét thử file scan ngay.

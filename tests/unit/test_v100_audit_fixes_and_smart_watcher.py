@@ -408,7 +408,7 @@ def test_watcher_suggest_rename_setting_and_auto_load_recommendation_workflow(
     assert len(win._pending_rename_recommendations) == 1
     rec_item = win._pending_rename_recommendations[0]
     assert rec_item.old_name == raw_pdf.name
-    assert rec_item.new_name.startswith("2026-05-18_CV_1704-BQLDA-DA5_")
+    assert rec_item.new_name.startswith("260518_CV_1704-BQLDA-DA5_")
 
     # Verify RenamePreviewDialog in recommendation mode (`Tên gốc` -> `Tên đề xuất chuẩn` + `Duyệt đổi tên` / `Bỏ qua`)
     dlg_preview = RenamePreviewDialog([rec_item], is_recommendation=True)
@@ -430,7 +430,7 @@ def test_watcher_suggest_rename_setting_and_auto_load_recommendation_workflow(
     updated_doc = DocumentRepository(initialized_db).get_by_id(rec_item.doc_id)
     assert updated_doc is not None
     assert Path(updated_doc.file_path).is_file()
-    assert updated_doc.file_name.startswith("2026-05-18_CV_1704-BQLDA-DA5_")
+    assert updated_doc.file_name.startswith("260518_CV_1704-BQLDA-DA5_")
     assert std_pdf.is_file()  # Standardized file untouched, no _1 suffix
 
     # 3. Locked file safety: a file held open by another process is safely skipped without error

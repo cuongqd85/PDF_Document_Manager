@@ -55,11 +55,14 @@ from pdf_doc_manager.constants import (
     OFFLINE_POLICY_DEFER_AI,
     PORTABLE_ENV_VAR,
     PORTABLE_FLAG_FILENAME,
+    RENAME_DATE_FMT_YYMMDD,
     SAVE_MODE_IN_PLACE,
     STORAGE_PREFERENCE_FILENAME,
     SUPPORTED_GEMINI_MODELS,
     SUPPORTED_OFFLINE_POLICIES,
     SUPPORTED_PDF_ENGINES,
+    SUPPORTED_RENAME_DATE_FORMATS,
+    SUPPORTED_RENAME_SEPARATORS,
     SUPPORTED_SAVE_MODES,
 )
 
@@ -546,9 +549,15 @@ class AutoRenameConfig:
 
     enabled: bool = False
     mode: str = RENAME_MODE_OFF
-    max_summary_words: int = 12
-    max_name_length: int = 150
+    max_summary_words: int = 8
+    max_name_length: int = 120
     tokens: list[str] = field(default_factory=lambda: list(DEFAULT_RENAME_TOKENS))
+    date_format: str = RENAME_DATE_FMT_YYMMDD
+    field_separator: str = "_"
+    summary_separator: str = "-"
+    dedupe_doc_type: bool = True
+    omit_empty_placeholders: bool = True
+    custom_template: str = ""
     save_mode: str = SAVE_MODE_IN_PLACE
     archive_action: str = "COPY"  # "COPY" or "MOVE"
     target_dir: str | None = None
@@ -561,10 +570,21 @@ class AutoRenameConfig:
             norm_mode = RENAME_MODE_AUTO
         self.mode = norm_mode
         self.enabled = self.mode == RENAME_MODE_AUTO
+        self.max_summary_words = max(3, min(25, int(self.max_summary_words or 8)))
+        self.max_name_length = max(45, min(200, int(self.max_name_length or 120)))
         cleaned_tokens = [
             t for t in (self.tokens or list(DEFAULT_RENAME_TOKENS)) if t in ALL_RENAME_TOKENS
         ]
         self.tokens = cleaned_tokens or list(DEFAULT_RENAME_TOKENS)
+        df = (self.date_format or RENAME_DATE_FMT_YYMMDD).strip().upper()
+        self.date_format = df if df in SUPPORTED_RENAME_DATE_FORMATS else RENAME_DATE_FMT_YYMMDD
+        fsep = self.field_separator if self.field_separator in SUPPORTED_RENAME_SEPARATORS else "_"
+        self.field_separator = fsep
+        ssep = self.summary_separator if self.summary_separator in SUPPORTED_RENAME_SEPARATORS else "-"
+        self.summary_separator = ssep
+        self.dedupe_doc_type = bool(self.dedupe_doc_type)
+        self.omit_empty_placeholders = bool(self.omit_empty_placeholders)
+        self.custom_template = str(self.custom_template or "").strip()
         sm = (self.save_mode or SAVE_MODE_IN_PLACE).strip().upper()
         self.save_mode = sm if sm in SUPPORTED_SAVE_MODES else SAVE_MODE_IN_PLACE
         aa = (self.archive_action or "COPY").strip().upper()
@@ -1140,6 +1160,27 @@ class AppConfig:
                     r_raw.get("max_name_length", self.auto_rename.max_name_length)
                 ),
                 tokens=list(raw_tokens) if isinstance(raw_tokens, list) else list(self.auto_rename.tokens),
+                date_format=str(
+                    r_raw.get("date_format", self.auto_rename.date_format) or RENAME_DATE_FMT_YYMMDD
+                ),
+                field_separator=str(
+                    r_raw.get("field_separator", self.auto_rename.field_separator)
+                ),
+                summary_separator=str(
+                    r_raw.get("summary_separator", self.auto_rename.summary_separator)
+                ),
+                dedupe_doc_type=bool(
+                    r_raw.get("dedupe_doc_type", self.auto_rename.dedupe_doc_type)
+                ),
+                omit_empty_placeholders=bool(
+                    r_raw.get(
+                        "omit_empty_placeholders",
+                        self.auto_rename.omit_empty_placeholders,
+                    )
+                ),
+                custom_template=str(
+                    r_raw.get("custom_template", self.auto_rename.custom_template) or ""
+                ),
                 save_mode=str(r_raw.get("save_mode", self.auto_rename.save_mode) or SAVE_MODE_IN_PLACE),
                 archive_action=str(r_raw.get("archive_action", self.auto_rename.archive_action) or "COPY"),
                 target_dir=(str(r_raw["target_dir"]) if r_raw.get("target_dir") else None),

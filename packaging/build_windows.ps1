@@ -1,4 +1,4 @@
-# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.4.1
+# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.4.2
 # Builds Slim PyInstaller --onedir Portable distribution (zero Playwright) + bundled Tesseract 5 + release_manifest.json + ZIP.
 # Compatible with Windows PowerShell 5.1.
 
@@ -8,7 +8,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $SpecFile = Join-Path $ScriptDir "pyinstaller.spec"
-$AppVersion = "1.4.1"
+$AppVersion = "1.4.2"
 
 if (-not (Test-Path $VenvPython)) {
     throw "Khong tim thay Python venv tai $VenvPython"

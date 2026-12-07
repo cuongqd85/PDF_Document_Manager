@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.1.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.2.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.1"
-RELEASE_TITLE = "PDF Document Manager v1.4.1 (Full-Height Review UI, VGCA Scan Fix, Design/Schedule & Bank Letter AI)"
+TAG_NAME = "v1.4.2"
+RELEASE_TITLE = "PDF Document Manager v1.4.2 (Compact Option A Naming YYMMDD & Personal Custom Template Builder)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -80,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.4.1",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.2",
             "Content-Type": content_type,
         }
 
@@ -144,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.1")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.2")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -231,23 +231,19 @@ def build_release_notes(
     p_mb = portable_zip.stat().st_size / (1024 * 1024)
     s_mb = source_zip.stat().st_size / (1024 * 1024)
     return (
-        "## PDF Document Manager v1.4.1 (Full-Height Review UI, VGCA Scan Fix, Design/Schedule & Bank Letter AI)\n\n"
-        "Bản nâng cấp tinh chỉnh sâu giao diện và lõi trích xuất thực tế trên nền tảng **v1.4.0**, khắc phục triệt để tình trạng che lấp trường dữ liệu trên màn hình Review, "
-        "lỗi bỏ sót Cơ quan ban hành & Trích yếu ở văn bản scan ký số VGCA, nâng cao nhận diện **Hồ sơ thiết kế / Bảng tiến độ** và **Công văn ngân hàng / doanh nghiệp**.\n\n"
-        "### Các nâng cấp nổi bật trong v1.4.1\n"
-        "1. **Tái cấu trúc giao diện Review 3 cột thoáng rộng & Sửa lỗi hiển thị (`review_view.py`, `documents_view.py`, `folders_view.py`, `collapsible_box.py`):**\n"
-        "   - Khung xem PDF ở cột giữa chiếm trọn chiều cao màn hình (`>= 540px` ở `1280×720`); cột phải đặt bộ tab `Metadata | Liên kết | ✨ Tóm tắt AI` toàn chiều cao (`form_scroll_area >= 240px`), hiển thị rõ 4 trường chỉnh sửa cùng lúc không còn bị nén/che chữ.\n"
-        "   - Chuẩn hóa toàn bộ ký tự `&` -> `&&` trên mọi nút bấm, tiêu đề nhóm, tab và `CollapsibleBox` (xóa hoàn toàn dấu gạch chân `_` ngoài ý muốn).\n"
-        "   - Đưa thanh phân trang `DocumentsView` về 1 dòng gọn gàng toàn chiều ngang và thu gọn bảng `Lịch sử quét gần đây` trong `FoldersView` vào `CollapsibleBox` để không bị cắt dòng.\n"
-        "2. **Khắc phục triệt để lỗi `TIER1_NON_ADMIN_NATIVE` trên PDF scan ký số VGCA (`text_quality.py`, `header_field_gate.py`, `extraction_service.py`):**\n"
-        "   - Nhận diện và tách lớp chữ ký số (`Người ký:`, `Email:`, `Cơ quan:`, `Thời gian ký:`, `VGCA/CA`) phủ trên ảnh scan để tự động định tuyến sang **Vision AI / OCR** thay vì bỏ qua như văn bản phi hành chính, trích xuất đầy đủ **Cơ quan ban hành** và **Trích yếu nội dung**.\n"
-        "3. **Phân loại chuẩn Hồ sơ thiết kế (`HSTK`) & Bảng tiến độ (`BTD`) (`document_classifier.py`, `non_admin_filter.py`, `project_organizer.py`, `file_renamer.py`):**\n"
-        "   - Bổ sung đầy đủ luật nhận diện, mã rút gọn và định tuyến 9 thư mục chuẩn cho **Hồ sơ thiết kế** (`TKKT`, `TKBVTC`, `TKCS`, `Thuyết minh thiết kế` -> `02_Thiet_ke_Du_toan_Tham_dinh`) và **Bảng tiến độ** (`Tiến độ thi công`, `Tiến độ tổng thể`, `Biểu đồ tiến độ`, `Master Schedule` -> `06_Tien_do_Bao_cao_Giao_ban`), tránh rơi vào nhóm `Phi văn bản (PVB)`.\n"
-        "4. **Nhận diện chuẩn Công văn Ngân hàng & Doanh nghiệp ngoài mẫu NĐ 30 (`issuer_parser.py`, `summary_parser.py`, `doc_number_parser.py`, `gemini_vision_client.py`, `scan_image_optimizer.py`):**\n"
-        "   - Ghép chính xác tên ngân hàng / doanh nghiệp 2 dòng (`NGÂN HÀNG TMCP ...`, `CÔNG TY CỔ PHẦN ...`), nhận diện `Số 2205/2025/...` không có dấu hai chấm.\n"
-        "   - Khắc phục lỗi xóa nhầm trích yếu viết thường từ Vision AI (`clean_summary_ocr_artifacts(allow_lowercase_start=True)`), mở rộng vùng cắt Header (`45%` Pha 1 / `52%` Pha 2 + tự cắt lề trắng trên) và kích hoạt **Stage 2 Header Zoom `240 DPI`** khi thiếu Trích yếu hoặc Cơ quan ban hành.\n\n"
-        "### Kế thừa toàn bộ tính năng v1.4.0\n"
-        "- Zero-Key Free Vision Proxy, Multi-Provider Weighted Striping (Gemini / Groq / OpenRouter / Mistral / Ollama), chống vòng lặp `PENDING_AI`, bảo mật DPAPI Portable `A -> B -> A` và SecretScrubber.\n\n"
+        "## PDF Document Manager v1.4.2 (Compact Option A Naming YYMMDD & Personal Custom Template Builder)\n\n"
+        "Nâng cấp hệ thống đặt tên tệp thông minh theo **Phương án A (Gọn chuẩn Ban QLDA)** đồng thời bổ sung **Trình tùy biến quy tắc đặt tên cá nhân (`CustomNamingBuilderDialog`)** cho phép mỗi người dùng tự thiết kế mẫu tên file theo thói quen riêng.\n\n"
+        "### Các nâng cấp mới trong v1.4.2\n"
+        "1. **Quy tắc đặt tên Phương án A gọn sắc nét (`file_renamer.py`, `config.py`, `constants.py`):**\n"
+        "   - Rút gọn định dạng ngày mặc định sang **`YYMMDD`** (6 ký tự, VD `260722` — tiết kiệm 4 ký tự mà vẫn giữ chuẩn sắp xếp theo thời gian trên Windows Explorer & Google Drive), hỗ trợ chuyển nhanh `YYYYMMDD`, `YYYY-MM-DD`, `YY.MM.DD`.\n"
+        "   - **Tự chống lặp mã Loại VB:** tự bỏ tiền tố `QD_` / `PLHD_` / `BBNT_` khi Số hiệu đã chứa sẵn (VD `260518_125-QD-UBND_Phe-duyet-ho-so-thiet-ke.pdf`).\n"
+        "   - **Tự ẩn mục trống:** không chèn `KhongSo` hay `000000` cho các hồ sơ vốn không có số (VD `260102_BTD_Bang-tien-do-thi-cong-tong-the.pdf`).\n"
+        "   - Phân tách trường bằng `_`, nối từ trong trích yếu bằng `-` (mặc định 8 từ khóa đắt nhất, tự lược cụm sáo rỗng đầu câu).\n"
+        "2. **Trình tự xây dựng mẫu tên theo ý cá nhân (`CustomNamingBuilderDialog` trong `rename_view.py`):**\n"
+        "   - Chọn nhanh 5 mẫu gợi ý (**Phương án A**, **Phương án B khoảng trắng**, **Phương án C kèm Cơ quan**, **ISO 8 số**, **Chuẩn cũ**) hoặc tự gõ **Mẫu tự do** với nút chèn nhanh biến `{date}`, `{doc_type}`, `{doc_number}`, `{issuer}`, `{summary}`, `{yyyy}`, `{yy}`, `{mm}`, `{dd}` (và bí danh tiếng Việt `{ngay}`, `{loai}`, `{so}`, `{co_quan}`, `{trich_yeu}`).\n"
+        "   - Tùy chỉnh độc lập dấu phân cách trường, dấu nối trích yếu, số từ tối đa, độ dài tối đa, chống lặp, ẩn mục trống kèm **xem trước trực tiếp trên 3 loại hồ sơ mẫu** và lưu bền vững vào `config.json`.\n\n"
+        "### Kế thừa toàn bộ cải tiến v1.4.1 & v1.4.0\n"
+        "- Giao diện Review 3 cột thoáng rộng (`PDF Viewer >= 540px`, `Metadata` không còn bị nén, xóa sạch dấu `_` do `&`), sửa lỗi `TIER1_NON_ADMIN_NATIVE` trên PDF scan ký số VGCA, phân loại chuẩn **Hồ sơ thiết kế (`HSTK`)** & **Bảng tiến độ (`BTD`)**, nhận diện chuẩn Công văn ngân hàng / doanh nghiệp và Zero-Key Free Vision Proxy.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
         "| :--- | ---: | :--- |\n"
