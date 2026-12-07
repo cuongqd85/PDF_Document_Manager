@@ -1,4 +1,4 @@
-"""Mandatory Pre-Release Automated UI/UX & Privacy QA Audit Gate for PDF Document Manager v1.4.5.
+"""Mandatory Pre-Release Automated UI/UX & Privacy QA Audit Gate for PDF Document Manager v1.4.6.
 
 Runs programmatic checks at 1280x720 and 1366x768, captures high-DPI tab screenshots in `_qa_audit/`,
 and exits with code 0 ONLY when 0 defects are detected.
@@ -259,6 +259,9 @@ def run_audit() -> list[str]:
                     for btn in (
                         rnv.btn_select_all,
                         rnv.btn_select_none,
+                        rnv.btn_prev_page,
+                        rnv.btn_next_page,
+                        rnv.btn_undo_rename,
                         rnv.btn_open_fullscreen,
                         rnv.btn_smart_file_selected,
                         rnv.btn_execute,
@@ -369,7 +372,7 @@ def run_audit() -> list[str]:
 
 
 def main() -> int:
-    print("=== PDF Document Manager v1.4.5 — Pre-Release Automated QA Preflight Audit ===")
+    print("=== PDF Document Manager v1.4.6 — Pre-Release Automated QA Preflight Audit ===")
     defects = run_audit()
     shots = sorted(QA_OUTPUT_DIR.glob("*.png"))
     print(f"Screenshots saved in {QA_OUTPUT_DIR}: {len(shots)} files")

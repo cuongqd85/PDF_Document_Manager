@@ -756,6 +756,7 @@ class NetworkRecoveryWatcher:
                                 [item.document_id],
                                 self.config.auto_rename,
                                 suppress_cb=self._suppress_cb,
+                                reason="Tự động đổi tên sau khi AI xử lý bù (chế độ AUTO)",
                             )
                     except PermanentAiError as exc:
                         self._last_detail = scrub_secret_text(str(exc))[:300]

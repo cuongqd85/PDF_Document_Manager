@@ -774,6 +774,31 @@ class FolderWatcherService:
             "review_status_vi": REVIEW_STATUS_EXPORT_VI.get(status_key, status_key),
         }
 
+    def _record_watcher_rename_audit(
+        self, doc_id: int | None, old_name: str, new_name: str
+    ) -> None:
+        """Audit background (AUTO / watcher) renames so they appear in history and can be undone."""
+        if doc_id is None or not old_name or old_name == new_name:
+            return
+        try:
+            from pdf_doc_manager.domain.enums import AuditActionType
+            from pdf_doc_manager.domain.models import AuditLogEntry
+            from pdf_doc_manager.infrastructure.db.repositories import AuditRepository
+
+            AuditRepository(self.db).record(
+                AuditLogEntry(
+                    document_id=int(doc_id),
+                    field_name="file_name",
+                    action_type=AuditActionType.EDIT,
+                    old_value=old_name,
+                    new_value=new_name,
+                    changed_by="SYSTEM",
+                    reason="Tự động đổi tên khi giám sát thư mục (chế độ AUTO)",
+                )
+            )
+        except Exception as exc:
+            logger.debug("Không ghi được nhật ký đổi tên tự động cho #%s: %s", doc_id, exc)
+
     def _resolve_indexed_doc_id(self, final_path: Path) -> int | None:
         """Return persisted SQLite document_id for `final_path` (running fast SHA-256 donor sync if moved)."""
         if final_path.suffix.lower() != ".pdf":
@@ -889,6 +914,8 @@ class FolderWatcherService:
         if final_path != src and final_path.suffix.lower() == ".pdf":
             ScanService(self.db).scan_folder_path(final_path.parent)
         doc_id = self._resolve_indexed_doc_id(final_path)
+        if was_renamed:
+            self._record_watcher_rename_audit(doc_id, orig_name, final_path.name)
 
         excel_appended = False
         excel_queued = False
@@ -1001,6 +1028,10 @@ class FolderWatcherService:
             self._suppress_path(final_path)
             if final_path != src and final_path.suffix.lower() == ".pdf":
                 ScanService(self.db).scan_folder_path(final_path.parent)
+            if final_path.name != orig_name:
+                self._record_watcher_rename_audit(
+                    self._resolve_indexed_doc_id(final_path), orig_name, final_path.name
+                )
         else:
             self._remember_known_file(src)
         doc_id = self._resolve_indexed_doc_id(final_path)

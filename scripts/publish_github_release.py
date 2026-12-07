@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.5.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.6.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.5"
-RELEASE_TITLE = "PDF Document Manager v1.4.5 (Safe Parent-Child Folder Incremental Scan + Self-Duplicate Auto-Repair)"
+TAG_NAME = "v1.4.6"
+RELEASE_TITLE = "PDF Document Manager v1.4.6 (Safe Rename: Confirm + Undo + Full-List Pagination)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -80,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.4.5",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.6",
             "Content-Type": content_type,
         }
 
@@ -144,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.5")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.6")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -246,20 +246,21 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.5 (Safe Parent-Child Folder Incremental Scan + Self-Duplicate Auto-Repair)\n\n"
-        "Bản vá quan trọng khắc phục triệt để lỗi quét chồng chéo giữa **thư mục con** và **thư mục mẹ**: "
-        "khi bạn đã quét/trích xuất xong thư mục con rồi sau đó thêm và quét lại thư mục mẹ, toàn bộ file đã xử lý trong thư mục con "
-        "sẽ được **bỏ qua ngay lập tức (0 tính lại SHA-256, 0 OCR lại, 0 gọi lại AI)**, giữ nguyên 100% metadata và không bao giờ bị gắn nhầm cờ tự trùng lặp (`DUPLICATE_CONTENT`).\n\n"
-        "### Các nâng cấp & sửa lỗi trong v1.4.5\n"
-        "1. **Nhận diện tài liệu đã lập chỉ mục xuyên thư mục cha–con (`scan_service.py`, `document_repo.py`):**\n"
-        "   - Bổ sung truy vấn theo lô `list_by_paths()` cho toàn bộ đường dẫn phát hiện trong cây thư mục, giúp `ScanService` nhận biết ngay các tệp đã quét ở thư mục con (hoặc thư mục chồng chéo) ngay cả khi khác `folder_id`.\n"
-        "   - Khi quét thư mục mẹ ở chế độ Incremental, tệp không đổi trong thư mục con được **bỏ qua (SKIPPED)** ở cả bước quét lẫn bước trích xuất/OCR/AI, đồng thời chuyển gọn quyền sở hữu `folder_id`/`relative_path` bằng `reassign_folder_many()` mà **không đụng tới metadata, OCR, pages hay FTS5**.\n"
-        "   - Cập nhật riêng fingerprint (`update_fingerprint_and_folder`) khi Google Drive chạm `mtime_ns` nhưng `SHA-256` không đổi.\n"
-        "2. **Chống tự đánh dấu trùng lặp & Tự động khắc phục dữ liệu cũ (`repair_self_duplicates`):**\n"
-        "   - Thêm chốt bảo vệ `m.file_path != path_str` trong bước kiểm tra trùng nội dung `SHA-256` để tuyệt đối không bao giờ xảy ra trạng thái bản ghi tự trỏ `duplicate_of_doc_id = id`.\n"
-        "   - Tự động phát hiện và làm sạch các bản ghi bị ảnh hưởng từ phiên bản trước (`duplicate_of_doc_id = id`), gỡ cảnh báo `DUPLICATE_CONTENT` sai và gắn cờ trích xuất lại nếu metadata bị xóa trắng.\n"
-        "3. **Cập nhật siêu nhanh Delta `AppPatch.zip` (~20 MB):**\n"
-        "   - Giữ nguyên `runtime_abi_hash` của `v1.4.3`/`v1.4.4`, giúp máy đang cài tự động nâng cấp lên `v1.4.5` chỉ với gói vá ~20 MB.\n\n"
+        "## PDF Document Manager v1.4.6 (Safe Rename: Confirm + Undo + Full-List Pagination)\n\n"
+        "Bản nâng cấp an toàn cho tab **Đổi tên & Lưu trữ**: không còn giới hạn 100 tệp, luôn hỏi xác nhận trước khi đổi tên, "
+        "bảo vệ file đã đúng chuẩn và có nút **↶ Hoàn tác đổi tên** để khôi phục tên cũ theo từng lô.\n\n"
+        "### Các nâng cấp & sửa lỗi trong v1.4.6\n"
+        "1. **Hết giới hạn 100/100 tệp:** Tải toàn bộ danh sách, phân trang 100 dòng/trang (◀ ▶), bộ đếm hiển thị tổng thật; "
+        "'Chọn tất cả' và 'Thực thi' áp dụng cho mọi trang; lọc 'Chỉ hiện file chưa đúng chuẩn' trên toàn bộ CSDL.\n"
+        "2. **Chống đổi tên ngoài ý muốn:** Hộp xác nhận (số tệp, chế độ, 5 ví dụ Tên cũ → Tên mới) trước khi thực thi; "
+        "file đã có tên chuẩn được **bảo vệ** khỏi bị đổi lại (trừ khi tích 'Đổi lại cả file đã chuẩn'); đổi Chế độ lưu sẽ đặt lại lựa chọn an toàn; "
+        "thanh tiến trình + nút Dừng khi xử lý nhiều tệp.\n"
+        "3. **Hiển thị rõ chế độ đổi tên tự động chạy nền** (Tắt / Chỉ khi bấm nút / Tự động) ngay trong tab, kèm cảnh báo đỏ khi đang bật "
+        "Tự động hoặc 'Tự động đổi tên & xếp thư mục'; bật Tự động phải xác nhận.\n"
+        "4. **↶ Hoàn tác đổi tên theo lô:** Mọi lần đổi tên (thủ công, tự động sau trích xuất, giám sát thư mục, AI xử lý bù) đều được ghi nhật ký "
+        "kèm mã lô; khôi phục tên cũ an toàn, không ghi đè, hỗ trợ cả các lần đổi tên cũ của phiên bản trước.\n"
+        "5. **Sửa thêm:** Tên mới khi đổi lại file đã chuẩn không còn lặp ngày/loại/'KhongSo' cũ; file đã chuyển vào kho Ban QLDA ngoài thư mục quét "
+        "không còn bị đánh dấu MISSING nhầm.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         f"{abi_line}"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
@@ -270,7 +271,7 @@ def build_release_notes(
         "```powershell\n"
         f"Get-FileHash .\\{portable_zip.name} -Algorithm SHA256\n"
         "```\n\n"
-        "*Kiểm thử tự động: **100% PASS (357 passed, 0 failed / 0 QA defects)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, `providers = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
+        "*Kiểm thử tự động: **100% PASS (0 failed / 0 QA defects)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, `providers = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
     )
 
 
@@ -402,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Safe Parent-Child Folder Incremental Scan & Self-Duplicate Auto-Repair",
+            "message": f"Release {TAG_NAME}: Safe Rename (Confirm, Undo, Full-List Pagination, Visible Auto-Rename Mode)",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

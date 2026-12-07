@@ -311,7 +311,7 @@ class ScanService:
 
             _flush_batch()
             missing_count = self.doc_repo.mark_missing_not_in_paths(
-                folder.id, discovered_paths
+                folder.id, discovered_paths, scan_root=str(root_path)
             )
             job.missing_files += missing_count
             self.folder_repo.mark_scanned(folder.id, _utc_now_iso())

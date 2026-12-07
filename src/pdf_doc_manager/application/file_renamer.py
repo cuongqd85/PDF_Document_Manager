@@ -72,6 +72,30 @@ def is_standardized_filename(file_name: str | Path) -> bool:
     return bool(_STANDARD_FILENAME_RE.match(name))
 
 
+_LEADING_STD_DATE_RE = re.compile(rf"^{_STANDARD_DATE_PREFIX}[_ ]+")
+
+
+def _strip_standard_prefix(stem: str) -> str:
+    """Strip a previously-generated `DATE_TYPE_NUMBER_` prefix from a filename stem.
+
+    Used only as the summary fallback so re-standardizing `2026-11-20_VB_KhongSo_BC_Nguon_tien`
+    yields `BC-Nguon-tien` instead of embedding the stale date/type/number twice.
+    """
+    raw = (stem or "").strip()
+    m = _LEADING_STD_DATE_RE.match(raw)
+    if not m:
+        return raw
+    rest = raw[m.end():]
+    parts = [p for p in re.split(r"[_ ]+", rest) if p]
+    known_codes = {c.upper() for c in _DOC_TYPE_CODE_MAP.values()} | {"VB"}
+    if parts and parts[0].upper() in known_codes:
+        parts = parts[1:]
+    if parts and (parts[0].upper() == "KHONGSO" or re.fullmatch(r"\d{1,6}-[A-Za-z0-9\-\.]+", parts[0])):
+        parts = parts[1:]
+    cleaned = "_".join(parts).strip("_- ")
+    return cleaned or raw
+
+
 _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "QUYET DINH": "QD",
     "CONG VAN": "CV",
@@ -328,7 +352,7 @@ def build_standardized_filename(
     """
     orig_path = Path(str(original_name))
     ext = orig_path.suffix.lower() or ".pdf"
-    stem_fallback = orig_path.stem
+    stem_fallback = _strip_standard_prefix(orig_path.stem)
 
     eff_tokens = (
         tokens

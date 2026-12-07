@@ -1173,9 +1173,20 @@ class DocumentRepository:
             )
 
     def mark_missing_not_in_paths(
-        self, folder_id: int, active_paths: set[str]
+        self, folder_id: int, active_paths: set[str], *, scan_root: str | None = None
     ) -> int:
-        """Mark documents under folder_id not seen in active_paths as MISSING (non-destructive)."""
+        """Mark documents under folder_id not seen in active_paths as MISSING (non-destructive).
+
+        When `scan_root` is given, documents whose file now lives OUTSIDE that root and still
+        exists on disk (e.g. moved into a Ban QLDA archive folder) are NOT marked MISSING.
+        """
+        import os
+
+        root_norm = (
+            os.path.normcase(os.path.abspath(scan_root)).rstrip("\\/") + os.sep
+            if scan_root
+            else None
+        )
         now = _utc_now_iso()
         missing_count = 0
         with self.db.transaction() as conn:
@@ -1188,16 +1199,22 @@ class DocumentRepository:
                 (folder_id, FileSyncState.MISSING.value),
             ).fetchall()
             for row in rows:
-                if str(row["file_path"]) not in active_paths:
-                    conn.execute(
-                        """
-                        UPDATE documents
-                        SET file_sync_state = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (FileSyncState.MISSING.value, now, int(row["id"])),
-                    )
-                    missing_count += 1
+                fpath = str(row["file_path"])
+                if fpath in active_paths:
+                    continue
+                if root_norm is not None:
+                    fnorm = os.path.normcase(os.path.abspath(fpath))
+                    if not fnorm.startswith(root_norm) and os.path.isfile(fpath):
+                        continue
+                conn.execute(
+                    """
+                    UPDATE documents
+                    SET file_sync_state = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (FileSyncState.MISSING.value, now, int(row["id"])),
+                )
+                missing_count += 1
         return missing_count
 
     def lock_field(self, document_id: int, field_name: str) -> None:

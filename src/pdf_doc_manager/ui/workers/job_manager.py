@@ -757,6 +757,7 @@ class BackgroundJobWorker(QThread):
                     renamed_cnt, _, _ = DocumentService(self.db).apply_standardized_renames(
                         folder_doc_ids,
                         self.config.auto_rename,
+                        reason="Tự động đổi tên sau trích xuất (chế độ AUTO)",
                     )
                     if renamed_cnt > 0:
                         self.log_message.emit(

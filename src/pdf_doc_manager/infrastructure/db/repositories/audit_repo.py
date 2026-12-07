@@ -52,6 +52,21 @@ class AuditRepository:
             entry.id = entry_id
             return entry_id
 
+    def list_file_name_changes(self, limit: int = 5000) -> list[AuditLogEntry]:
+        """Return the most recent `file_name` EDIT audit rows (newest first) for rename history/undo."""
+        safe_limit = max(1, min(50000, int(limit)))
+        with self.db.read_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM document_audit_logs
+                WHERE field_name = 'file_name' AND action_type = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (AuditActionType.EDIT.value, safe_limit),
+            ).fetchall()
+            return [self._row_to_entry(r) for r in rows]
+
     def list_for_document(self, document_id: int) -> list[AuditLogEntry]:
         with self.db.read_connection() as conn:
             rows = conn.execute(

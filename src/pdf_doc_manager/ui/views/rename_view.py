@@ -7,6 +7,7 @@ from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -16,9 +17,11 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QRadioButton,
     QSpinBox,
@@ -36,8 +39,18 @@ from pdf_doc_manager.application.file_renamer import (
     is_standardized_filename,
     resolve_ban_qlda_archive_subfolder,
 )
+from pdf_doc_manager.application.rename_history_service import (
+    RenameHistoryService,
+    new_rename_batch_id,
+    tag_reason_with_batch,
+)
 from pdf_doc_manager.application.settings_service import SettingsService
-from pdf_doc_manager.config import AutoRenameConfig
+from pdf_doc_manager.config import (
+    RENAME_MODE_AUTO,
+    RENAME_MODE_MANUAL,
+    RENAME_MODE_OFF,
+    AutoRenameConfig,
+)
 from pdf_doc_manager.constants import (
     BAN_QLDA_ARCHIVE_FOLDERS,
     RENAME_DATE_FMT_DOT,
@@ -335,7 +348,7 @@ class RenameFullScreenDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self._source_table = source_table
-        self.setWindowTitle("Xem toàn bộ danh sách Đổi tên & Lưu trữ (Toàn màn hình)")
+        self.setWindowTitle("Danh sách Đổi tên & Lưu trữ — trang hiện tại (Toàn màn hình)")
         self.setWindowFlags(
             self.windowFlags()
             | Qt.WindowType.WindowMaximizeButtonHint
@@ -425,7 +438,7 @@ class RenameFullScreenDialog(QDialog):
         root.addWidget(self.tbl_full, 1)
 
         footer = QHBoxLayout()
-        self.lbl_count = QLabel(f"Tổng: {source_table.rowCount()} tệp")
+        self.lbl_count = QLabel(f"Trang hiện tại: {source_table.rowCount()} tệp")
         self.btn_apply = QPushButton("✓ Áp dụng thay đổi && Đóng")
         self.btn_apply.setProperty("primary", True)
         self.btn_close = QPushButton("Đóng")
@@ -501,8 +514,14 @@ class RenameView(QWidget):
         self._task_slot = UiTaskSlot(self)
         self._scope_folder_id: int | None = None
         self._scope_folder_ids: list[int] = []
+        self._all_documents: list[DocumentRecord] = []
         self._documents: list[DocumentRecord] = []
+        self._page_index: int = 0
+        self._page_size: int = MAX_UI_BATCH_ROWS
+        self._check_state: dict[int, bool] = {}
+        self._archive_choice: dict[int, str] = {}
         self._custom_targets: dict[int, str] = {}
+        self.history_service = RenameHistoryService(doc_service.db)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 8)
@@ -519,6 +538,28 @@ class RenameView(QWidget):
         hdr.addWidget(self.chk_only_unstandardized)
         hdr.addWidget(self.btn_refresh)
         root.addLayout(hdr)
+
+        # Visible background auto-rename policy (v1.4.6) so automatic renames are never hidden
+        auto_wrap = QWidget()
+        auto_flow = FlowLayout(auto_wrap, margin=0, h_spacing=8, v_spacing=4)
+        lbl_auto = QLabel("<b>Đổi tên tự động chạy nền:</b>")
+        self.cmb_auto_mode = QComboBox()
+        self.cmb_auto_mode.addItem("Tắt — giữ tên gốc", RENAME_MODE_OFF)
+        self.cmb_auto_mode.addItem("Chỉ khi bấm nút", RENAME_MODE_MANUAL)
+        self.cmb_auto_mode.addItem("Tự động (sau quét & file mới)", RENAME_MODE_AUTO)
+        self.cmb_auto_mode.setToolTip(
+            "Tắt / Thủ công: phần mềm KHÔNG BAO GIỜ tự đổi tên file trên ổ đĩa.\n"
+            "Tự động: đổi tên hàng loạt sau mỗi lần Quét & Trích xuất, khi giám sát thư mục và sau khi AI xử lý bù."
+        )
+        self.lbl_auto_warning = QLabel("")
+        self.lbl_auto_warning.setWordWrap(True)
+        self.btn_undo_rename = QPushButton("↶ Hoàn tác đổi tên...")
+        self.btn_undo_rename.setToolTip(
+            "Khôi phục tên cũ cho một lần đổi tên hàng loạt trước đó (theo nhật ký, không ghi đè file)"
+        )
+        for w in (lbl_auto, self.cmb_auto_mode, self.btn_undo_rename, self.lbl_auto_warning):
+            auto_flow.addWidget(w)
+        root.addWidget(auto_wrap)
 
         # Compact side-by-side row for Naming Tokens & Save Modes (keeps tbl_files >= 260px even at 1280x720!)
         top_cfg_row = QHBoxLayout()
@@ -631,12 +672,24 @@ class RenameView(QWidget):
         bar_wrap = QWidget()
         self.bar_sel_layout = FlowLayout(bar_wrap, margin=0, h_spacing=8, v_spacing=6)
         self.btn_select_all = QPushButton("Chọn tất cả [✓]")
+        self.btn_select_all.setToolTip("Chọn tất cả tệp ở MỌI trang của danh sách hiện tại")
         self.btn_select_none = QPushButton("Bỏ chọn tất cả")
         self.lbl_summary = QLabel("0 tệp sẵn sàng")
         self.lbl_summary.setStyleSheet("font-weight: 600; color: #1B3A5C; padding: 0 6px;")
-        self.btn_open_fullscreen = QPushButton("🖥️ Mở cửa sổ xem toàn bộ văn bản (Toàn màn hình)")
+        self.btn_prev_page = QPushButton("◀")
+        self.btn_prev_page.setToolTip("Trang trước")
+        self.lbl_page = QLabel("Trang 1/1")
+        self.lbl_page.setStyleSheet("color: #334155; padding: 0 4px;")
+        self.btn_next_page = QPushButton("▶")
+        self.btn_next_page.setToolTip("Trang sau")
+        self.chk_allow_restandardize = QCheckBox("Đổi lại cả file đã chuẩn")
+        self.chk_allow_restandardize.setToolTip(
+            "Mặc định TẮT: file đã có tên chuẩn (VD 2026-12-02_CV_... hoặc 261202_CV_...) sẽ được bảo vệ,\n"
+            "không bị đổi tên lại khi Thực thi ở Chế độ 1 (đổi tên trực tiếp)."
+        )
+        self.btn_open_fullscreen = QPushButton("🖥️ Toàn màn hình")
         self.btn_open_fullscreen.setToolTip(
-            "Mở bảng xem trước đổi tên trong cửa sổ riêng rộng toàn màn hình để dễ rà soát & chỉnh sửa"
+            "Mở bảng xem trước đổi tên của trang hiện tại trong cửa sổ riêng rộng toàn màn hình để dễ rà soát & chỉnh sửa"
         )
         self.btn_smart_file_selected = QPushButton("🗂️ Xếp thư mục Dự án thông minh")
         self.btn_smart_file_selected.setToolTip(
@@ -644,10 +697,16 @@ class RenameView(QWidget):
         )
         self.btn_execute = QPushButton("Thực thi Đổi tên && Lưu trữ")
         self.btn_execute.setProperty("primary", True)
+        self.btn_execute.setAutoDefault(False)
+        self.btn_execute.setDefault(False)
         for w in (
             self.btn_select_all,
             self.btn_select_none,
             self.lbl_summary,
+            self.btn_prev_page,
+            self.lbl_page,
+            self.btn_next_page,
+            self.chk_allow_restandardize,
             self.btn_open_fullscreen,
             self.btn_smart_file_selected,
             self.btn_execute,
@@ -706,6 +765,11 @@ class RenameView(QWidget):
         self.btn_browse_target.clicked.connect(self._browse_target_dir)
         self.btn_select_all.clicked.connect(lambda: self._set_all_checked(True))
         self.btn_select_none.clicked.connect(lambda: self._set_all_checked(False))
+        self.btn_prev_page.clicked.connect(lambda: self.go_to_page(self._page_index - 1))
+        self.btn_next_page.clicked.connect(lambda: self.go_to_page(self._page_index + 1))
+        self.chk_allow_restandardize.toggled.connect(self._update_selected_counter)
+        self.cmb_auto_mode.activated.connect(self._on_auto_mode_changed)
+        self.btn_undo_rename.clicked.connect(self.open_undo_dialog)
         self.btn_open_fullscreen.clicked.connect(self.open_fullscreen_dialog)
         self.btn_refresh.clicked.connect(self.reload)
         self.chk_only_unstandardized.toggled.connect(self.reload)
@@ -737,6 +801,7 @@ class RenameView(QWidget):
                     doc_id = chk.data(Qt.ItemDataRole.UserRole)
                     if isinstance(doc_id, int):
                         self._custom_targets[doc_id] = tgt.text().strip()
+                        self._check_state[doc_id] = chk.checkState() == Qt.CheckState.Checked
             self._update_selected_counter()
         return accepted
 
@@ -770,8 +835,59 @@ class RenameView(QWidget):
         self.txt_target_dir.setText(rcfg.target_dir or "")
         idx_act = self.cmb_archive_action.findData(rcfg.archive_action)
         self.cmb_archive_action.setCurrentIndex(max(0, idx_act))
+        self._sync_auto_mode_controls()
         self._update_pattern_preview()
         self._sync_mode_controls()
+
+    def _sync_auto_mode_controls(self) -> None:
+        """Reflect the persisted background auto-rename policy + Smart Filing state visibly."""
+        cfg = self.settings_service.get_config()
+        mode = cfg.auto_rename.mode or RENAME_MODE_OFF
+        self.cmb_auto_mode.blockSignals(True)
+        self.cmb_auto_mode.setCurrentIndex(max(0, self.cmb_auto_mode.findData(mode)))
+        self.cmb_auto_mode.blockSignals(False)
+        warnings: list[str] = []
+        if cfg.auto_rename.allows_auto():
+            warnings.append("⚠ ĐANG BẬT tự đổi tên hàng loạt sau Quét/Trích xuất & khi có file mới.")
+        if bool(getattr(cfg.smart_filing, "auto_filing_enabled", False)):
+            warnings.append("⚠ 'Tự động đổi tên & xếp thư mục' (Cài đặt) đang BẬT.")
+        if warnings:
+            self.lbl_auto_warning.setText(" ".join(warnings))
+            self.lbl_auto_warning.setStyleSheet("color: #B91C1C; font-weight: 600;")
+        else:
+            self.lbl_auto_warning.setText(
+                "✔ Không tự đổi tên file — chỉ đổi khi bạn bấm Thực thi & xác nhận."
+            )
+            self.lbl_auto_warning.setStyleSheet("color: #166534;")
+
+    def _on_auto_mode_changed(self, _index: int = 0) -> None:
+        new_mode = str(self.cmb_auto_mode.currentData() or RENAME_MODE_OFF)
+        cfg = self.settings_service.get_config()
+        if new_mode == cfg.auto_rename.mode:
+            return
+        if new_mode == RENAME_MODE_AUTO:
+            reply = QMessageBox.warning(
+                self,
+                "Bật tự động đổi tên hàng loạt?",
+                "Khi BẬT, phần mềm sẽ TỰ ĐỘNG đổi tên file trên ổ đĩa (không hỏi lại):\n"
+                "• sau mỗi lần Quét & Trích xuất thư mục (toàn bộ file trong thư mục),\n"
+                "• khi giám sát thư mục phát hiện file mới,\n"
+                "• sau khi AI xử lý bù hàng đợi.\n\n"
+                "Bạn vẫn có thể Hoàn tác từng lô. Bạn chắc chắn muốn bật?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                self._sync_auto_mode_controls()
+                return
+        self.set_auto_rename_mode(new_mode)
+
+    def set_auto_rename_mode(self, mode: str) -> None:
+        """Persist the background auto-rename policy (OFF / MANUAL_ONLY / AUTO)."""
+        cfg = self.settings_service.get_config()
+        cfg.auto_rename.set_mode(mode)
+        self.settings_service.save_config()
+        self._sync_auto_mode_controls()
 
     def _sync_preset_selector_from_config(self, rcfg: AutoRenameConfig) -> None:
         matched_pid = "__custom__"
@@ -917,6 +1033,14 @@ class RenameView(QWidget):
         self.tbl_files.setColumnHidden(
             self.COL_ARCHIVE_DIR, mode != SAVE_MODE_ARCHIVE_BAN_QLDA
         )
+        self.chk_allow_restandardize.setEnabled(mode == SAVE_MODE_IN_PLACE)
+        # Switching save mode resets selections to safe per-mode defaults (prevents a stale
+        # "all checked" state from Copy/Archive mode silently carrying over into In-place rename).
+        prev_mode = getattr(self, "_last_save_mode", None)
+        self._last_save_mode = mode
+        if prev_mode is not None and prev_mode != mode and self._all_documents:
+            self._check_state.clear()
+            self._populate_table()
 
     def _on_token_changed(self) -> None:
         cfg = self.settings_service.get_config()
@@ -962,35 +1086,121 @@ class RenameView(QWidget):
         """Filter Rename & Archive table strictly to a monitored project folder (or all when None)."""
         self.set_scope_folder_ids([int(folder_id)] if folder_id is not None else None)
 
+    # ------------------------------------------------------------------
+    # Data loading & pagination (v1.4.6: no more hard 100-file cap)
+    # ------------------------------------------------------------------
     def reload(self) -> None:
-        """Load indexed documents asynchronously and populate the editable rename table."""
+        """Load ALL matching indexed documents asynchronously, then show them page by page."""
         only_unstd = self.chk_only_unstandardized.isChecked()
         scope_fid = self._scope_folder_id
         scope_fids = list(self._scope_folder_ids)
 
         def _work() -> list[DocumentRecord]:
-            rows, _, _ = self.doc_service.list_documents(
-                DocumentFilter(
-                    file_sync_state=FileSyncState.READY.value,
-                    folder_id=scope_fid if not scope_fids else None,
-                    folder_ids=scope_fids,
-                ),
-                page=1,
-                page_size=MAX_UI_BATCH_ROWS,
-                sort_by="issue_date",
-                sort_desc=True,
-            )
+            collected: list[DocumentRecord] = []
+            page = 1
+            batch = 1000
+            while True:
+                rows, total, _ = self.doc_service.list_documents(
+                    DocumentFilter(
+                        file_sync_state=FileSyncState.READY.value,
+                        folder_id=scope_fid if not scope_fids else None,
+                        folder_ids=scope_fids,
+                    ),
+                    page=page,
+                    page_size=batch,
+                    sort_by="issue_date",
+                    sort_desc=True,
+                )
+                collected.extend(rows)
+                if not rows or len(collected) >= int(total) or len(rows) < batch:
+                    break
+                page += 1
             if only_unstd:
-                rows = [r for r in rows if not is_standardized_filename(r.file_name)]
-            return rows
+                collected = [r for r in collected if not is_standardized_filename(r.file_name)]
+            return collected
 
         def _on_done(rows: list[DocumentRecord]) -> None:
-            self._documents = list(rows)
-            self._populate_table()
+            self._all_documents = list(rows)
+            valid_ids = {int(d.id) for d in self._all_documents if d.id is not None}
+            for store in (self._check_state, self._archive_choice, self._custom_targets):
+                for stale in [k for k in store if k not in valid_ids]:
+                    store.pop(stale, None)
+            self._page_index = min(self._page_index, max(0, self.page_count() - 1))
+            self._apply_page()
+            self._sync_auto_mode_controls()
             self.smart_filing_panel.reload()
             self.data_loaded.emit()
 
         self._task_slot.submit(_work, _on_done)
+
+    def total_count(self) -> int:
+        return len(self._all_documents)
+
+    def page_count(self) -> int:
+        n = len(self._all_documents)
+        return max(1, (n + self._page_size - 1) // self._page_size)
+
+    def go_to_page(self, page_index: int) -> None:
+        target = max(0, min(int(page_index), self.page_count() - 1))
+        if target == self._page_index and self._documents:
+            return
+        self._page_index = target
+        self._apply_page()
+
+    def _apply_page(self) -> None:
+        start = self._page_index * self._page_size
+        self._documents = self._all_documents[start : start + self._page_size]
+        self._populate_table()
+        self.lbl_page.setText(f"Trang {self._page_index + 1}/{self.page_count()}")
+        self.btn_prev_page.setEnabled(self._page_index > 0)
+        self.btn_next_page.setEnabled(self._page_index < self.page_count() - 1)
+
+    # ------------------------------------------------------------------
+    # Per-document selection state (persists across pages)
+    # ------------------------------------------------------------------
+    def _default_checked(self, doc: DocumentRecord) -> bool:
+        if self.current_save_mode() == SAVE_MODE_IN_PLACE and is_standardized_filename(doc.file_name):
+            return False
+        return True
+
+    def _is_checked(self, doc: DocumentRecord) -> bool:
+        if doc.id is None:
+            return False
+        return self._check_state.get(int(doc.id), self._default_checked(doc))
+
+    def _generated_target(self, doc: DocumentRecord, rcfg: AutoRenameConfig) -> str:
+        return build_standardized_filename(
+            doc.file_name,
+            issue_date=doc.issue_date,
+            doc_type=doc.doc_type,
+            doc_number=doc.doc_number,
+            issuer_name=doc.issuer_name,
+            summary=doc.summary,
+            rename_config=rcfg,
+        )
+
+    def _target_for(self, doc: DocumentRecord, rcfg: AutoRenameConfig) -> str:
+        doc_id = int(doc.id or 0)
+        custom = (self._custom_targets.get(doc_id) or "").strip()
+        return custom or self._generated_target(doc, rcfg)
+
+    def _archive_for(self, doc: DocumentRecord) -> str:
+        doc_id = int(doc.id or 0)
+        if doc_id in self._archive_choice:
+            return self._archive_choice[doc_id]
+        return resolve_ban_qlda_archive_subfolder(
+            doc_type=doc.doc_type,
+            document_group=doc.document_group,
+            summary=doc.summary,
+        )
+
+    def _is_protected(self, doc: DocumentRecord) -> bool:
+        """Already-standardized files are protected from re-renaming in In-place mode by default."""
+        return (
+            self.current_save_mode() == SAVE_MODE_IN_PLACE
+            and not self.chk_allow_restandardize.isChecked()
+            and is_standardized_filename(doc.file_name)
+        )
 
     def _populate_table(self) -> None:
         rcfg = self._active_rename_config()
@@ -1000,16 +1210,7 @@ class RenameView(QWidget):
             for r, doc in enumerate(self._documents):
                 doc_id = int(doc.id or 0)
                 already_std = is_standardized_filename(doc.file_name)
-                generated = build_standardized_filename(
-                    doc.file_name,
-                    issue_date=doc.issue_date,
-                    doc_type=doc.doc_type,
-                    doc_number=doc.doc_number,
-                    issuer_name=doc.issuer_name,
-                    summary=doc.summary,
-                    rename_config=rcfg,
-                )
-                target_name = self._custom_targets.get(doc_id, generated)
+                target_name = self._target_for(doc, rcfg)
 
                 # Col 0: checkbox
                 chk_item = QTableWidgetItem()
@@ -1020,9 +1221,7 @@ class RenameView(QWidget):
                 )
                 chk_item.setData(Qt.ItemDataRole.UserRole, doc_id)
                 chk_item.setCheckState(
-                    Qt.CheckState.Unchecked
-                    if (already_std and self.current_save_mode() == SAVE_MODE_IN_PLACE)
-                    else Qt.CheckState.Checked
+                    Qt.CheckState.Checked if self._is_checked(doc) else Qt.CheckState.Unchecked
                 )
                 self.tbl_files.setItem(r, self.COL_CHECK, chk_item)
 
@@ -1043,20 +1242,20 @@ class RenameView(QWidget):
                 self.tbl_files.setItem(r, self.COL_TARGET, tgt_item)
 
                 # Col 3: Ban QLDA archive subfolder selector
-                default_sub = resolve_ban_qlda_archive_subfolder(
-                    doc_type=doc.doc_type,
-                    document_group=doc.document_group,
-                    summary=doc.summary,
-                )
                 cmb_sub = QComboBox()
                 for folder_name in BAN_QLDA_ARCHIVE_FOLDERS:
                     cmb_sub.addItem(folder_name, folder_name)
-                idx_s = cmb_sub.findData(default_sub)
+                idx_s = cmb_sub.findData(self._archive_for(doc))
                 cmb_sub.setCurrentIndex(max(0, idx_s))
+                cmb_sub.currentIndexChanged.connect(
+                    lambda _i, did=doc_id, cmb=cmb_sub: self._archive_choice.__setitem__(
+                        did, str(cmb.currentData() or BAN_QLDA_ARCHIVE_FOLDERS[0])
+                    )
+                )
                 self.tbl_files.setCellWidget(r, self.COL_ARCHIVE_DIR, cmb_sub)
 
                 # Col 4: status
-                status_txt = "Đã đúng chuẩn" if already_std else "Sẵn sàng"
+                status_txt = "Đã đúng chuẩn (được bảo vệ)" if already_std else "Sẵn sàng"
                 st_item = QTableWidgetItem(status_txt)
                 st_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 self.tbl_files.setItem(r, self.COL_STATUS, st_item)
@@ -1073,31 +1272,27 @@ class RenameView(QWidget):
         for r, doc in enumerate(self._documents):
             if r >= self.tbl_files.rowCount():
                 break
-            new_name = build_standardized_filename(
-                doc.file_name,
-                issue_date=doc.issue_date,
-                doc_type=doc.doc_type,
-                doc_number=doc.doc_number,
-                issuer_name=doc.issuer_name,
-                summary=doc.summary,
-                rename_config=rcfg,
-            )
             item = self.tbl_files.item(r, self.COL_TARGET)
             if item is not None:
-                item.setText(new_name)
+                item.setText(self._generated_target(doc, rcfg))
         self.tbl_files.blockSignals(False)
 
     def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
+        chk = self.tbl_files.item(item.row(), self.COL_CHECK)
+        doc_id = chk.data(Qt.ItemDataRole.UserRole) if chk is not None else None
+        if not isinstance(doc_id, int):
+            return
         if item.column() == self.COL_TARGET:
-            chk = self.tbl_files.item(item.row(), self.COL_CHECK)
-            if chk is not None:
-                doc_id = chk.data(Qt.ItemDataRole.UserRole)
-                if isinstance(doc_id, int):
-                    self._custom_targets[doc_id] = item.text().strip()
+            self._custom_targets[doc_id] = item.text().strip()
         elif item.column() == self.COL_CHECK:
+            self._check_state[doc_id] = item.checkState() == Qt.CheckState.Checked
             self._update_selected_counter()
 
     def _set_all_checked(self, checked: bool) -> None:
+        """Select / deselect EVERY document in the current list (all pages)."""
+        for doc in self._all_documents:
+            if doc.id is not None:
+                self._check_state[int(doc.id)] = checked
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
         self.tbl_files.blockSignals(True)
         for r in range(self.tbl_files.rowCount()):
@@ -1107,18 +1302,22 @@ class RenameView(QWidget):
         self.tbl_files.blockSignals(False)
         self._update_selected_counter()
 
+    def selected_documents_all_pages(self) -> list[DocumentRecord]:
+        return [d for d in self._all_documents if d.id is not None and self._is_checked(d)]
+
     def _update_selected_counter(self) -> None:
-        checked_cnt = 0
-        for r in range(self.tbl_files.rowCount()):
-            it = self.tbl_files.item(r, self.COL_CHECK)
-            if it is not None and it.checkState() == Qt.CheckState.Checked:
-                checked_cnt += 1
+        selected = self.selected_documents_all_pages()
+        protected = sum(1 for d in selected if self._is_protected(d))
+        actionable = len(selected) - protected
+        total = len(self._all_documents)
+        prot_txt = f" · {protected} tệp đúng chuẩn được bảo vệ" if protected else ""
         self.lbl_summary.setText(
-            f"Đã chọn {checked_cnt} / {self.tbl_files.rowCount()} tệp"
+            f"Đã chọn {len(selected)} / {total} tệp (mọi trang){prot_txt}"
         )
-        self.btn_execute.setText(f"Thực thi Đổi tên && Lưu trữ ({checked_cnt} tệp)")
-        self.btn_execute.setEnabled(checked_cnt > 0)
-        self.btn_smart_file_selected.setEnabled(checked_cnt > 0)
+        self.btn_select_all.setText(f"Chọn tất cả [✓] ({total})")
+        self.btn_execute.setText(f"Thực thi Đổi tên && Lưu trữ ({actionable} tệp)")
+        self.btn_execute.setEnabled(actionable > 0)
+        self.btn_smart_file_selected.setEnabled(len(selected) > 0)
 
     def _on_smart_filing_files_changed(self) -> None:
         self.files_updated.emit()
@@ -1126,13 +1325,25 @@ class RenameView(QWidget):
 
     def smart_file_selected(self, *, silent: bool = False) -> tuple[int, int, list[str]]:
         """Auto-rename & file checked documents into configured 9-folder standard project trees."""
-        plan = self.build_plan_items()
+        plan = self.build_plan_items(include_protected=True)
         if not plan:
             if not silent:
                 QMessageBox.information(
                     self, "Chưa chọn tệp", "Vui lòng tích chọn ít nhất 1 tệp để phân loại tự động."
                 )
             return 0, 0, []
+        if not silent:
+            reply = QMessageBox.question(
+                self,
+                "Xác nhận xếp thư mục Dự án",
+                f"Sẽ ĐỔI TÊN và DI CHUYỂN {len(plan)} tệp vào cây thư mục Dự án chuẩn.\n"
+                "Có thể hoàn tác trong mục 'Cây Thư mục Dự án Chuẩn & Lịch sử Hoàn tác'.\n\n"
+                "Tiếp tục?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return 0, 0, []
         cfg = self.settings_service.get_config()
         filed = 0
         skipped = 0
@@ -1165,41 +1376,72 @@ class RenameView(QWidget):
                 QMessageBox.information(self, "Hoàn tất phân loại thông minh", msg)
         return filed, skipped, errors
 
-    def build_plan_items(self) -> list[FileOperationPlanItem]:
-        """Collect all checked rows with user-edited filenames and chosen Ban QLDA archive folders."""
+    def build_plan_items(self, *, include_protected: bool = False) -> list[FileOperationPlanItem]:
+        """Collect ALL checked documents (every page) with edited names & chosen archive folders.
+
+        Already-standardized files are excluded in In-place mode unless the user explicitly
+        enabled 'Cho phép đổi lại tên file đã đúng chuẩn' (or `include_protected=True`).
+        """
+        rcfg = self._active_rename_config()
         items: list[FileOperationPlanItem] = []
-        for r, doc in enumerate(self._documents):
-            if r >= self.tbl_files.rowCount() or doc.id is None:
+        for doc in self.selected_documents_all_pages():
+            if not include_protected and self._is_protected(doc):
                 continue
-            chk = self.tbl_files.item(r, self.COL_CHECK)
-            if chk is None or chk.checkState() != Qt.CheckState.Checked:
-                continue
-            tgt_item = self.tbl_files.item(r, self.COL_TARGET)
-            target_name = tgt_item.text().strip() if tgt_item is not None else doc.file_name
-            cmb = self.tbl_files.cellWidget(r, self.COL_ARCHIVE_DIR)
-            archive_sub = (
-                str(cmb.currentData() or BAN_QLDA_ARCHIVE_FOLDERS[0])
-                if isinstance(cmb, QComboBox)
-                else BAN_QLDA_ARCHIVE_FOLDERS[0]
-            )
             items.append(
                 FileOperationPlanItem(
-                    doc_id=doc.id,
+                    doc_id=int(doc.id),  # type: ignore[arg-type]
                     source_path=Path(doc.file_path),
-                    target_filename=target_name,
-                    archive_subfolder=archive_sub,
+                    target_filename=self._target_for(doc, rcfg),
+                    archive_subfolder=self._archive_for(doc),
                     selected=True,
                 )
             )
         return items
 
-    def execute_selected(self, *, silent: bool = False) -> tuple[int, int, list[str]]:
-        """Run selected rename / copy / Ban QLDA archive operations and update SQLite when moved/renamed."""
+    def _confirm_execution(self, plan: list[FileOperationPlanItem], mode: str) -> bool:
+        mode_label = {
+            SAVE_MODE_IN_PLACE: "ĐỔI TÊN TRỰC TIẾP file gốc trên ổ đĩa",
+            SAVE_MODE_COPY_TO_FOLDER: "SAO CHÉP & đổi tên sang thư mục đích (file gốc giữ nguyên)",
+            SAVE_MODE_ARCHIVE_BAN_QLDA: (
+                "DI CHUYỂN vào kho Ban QLDA"
+                if str(self.cmb_archive_action.currentData() or "COPY") == "MOVE"
+                else "SAO CHÉP vào kho Ban QLDA (file gốc giữ nguyên)"
+            ),
+        }.get(mode, mode)
+        samples = "\n".join(
+            f"  • {it.source_path.name}\n      → {it.target_filename}" for it in plan[:5]
+        )
+        more = f"\n  … và {len(plan) - 5} tệp khác" if len(plan) > 5 else ""
+        protected = sum(1 for d in self.selected_documents_all_pages() if self._is_protected(d))
+        prot_txt = (
+            f"\n\n({protected} tệp đã đúng chuẩn được bảo vệ, sẽ KHÔNG bị đổi tên.)" if protected else ""
+        )
+        reply = QMessageBox.question(
+            self,
+            "Xác nhận Thực thi Đổi tên & Lưu trữ",
+            f"Bạn sắp {mode_label} cho {len(plan)} tệp:\n\n{samples}{more}{prot_txt}\n\n"
+            "Có thể khôi phục bằng nút '↶ Hoàn tác đổi tên...'. Tiếp tục?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
+    def execute_selected(
+        self, *, silent: bool = False, confirm: bool | None = None
+    ) -> tuple[int, int, list[str]]:
+        """Run selected rename / copy / Ban QLDA archive operations across ALL pages.
+
+        Always asks for explicit confirmation in interactive mode, shows progress for large
+        batches, and tags every audit row with a batch id so the run can be undone.
+        """
         plan = self.build_plan_items()
         if not plan:
             if not silent:
                 QMessageBox.information(
-                    self, "Chưa chọn tệp", "Vui lòng tích chọn ít nhất 1 tệp để thực thi."
+                    self,
+                    "Chưa có tệp cần xử lý",
+                    "Vui lòng tích chọn ít nhất 1 tệp chưa đúng chuẩn để thực thi.\n"
+                    "(File đã đúng chuẩn được bảo vệ — bật 'Cho phép đổi lại tên file đã đúng chuẩn' nếu thật sự muốn.)",
                 )
             return 0, 0, []
 
@@ -1217,14 +1459,35 @@ class RenameView(QWidget):
                 )
             return 0, 0, ["Thiếu thư mục đích"]
 
+        need_confirm = (not silent) if confirm is None else bool(confirm)
+        if need_confirm and not self._confirm_execution(plan, mode):
+            return 0, 0, []
+
         self._persist_rename_preferences()
 
         succeeded = 0
         skipped = 0
         errors: list[str] = []
-        doc_by_id = {d.id: d for d in self._documents if d.id is not None}
+        doc_by_id = {d.id: d for d in self._all_documents if d.id is not None}
+        batch_id = new_rename_batch_id()
 
-        for item in plan:
+        progress: QProgressDialog | None = None
+        if not silent and len(plan) > 20:
+            progress = QProgressDialog(
+                "Đang thực thi Đổi tên & Lưu trữ...", "Dừng", 0, len(plan), self
+            )
+            progress.setWindowTitle("Đổi tên & Lưu trữ")
+            progress.setWindowModality(Qt.WindowModality.WindowModal)
+            progress.setMinimumDuration(0)
+
+        for idx, item in enumerate(plan):
+            if progress is not None:
+                if progress.wasCanceled():
+                    errors.append(f"Người dùng đã dừng sau {idx}/{len(plan)} tệp.")
+                    break
+                progress.setValue(idx)
+                progress.setLabelText(f"({idx + 1}/{len(plan)}) {item.source_path.name}")
+                QApplication.processEvents()
             if self._suppress_cb is not None:
                 self._suppress_cb(item.source_path)
             try:
@@ -1272,14 +1535,20 @@ class RenameView(QWidget):
                     self.doc_service.audit_repo.record(
                         AuditLogEntry(
                             document_id=item.doc_id,
-                            field_name="file_name",
+                            field_name="file_name" if outcome.db_path_changed else "file_copy",
                             action_type=AuditActionType.EDIT,
                             old_value=item.source_path.name,
                             new_value=outcome.dest_path.name,
                             changed_by="USER",
-                            reason=f"Đổi tên & Lưu trữ ({mode}/{outcome.action})",
+                            reason=tag_reason_with_batch(
+                                f"Đổi tên & Lưu trữ ({mode}/{outcome.action})", batch_id
+                            ),
                         )
                     )
+
+        if progress is not None:
+            progress.setValue(len(plan))
+            progress.close()
 
         self.files_updated.emit()
         self.reload()
@@ -1294,3 +1563,44 @@ class RenameView(QWidget):
                 QMessageBox.information(self, "Hoàn tất Đổi tên & Lưu trữ", msg)
 
         return succeeded, skipped, errors
+
+    # ------------------------------------------------------------------
+    # Undo
+    # ------------------------------------------------------------------
+    def open_undo_dialog(self) -> bool:
+        """Let the user pick a previous rename batch and restore original filenames."""
+        batches = [b for b in self.history_service.list_batches(max_batches=15) if b.undoable_count > 0]
+        if not batches:
+            QMessageBox.information(
+                self,
+                "Hoàn tác đổi tên",
+                "Không có lần đổi tên nào có thể hoàn tác (hoặc các tệp đã được đổi tên khác sau đó).",
+            )
+            return False
+        labels = [b.label() for b in batches]
+        chosen, ok = QInputDialog.getItem(
+            self, "Hoàn tác đổi tên", "Chọn lần đổi tên cần khôi phục tên cũ:", labels, 0, False
+        )
+        if not ok or not chosen:
+            return False
+        batch = batches[labels.index(chosen)]
+        reply = QMessageBox.question(
+            self,
+            "Xác nhận hoàn tác",
+            f"Khôi phục tên cũ cho {batch.undoable_count} tệp của lần đổi tên này?\n"
+            "(Không ghi đè: tệp nào bị trùng tên sẽ được bỏ qua.)",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return False
+        outcome = self.history_service.undo_batch(batch, suppress_cb=self._suppress_cb)
+        self.files_updated.emit()
+        self.reload()
+        msg = f"Đã khôi phục tên cũ cho {outcome.restored} tệp (bỏ qua: {outcome.skipped}, lỗi: {len(outcome.errors)})."
+        details = outcome.errors[:6] + outcome.skipped_details[:6]
+        if details:
+            QMessageBox.warning(self, "Hoàn tác đổi tên", msg + "\n\n" + "\n".join(details))
+        else:
+            QMessageBox.information(self, "Hoàn tác đổi tên", msg)
+        return outcome.restored > 0

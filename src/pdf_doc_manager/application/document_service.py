@@ -14,6 +14,10 @@ from pdf_doc_manager.application.file_renamer import (
     is_standardized_filename,
     rename_or_move_document,
 )
+from pdf_doc_manager.application.rename_history_service import (
+    new_rename_batch_id,
+    tag_reason_with_batch,
+)
 from pdf_doc_manager.config import AutoRenameConfig
 from pdf_doc_manager.domain.enums import AuditActionType, FileSyncState, ReviewStatus
 from pdf_doc_manager.domain.interfaces import IPdfEngine
@@ -427,6 +431,7 @@ class DocumentService:
         *,
         suppress_cb: Callable[[Path], None] | None = None,
         lock_checker: Callable[[Path | str], bool] | None = None,
+        reason: str = "Đổi tên file chuẩn",
     ) -> tuple[int, int, list[str]]:
         """Execute standardized renames on disk and update SQLite + FTS5 + AuditLog cleanly.
 
@@ -439,6 +444,7 @@ class DocumentService:
         renamed = 0
         skipped = 0
         errors: list[str] = []
+        batch_reason = tag_reason_with_batch(reason, new_rename_batch_id())
 
         for doc_id in unique_ids:
             doc = self.doc_repo.get_by_id(doc_id)
@@ -506,7 +512,7 @@ class DocumentService:
                         old_value=src.name,
                         new_value=final_path.name,
                         changed_by="USER",
-                        reason="Đổi tên file chuẩn",
+                        reason=batch_reason,
                     )
                 )
                 renamed += 1
