@@ -1,12 +1,12 @@
-; Inno Setup 6 Script for PDF Document Manager v1.4.2 (Windows Offline)
+; Inno Setup 6 Script for PDF Document Manager v1.4.3 (Windows Offline)
 ; Build requires Inno Setup 6 (ISCC.exe) after running packaging\build_windows.ps1.
 ; User data in %LOCALAPPDATA%\PDF_Document_Manager and user source PDFs are NEVER removed on uninstall.
 
 #define MyAppName "PDF Document Manager"
-#define MyAppVersion "1.4.2"
+#define MyAppVersion "1.4.3"
 #define MyAppPublisher "Nguyễn Hoàng Cường"
 #define MyAppExeName "PDFDocumentManager.exe"
-#define PortableSourceDir "..\release\PDF_Document_Manager_v1.4.2_Portable"
+#define PortableSourceDir "..\release\PDF_Document_Manager_v1.4.3_Portable"
 
 [Setup]
 AppId={{8E2B41A7-62A1-4D88-9F14-3B2D4C901001}

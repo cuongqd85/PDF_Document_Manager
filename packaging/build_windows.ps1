@@ -1,4 +1,4 @@
-# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.4.2
+# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.4.3
 # Builds Slim PyInstaller --onedir Portable distribution (zero Playwright) + bundled Tesseract 5 + release_manifest.json + ZIP.
 # Compatible with Windows PowerShell 5.1.
 
@@ -8,7 +8,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $SpecFile = Join-Path $ScriptDir "pyinstaller.spec"
-$AppVersion = "1.4.2"
+$AppVersion = "1.4.3"
 
 if (-not (Test-Path $VenvPython)) {
     throw "Khong tim thay Python venv tai $VenvPython"
@@ -162,6 +162,37 @@ if (Test-Path (Join-Path $ProjectRoot "docs\Huong_dan_su_dung.html")) {
 }
 
 Write-Host "[5/6] Tao release_manifest.json kem SHA-256 checksums..." -ForegroundColor Cyan
+Write-Host "[5/7] Tao runtime_abi.json & release_manifest.json kem SHA-256 checksums..." -ForegroundColor Cyan
+$AbiScript = @'
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(os.environ["PDM_PROJECT_ROOT"]) / "src"))
+from pdf_doc_manager.core.updater import compute_runtime_abi_hash, RUNTIME_ABI_FILENAME
+
+portable_dir = Path(os.environ["PDM_PORTABLE_DIR"]).resolve()
+app_version = os.environ["PDM_APP_VERSION"]
+abi_hash, runtime_count = compute_runtime_abi_hash(portable_dir)
+if not abi_hash:
+    raise RuntimeError("Khong tinh duoc runtime_abi_hash cho goi Portable.")
+abi_payload = {
+    "app_version": app_version,
+    "runtime_abi_hash": abi_hash,
+    "runtime_file_count": runtime_count,
+}
+(portable_dir / RUNTIME_ABI_FILENAME).write_text(
+    json.dumps(abi_payload, indent=2, ensure_ascii=True) + "\n",
+    encoding="utf-8",
+)
+print(f"Runtime ABI OK: {abi_hash[:16]}... ({runtime_count} runtime files)")
+'@
+$env:PDM_PROJECT_ROOT = $ProjectRoot
+$env:PDM_PORTABLE_DIR = $PortableDir
+$env:PDM_APP_VERSION = $AppVersion
+$AbiScript | & $VenvPython -
+if ($LASTEXITCODE -ne 0) {
+    throw "Tao runtime_abi.json that bai."
+}
+
 $ManifestPath = Join-Path $ReleaseRoot "release_manifest.json"
 $ManifestScript = @'
 import datetime
@@ -274,15 +305,22 @@ if ($IsccPath) {
     Write-Host "Inno Setup 6 (ISCC.exe) chua cai tren may -> chi dong goi ban Portable + san sang script installer.iss." -ForegroundColor Yellow
 }
 
-Write-Host "[7/7] Nen ban phat hanh ZIP: $ZipPath..." -ForegroundColor Cyan
+Write-Host "[7/7] Nen ban phat hanh Portable ZIP & Delta AppPatch ZIP..." -ForegroundColor Cyan
+$PatchZipPath = Join-Path $ReleaseRoot "PDF_Document_Manager_v${AppVersion}_AppPatch.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
+if (Test-Path $PatchZipPath) { Remove-Item -Force $PatchZipPath }
 $env:PDM_ZIP_PATH = $ZipPath
+$env:PDM_PATCH_ZIP_PATH = $PatchZipPath
 $ZipScript = @'
-import os, zipfile
+import os, sys, zipfile
 from pathlib import Path
+sys.path.insert(0, str(Path(os.environ["PDM_PROJECT_ROOT"]) / "src"))
+from pdf_doc_manager.core.updater import is_app_patch_layer_path
 
 portable_dir = Path(os.environ["PDM_PORTABLE_DIR"]).resolve()
 zip_path = Path(os.environ["PDM_ZIP_PATH"]).resolve()
+patch_zip_path = Path(os.environ["PDM_PATCH_ZIP_PATH"]).resolve()
+
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
     for item in sorted(portable_dir.rglob("*")):
         arcname = Path(portable_dir.name) / item.relative_to(portable_dir)
@@ -293,17 +331,31 @@ with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compressle
         else:
             zf.write(item, arcname.as_posix())
 print(f"ZIP OK: {zip_path.name} ({zip_path.stat().st_size / (1024*1024):.2f} MB)")
+
+patch_count = 0
+with zipfile.ZipFile(patch_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as pzf:
+    for item in sorted(portable_dir.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(portable_dir).as_posix()
+        if is_app_patch_layer_path(rel):
+            arcname = f"{portable_dir.name}/{rel}"
+            pzf.write(item, arcname)
+            patch_count += 1
+print(f"APP PATCH ZIP OK: {patch_zip_path.name} ({patch_count} files, {patch_zip_path.stat().st_size / (1024*1024):.2f} MB)")
 '@
 $ZipScript | & $VenvPython -
 if ($LASTEXITCODE -ne 0) {
-    throw "Nen file ZIP that bai."
+    throw "Nen file ZIP / AppPatch ZIP that bai."
 }
 
-# Also mirror clean Portable folder and ZIP into dist/ per release delivery layout
+# Also mirror clean Portable folder, Portable ZIP, and Delta AppPatch ZIP into dist/
 $DistPortableDir = Join-Path $DistDir "PDF_Document_Manager_v${AppVersion}_Portable"
 $DistZipPath = Join-Path $DistDir "PDF_Document_Manager_v${AppVersion}_Portable.zip"
+$DistPatchZipPath = Join-Path $DistDir "PDF_Document_Manager_v${AppVersion}_AppPatch.zip"
 if (Test-Path $DistPortableDir) { Remove-Item -Recurse -Force $DistPortableDir }
 Copy-Item -Path $PortableDir -Destination $DistPortableDir -Recurse -Force
 Copy-Item -Path $ZipPath -Destination $DistZipPath -Force
+Copy-Item -Path $PatchZipPath -Destination $DistPatchZipPath -Force
 
-Write-Host "HOAN TAT DONG GOI: $PortableDir, $DistPortableDir & $DistZipPath" -ForegroundColor Green
+Write-Host "HOAN TAT DONG GOI: $PortableDir, $DistZipPath & $DistPatchZipPath" -ForegroundColor Green

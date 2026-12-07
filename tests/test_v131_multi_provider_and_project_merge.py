@@ -91,7 +91,7 @@ def _init_db_and_cfg(base_dir: Path) -> tuple[DatabaseManager, AppConfig]:
 
 
 def test_v131_gemini_flash_lite_latest_default_routing_and_fallbacks() -> None:
-    assert APP_VERSION == "1.4.2"
+    assert APP_VERSION == "1.4.3"
     assert DEFAULT_GEMINI_MODEL == "gemini-flash-lite-latest"
     assert FAST_SCAN_GEMINI_MODELS[:3] == (
         "gemini-flash-lite-latest",

@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.2.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.3.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.2"
-RELEASE_TITLE = "PDF Document Manager v1.4.2 (Compact Option A Naming YYMMDD & Personal Custom Template Builder)"
+TAG_NAME = "v1.4.3"
+RELEASE_TITLE = "PDF Document Manager v1.4.3 (Smart Delta AppPatch Auto-Updater ~20 MB & Option A Naming)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -80,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.4.2",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.3",
             "Content-Type": content_type,
         }
 
@@ -144,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.2")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.3")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -227,26 +227,40 @@ def build_release_notes(
     source_zip: Path,
     portable_sha: str,
     source_sha: str,
+    *,
+    patch_zip: Path | None = None,
+    patch_sha: str | None = None,
+    runtime_abi_hash: str | None = None,
 ) -> str:
     p_mb = portable_zip.stat().st_size / (1024 * 1024)
     s_mb = source_zip.stat().st_size / (1024 * 1024)
+    patch_row = ""
+    if patch_zip is not None and patch_sha:
+        pm_mb = patch_zip.stat().st_size / (1024 * 1024)
+        patch_row = (
+            f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
+        )
+    abi_line = (
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Trình cập nhật tự động dùng `AppPatch.zip` ~20 MB khi trùng ABI runtime và tự dự phòng sang `Portable.zip` nếu đổi thư viện nền)*\n\n"
+        if runtime_abi_hash
+        else ""
+    )
     return (
-        "## PDF Document Manager v1.4.2 (Compact Option A Naming YYMMDD & Personal Custom Template Builder)\n\n"
-        "Nâng cấp hệ thống đặt tên tệp thông minh theo **Phương án A (Gọn chuẩn Ban QLDA)** đồng thời bổ sung **Trình tùy biến quy tắc đặt tên cá nhân (`CustomNamingBuilderDialog`)** cho phép mỗi người dùng tự thiết kế mẫu tên file theo thói quen riêng.\n\n"
-        "### Các nâng cấp mới trong v1.4.2\n"
-        "1. **Quy tắc đặt tên Phương án A gọn sắc nét (`file_renamer.py`, `config.py`, `constants.py`):**\n"
-        "   - Rút gọn định dạng ngày mặc định sang **`YYMMDD`** (6 ký tự, VD `260722` — tiết kiệm 4 ký tự mà vẫn giữ chuẩn sắp xếp theo thời gian trên Windows Explorer & Google Drive), hỗ trợ chuyển nhanh `YYYYMMDD`, `YYYY-MM-DD`, `YY.MM.DD`.\n"
-        "   - **Tự chống lặp mã Loại VB:** tự bỏ tiền tố `QD_` / `PLHD_` / `BBNT_` khi Số hiệu đã chứa sẵn (VD `260518_125-QD-UBND_Phe-duyet-ho-so-thiet-ke.pdf`).\n"
-        "   - **Tự ẩn mục trống:** không chèn `KhongSo` hay `000000` cho các hồ sơ vốn không có số (VD `260102_BTD_Bang-tien-do-thi-cong-tong-the.pdf`).\n"
-        "   - Phân tách trường bằng `_`, nối từ trong trích yếu bằng `-` (mặc định 8 từ khóa đắt nhất, tự lược cụm sáo rỗng đầu câu).\n"
-        "2. **Trình tự xây dựng mẫu tên theo ý cá nhân (`CustomNamingBuilderDialog` trong `rename_view.py`):**\n"
-        "   - Chọn nhanh 5 mẫu gợi ý (**Phương án A**, **Phương án B khoảng trắng**, **Phương án C kèm Cơ quan**, **ISO 8 số**, **Chuẩn cũ**) hoặc tự gõ **Mẫu tự do** với nút chèn nhanh biến `{date}`, `{doc_type}`, `{doc_number}`, `{issuer}`, `{summary}`, `{yyyy}`, `{yy}`, `{mm}`, `{dd}` (và bí danh tiếng Việt `{ngay}`, `{loai}`, `{so}`, `{co_quan}`, `{trich_yeu}`).\n"
-        "   - Tùy chỉnh độc lập dấu phân cách trường, dấu nối trích yếu, số từ tối đa, độ dài tối đa, chống lặp, ẩn mục trống kèm **xem trước trực tiếp trên 3 loại hồ sơ mẫu** và lưu bền vững vào `config.json`.\n\n"
-        "### Kế thừa toàn bộ cải tiến v1.4.1 & v1.4.0\n"
-        "- Giao diện Review 3 cột thoáng rộng (`PDF Viewer >= 540px`, `Metadata` không còn bị nén, xóa sạch dấu `_` do `&`), sửa lỗi `TIER1_NON_ADMIN_NATIVE` trên PDF scan ký số VGCA, phân loại chuẩn **Hồ sơ thiết kế (`HSTK`)** & **Bảng tiến độ (`BTD`)**, nhận diện chuẩn Công văn ngân hàng / doanh nghiệp và Zero-Key Free Vision Proxy.\n\n"
+        "## PDF Document Manager v1.4.3 (Smart Delta AppPatch Auto-Updater ~20 MB, Compact Option A Naming & Custom Builder)\n\n"
+        "Nâng cấp **Cơ chế Cập nhật Thông minh chỉ tải phần thay đổi (`AppPatch.zip` ~20 MB thay vì 174 MB — giảm ~88% dung lượng tải)**, "
+        "tự động đối chiếu `runtime_abi_hash` và tự dự phòng sang gói `Portable.zip` đầy đủ khi thay đổi thư viện nền.\n\n"
+        "### Các nâng cấp mới trong v1.4.3\n"
+        "1. **Cập nhật nhanh chỉ tải phần thay đổi (`AppPatch.zip` + `runtime_abi_hash` trong `updater.py`, `about_view.py`, `build_windows.ps1`):**\n"
+        "   - Đóng gói riêng gói vá `PDF_Document_Manager_v1.4.3_AppPatch.zip` chỉ gồm 33 tệp ứng dụng thay đổi (`PDFDocumentManager.exe`, `PDFDocumentManagerCLI.exe`, `base_library.zip`, `resources/dictionaries/`, `runtime_abi.json`, tài liệu hướng dẫn) — bỏ qua 1.121 tệp thư viện nền Qt/OpenCV/Tesseract (~393 MB) không đổi.\n"
+        "   - Khi kiểm tra cập nhật từ `v1.4.3` trở đi: nếu `runtime_abi_hash` khớp máy hiện tại, ứng dụng tự tải bản vá nhanh **~20 MB** và thay thế nguyên tử từng tệp ứng dụng (có backup `.pdm-old` + rollback an toàn, tuyệt đối bảo toàn `portable_data/` và `_internal/` DLL). Nếu khác ABI hoặc thiếu tệp nền, tự động fallback về gói `Portable.zip` đầy đủ.\n"
+        "2. **Kế thừa trọn vẹn toàn bộ cải tiến v1.4.2 & v1.4.1 & v1.4.0:**\n"
+        "   - Quy tắc đặt tên gọn **Phương án A (`YYMMDD` + chống lặp Loại VB + ẩn `KhongSo`)** và **Trình tùy biến mẫu tên cá nhân (`CustomNamingBuilderDialog`)**.\n"
+        "   - Giao diện Review 3 cột toàn chiều cao không che chữ, sửa lỗi `TIER1_NON_ADMIN_NATIVE` trên PDF scan ký số VGCA, phân loại chuẩn **Hồ sơ thiết kế (`HSTK`)** & **Bảng tiến độ (`BTD`)**, nhận diện Công văn Ngân hàng/Doanh nghiệp và Zero-Key Free Vision Proxy.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
+        f"{abi_line}"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
         "| :--- | ---: | :--- |\n"
+        f"{patch_row}"
         f"| `{portable_zip.name}` | {p_mb:.2f} MB (`{portable_zip.stat().st_size:,}` bytes) | `{portable_sha}` |\n"
         f"| `{source_zip.name}` | {s_mb:.2f} MB (`{source_zip.stat().st_size:,}` bytes) | `{source_sha}` |\n\n"
         "```powershell\n"
@@ -270,8 +284,21 @@ def main(argv: list[str] | None = None) -> int:
     portable_zip = REPO_ROOT / "dist" / f"PDF_Document_Manager_{TAG_NAME}_Portable.zip"
     if not portable_zip.is_file():
         portable_zip = REPO_ROOT / "release" / f"PDF_Document_Manager_{TAG_NAME}_Portable.zip"
+    patch_zip = REPO_ROOT / "dist" / f"PDF_Document_Manager_{TAG_NAME}_AppPatch.zip"
+    if not patch_zip.is_file():
+        patch_zip = REPO_ROOT / "release" / f"PDF_Document_Manager_{TAG_NAME}_AppPatch.zip"
+    if not patch_zip.is_file():
+        patch_zip = None
     source_zip = REPO_ROOT / "release" / f"PDF_Document_Manager_{TAG_NAME}_Source.zip"
     sha_file = REPO_ROOT / "release" / f"SHA256SUMS_{TAG_NAME}.txt"
+
+    abi_json = REPO_ROOT / "release" / f"PDF_Document_Manager_{TAG_NAME}_Portable" / "runtime_abi.json"
+    runtime_abi_hash: str | None = None
+    if abi_json.is_file():
+        try:
+            runtime_abi_hash = str(json.loads(abi_json.read_text(encoding="utf-8")).get("runtime_abi_hash") or "").strip() or None
+        except Exception:
+            runtime_abi_hash = None
 
     for artifact in (portable_zip, source_zip, sha_file):
         if not artifact.is_file():
@@ -398,10 +425,19 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(f"      Pushed commit {new_commit_sha[:10]} to {DEFAULT_BRANCH}.")
 
-    # 4. Create or update GitHub Release v1.3.1
+    # 4. Create or update GitHub Release
     portable_sha = _sha256_file(portable_zip)
     source_sha = _sha256_file(source_zip)
-    notes = build_release_notes(portable_zip, source_zip, portable_sha, source_sha)
+    patch_sha = _sha256_file(patch_zip) if patch_zip is not None else None
+    notes = build_release_notes(
+        portable_zip,
+        source_zip,
+        portable_sha,
+        source_sha,
+        patch_zip=patch_zip,
+        patch_sha=patch_sha,
+        runtime_abi_hash=runtime_abi_hash,
+    )
 
     rel_status, rel_data = client.request(
         "GET", f"/repos/{owner}/{REPO_NAME}/releases/tags/{TAG_NAME}", allow_404=True
@@ -447,6 +483,8 @@ def main(argv: list[str] | None = None) -> int:
         (source_zip, "application/zip"),
         (sha_file, "text/plain; charset=utf-8"),
     ]
+    if patch_zip is not None:
+        assets_to_upload.insert(1, (patch_zip, "application/zip"))
     print("[5/5] Uploading release assets to uploads.github.com...")
     uploaded_summary: list[tuple[str, int, str]] = []
     for asset_path, mime in assets_to_upload:

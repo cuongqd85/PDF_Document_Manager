@@ -56,14 +56,20 @@ class _UpdateCheckWorker(QThread):
         self,
         updater: GitHubUpdater,
         current_version: str = APP_VERSION,
+        *,
+        app_dir: Path | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._updater = updater
         self._current_version = current_version
+        self._app_dir = app_dir
 
     def run(self) -> None:
-        res = self._updater.check_for_updates(current_version=self._current_version)
+        res = self._updater.check_for_updates(
+            current_version=self._current_version,
+            app_dir=self._app_dir,
+        )
         self.finished_check.emit(res)
 
 
@@ -77,6 +83,7 @@ class _UpdateDownloadWorker(QThread):
         release: ReleaseInfo,
         app_dir: Path,
         *,
+        update_mode: str = "full",
         launch_helper: bool = True,
         parent: QWidget | None = None,
     ) -> None:
@@ -84,17 +91,22 @@ class _UpdateDownloadWorker(QThread):
         self._updater = updater
         self._release = release
         self._app_dir = app_dir
+        self._update_mode = "patch" if update_mode == "patch" else "full"
         self._launch_helper = launch_helper
 
     def run(self) -> None:
         try:
             dl_dir = Path(tempfile.gettempdir()) / "pdm_updates"
-            expected_sha256 = self._updater.resolve_release_sha256(self._release)
+            use_patch = self._update_mode == "patch"
+            expected_sha256 = self._updater.resolve_release_sha256(
+                self._release, use_patch=use_patch
+            )
             zip_path = self._updater.download_release_zip(
                 self._release,
                 dl_dir,
                 expected_sha256=expected_sha256,
                 require_sha256=True,
+                use_patch=use_patch,
                 progress_cb=self.progress_changed.emit,
             )
             # Stage & re-verify SHA-256 inside worker thread; helper is launched with handshake right before quit()
@@ -103,6 +115,7 @@ class _UpdateDownloadWorker(QThread):
                 self._app_dir,
                 expected_sha256=expected_sha256,
                 downloaded_zip_path=zip_path,
+                update_mode=self._update_mode,
                 launch_helper=False,
             )
         except Exception as exc:
@@ -208,7 +221,12 @@ class AppUpdateDialog(QDialog):
         self.btn_download_apply.setEnabled(False)
         self.lbl_status.setStyleSheet("font-weight: 600; color: #1B5E9E;")
         self.lbl_status.setText("Đang kiểm tra phiên bản mới nhất trên GitHub Releases...")
-        worker = _UpdateCheckWorker(self.updater, self.current_version, parent=self)
+        worker = _UpdateCheckWorker(
+            self.updater,
+            self.current_version,
+            app_dir=self.app_dir,
+            parent=self,
+        )
         worker.finished_check.connect(self._on_check_finished)
         self._check_worker = worker
         worker.start()
@@ -235,11 +253,32 @@ class AppUpdateDialog(QDialog):
             )
         if result.has_update and rel is not None:
             self.lbl_status.setStyleSheet("font-weight: 600; color: #15803D;")
-            sz_mb = f" ({rel.portable_zip_size / (1024 * 1024):.1f} MB)" if rel.portable_zip_size else ""
-            self.lbl_status.setText(
-                f"🎉 Có phiên bản mới: v{result.latest_version} (hiện tại: v{result.current_version}){sz_mb}"
-            )
-            self.btn_download_apply.setEnabled(bool(rel.portable_zip_url))
+            use_patch = result.selected_update_mode == "patch" and bool(rel.patch_zip_url)
+            if use_patch:
+                patch_mb = rel.patch_zip_size / (1024 * 1024) if rel.patch_zip_size else 0.0
+                full_mb = rel.portable_zip_size / (1024 * 1024) if rel.portable_zip_size else 0.0
+                size_note = (
+                    f" — ⚡ Cập nhật nhanh chỉ tải phần thay đổi ({patch_mb:.1f} MB thay vì {full_mb:.1f} MB)"
+                    if patch_mb > 0 and full_mb > 0
+                    else " — ⚡ Cập nhật nhanh chỉ tải phần thay đổi"
+                )
+                self.lbl_status.setText(
+                    f"🎉 Có phiên bản mới: v{result.latest_version} (hiện tại: v{result.current_version}){size_note}"
+                )
+                btn_lbl = (
+                    f"⚡ Tải bản vá nhanh ({patch_mb:.1f} MB) && Cập nhật"
+                    if patch_mb > 0
+                    else "⚡ Tải bản vá nhanh && Cập nhật"
+                )
+                self.btn_download_apply.setText(btn_lbl)
+                self.btn_download_apply.setEnabled(True)
+            else:
+                sz_mb = f" ({rel.portable_zip_size / (1024 * 1024):.1f} MB)" if rel.portable_zip_size else ""
+                self.lbl_status.setText(
+                    f"🎉 Có phiên bản mới: v{result.latest_version} (hiện tại: v{result.current_version}){sz_mb}"
+                )
+                self.btn_download_apply.setText("⬇ Tải && Cập nhật ngay (Giữ nguyên dữ liệu)")
+                self.btn_download_apply.setEnabled(bool(rel.portable_zip_url))
         else:
             self.lbl_status.setStyleSheet("font-weight: 600; color: #15803D;")
             self.lbl_status.setText(
@@ -257,19 +296,23 @@ class AppUpdateDialog(QDialog):
         if not self.last_check_result or not self.last_check_result.release:
             return
         rel = self.last_check_result.release
-        if not rel.portable_zip_url:
+        selected_mode = self.last_check_result.selected_update_mode
+        use_patch = selected_mode == "patch" and bool(rel.patch_zip_url)
+        if not (rel.patch_zip_url if use_patch else rel.portable_zip_url):
             return
         self.btn_download_apply.setEnabled(False)
         self.btn_recheck.setEnabled(False)
         self.progress.setVisible(True)
         self.progress.setValue(0)
         self.lbl_status.setStyleSheet("font-weight: 600; color: #1B5E9E;")
-        self.lbl_status.setText(f"Đang tải {rel.portable_zip_name or rel.tag_name}...")
+        target_lbl = (rel.patch_zip_name if use_patch else rel.portable_zip_name) or rel.tag_name
+        self.lbl_status.setText(f"Đang tải {target_lbl}...")
 
         worker = _UpdateDownloadWorker(
             self.updater,
             rel,
             self.app_dir,
+            update_mode=("patch" if use_patch else "full"),
             launch_helper=self._launch_helper,
             parent=self,
         )

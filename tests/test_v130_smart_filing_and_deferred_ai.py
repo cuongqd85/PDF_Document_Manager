@@ -90,10 +90,10 @@ def _fake_gemini_json_body(payload: dict[str, object]) -> str:
 def test_v130_version_metadata_and_pre_migration_backup_before_009_010(
     tmp_path: Path,
 ) -> None:
-    assert APP_VERSION == "1.4.2"
+    assert APP_VERSION == "1.4.3"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.4.2"
+    assert parsed["project"]["version"] == "1.4.3"
     assert (DEFAULT_MIGRATIONS_DIR / "009_smart_project_filing.sql").is_file()
     assert (DEFAULT_MIGRATIONS_DIR / "010_ai_deferred_queue.sql").is_file()
 

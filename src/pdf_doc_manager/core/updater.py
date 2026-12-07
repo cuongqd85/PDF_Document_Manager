@@ -181,6 +181,8 @@ function Try-MoveItemWithRetry([string]$fromPath, [string]$toPath) {
 
 $payloadRoot = [string]$plan.payload_root
 $appDir = [string]$plan.app_dir
+$updateMode = [string]$plan.update_mode
+if ([string]::IsNullOrEmpty($updateMode)) { $updateMode = 'full' }
 $exeName = [System.IO.Path]::GetFileName([string]$plan.exe_path)
 $srcInternal = Join-Path $payloadRoot '_internal'
 $dstInternal = Join-Path $appDir '_internal'
@@ -188,34 +190,79 @@ $bakInternal = Join-Path $appDir '_internal.pdm-old'
 $srcExe = Join-Path $payloadRoot $exeName
 $dstExe = [string]$plan.exe_path
 $bakExe = $dstExe + '.pdm-old'
+$cliName = 'PDFDocumentManagerCLI.exe'
+$srcCli = Join-Path $payloadRoot $cliName
+$dstCli = Join-Path $appDir $cliName
+$bakCli = $dstCli + '.pdm-old'
+$srcBaseLib = Join-Path $srcInternal 'base_library.zip'
+$dstBaseLib = Join-Path $dstInternal 'base_library.zip'
+$bakBaseLib = $dstBaseLib + '.pdm-old'
 
 $swappedInternal = $false
 $swappedExe = $false
+$swappedCli = $false
+$swappedBaseLib = $false
 $rc = 0
 
 try {
-  # 2A) Same-volume atomic rename-swap for _internal and main executable (rollback-capable)
-  if (Test-Path -LiteralPath $srcInternal) {
-    if (Test-Path -LiteralPath $bakInternal) { Remove-Item -LiteralPath $bakInternal -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $dstInternal) {
-      if (-not (Try-MoveItemWithRetry $dstInternal $bakInternal)) { throw 'Cannot rename existing _internal' }
+  $robo = Join-Path $env:SystemRoot 'System32\robocopy.exe'
+  if ($updateMode -eq 'patch') {
+    # 2A-PATCH) Delta AppPatch update: preserve existing 1,100+ runtime DLLs in _internal and swap only app binaries/code
+    if (Test-Path -LiteralPath $srcExe) {
+      if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $dstExe) {
+        if (-not (Try-MoveItemWithRetry $dstExe $bakExe)) { throw 'Cannot rename existing executable' }
+      }
+      if (-not (Try-MoveItemWithRetry $srcExe $dstExe)) { throw 'Cannot move staged executable' }
+      $swappedExe = $true
     }
-    if (-not (Try-MoveItemWithRetry $srcInternal $dstInternal)) { throw 'Cannot move staged _internal' }
-    $swappedInternal = $true
-  }
-  if (Test-Path -LiteralPath $srcExe) {
-    if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $dstExe) {
-      if (-not (Try-MoveItemWithRetry $dstExe $bakExe)) { throw 'Cannot rename existing executable' }
+    if (Test-Path -LiteralPath $srcCli) {
+      if (Test-Path -LiteralPath $bakCli) { Remove-Item -LiteralPath $bakCli -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $dstCli) {
+        if (-not (Try-MoveItemWithRetry $dstCli $bakCli)) { throw 'Cannot rename existing CLI executable' }
+      }
+      if (-not (Try-MoveItemWithRetry $srcCli $dstCli)) { throw 'Cannot move staged CLI executable' }
+      $swappedCli = $true
     }
-    if (-not (Try-MoveItemWithRetry $srcExe $dstExe)) { throw 'Cannot move staged executable' }
-    $swappedExe = $true
+    if (Test-Path -LiteralPath $srcBaseLib) {
+      if (-not (Test-Path -LiteralPath $dstInternal)) { New-Item -ItemType Directory -Force -Path $dstInternal | Out-Null }
+      if (Test-Path -LiteralPath $bakBaseLib) { Remove-Item -LiteralPath $bakBaseLib -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $dstBaseLib) {
+        if (-not (Try-MoveItemWithRetry $dstBaseLib $bakBaseLib)) { throw 'Cannot rename existing base_library.zip' }
+      }
+      if (-not (Try-MoveItemWithRetry $srcBaseLib $dstBaseLib)) { throw 'Cannot move staged base_library.zip' }
+      $swappedBaseLib = $true
+    }
+    if (Test-Path -LiteralPath $srcInternal) {
+      $srcInt = $srcInternal; if ($srcInt.EndsWith('\')) { $srcInt += '.' }
+      $dstInt = $dstInternal; if ($dstInt.EndsWith('\')) { $dstInt += '.' }
+      $roboIntArgs = @($srcInt, $dstInt, '/E', '/IS', '/IT', '/R:10', '/W:1', '/NP', '/NFL', '/NDL', '/NJH', '/NJS', '/XF', 'base_library.zip')
+      & $robo @roboIntArgs | Out-Null
+      if ($LASTEXITCODE -ge 8) { throw ("robocopy _internal patch failed rc=" + $LASTEXITCODE) }
+    }
+  } else {
+    # 2A-FULL) Same-volume atomic rename-swap for _internal and main executable (rollback-capable)
+    if (Test-Path -LiteralPath $srcInternal) {
+      if (Test-Path -LiteralPath $bakInternal) { Remove-Item -LiteralPath $bakInternal -Recurse -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $dstInternal) {
+        if (-not (Try-MoveItemWithRetry $dstInternal $bakInternal)) { throw 'Cannot rename existing _internal' }
+      }
+      if (-not (Try-MoveItemWithRetry $srcInternal $dstInternal)) { throw 'Cannot move staged _internal' }
+      $swappedInternal = $true
+    }
+    if (Test-Path -LiteralPath $srcExe) {
+      if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $dstExe) {
+        if (-not (Try-MoveItemWithRetry $dstExe $bakExe)) { throw 'Cannot rename existing executable' }
+      }
+      if (-not (Try-MoveItemWithRetry $srcExe $dstExe)) { throw 'Cannot move staged executable' }
+      $swappedExe = $true
+    }
   }
 
   # 2B) Copy remaining top-level payload files (trailing '\' guard for robocopy quoting)
   $src = $payloadRoot; if ($src.EndsWith('\')) { $src += '.' }
   $dst = $appDir;      if ($dst.EndsWith('\')) { $dst += '.' }
-  $robo = Join-Path $env:SystemRoot 'System32\robocopy.exe'
   $roboArgs = @(
     $src, $dst, '/E', '/IS', '/IT', '/R:10', '/W:1', '/NP', '/NFL', '/NDL', '/NJH', '/NJS',
     '/XD', 'portable_data', 'playwright_profile', 'backups', '_update_staging', '_internal',
@@ -228,6 +275,14 @@ try {
 } catch {
   $errMsg = $_.Exception.Message
   Write-Log ('Swap error: ' + $errMsg + '; rolling back')
+  if ($swappedBaseLib) {
+    if (Test-Path -LiteralPath $dstBaseLib) { Remove-Item -LiteralPath $dstBaseLib -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $bakBaseLib) { Move-Item -LiteralPath $bakBaseLib -Destination $dstBaseLib -Force -ErrorAction SilentlyContinue }
+  }
+  if ($swappedCli) {
+    if (Test-Path -LiteralPath $dstCli) { Remove-Item -LiteralPath $dstCli -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $bakCli) { Move-Item -LiteralPath $bakCli -Destination $dstCli -Force -ErrorAction SilentlyContinue }
+  }
   if ($swappedExe) {
     if (Test-Path -LiteralPath $dstExe) { Remove-Item -LiteralPath $dstExe -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $bakExe) { Move-Item -LiteralPath $bakExe -Destination $dstExe -Force -ErrorAction SilentlyContinue }
@@ -244,6 +299,8 @@ try {
 
 # Remove .pdm-old backups opportunistically (startup sweep handles any AV-locked remnants)
 if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $bakCli) { Remove-Item -LiteralPath $bakCli -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $bakBaseLib) { Remove-Item -LiteralPath $bakBaseLib -Force -ErrorAction SilentlyContinue }
 if (Test-Path -LiteralPath $bakInternal) { Remove-Item -LiteralPath $bakInternal -Recurse -Force -ErrorAction SilentlyContinue }
 
 # 3) Relaunch FIRST so no cleanup env vars leak into the new app process
@@ -420,6 +477,110 @@ def _build_safe_opener(
     )
 
 
+RUNTIME_ABI_FILENAME = "runtime_abi.json"
+_RUNTIME_ABI_LINE_RE = re.compile(
+    r"(?:^|\b)runtime_abi_hash\s*[:=]\s*`?([0-9a-fA-F]{64})`?",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def is_app_patch_layer_path(rel_posix_path: str) -> bool:
+    """Return True if a Portable file belongs to the small volatile app-patch layer (~7 MB).
+
+    All other files in `_internal/` and `resources/tesseract/` form the stable ~393 MB runtime layer.
+    """
+    norm = rel_posix_path.replace("\\", "/").strip("/")
+    low = norm.lower()
+    if not low or is_protected_user_data_path(norm):
+        return False
+    if low in {
+        "pdfdocumentmanager.exe",
+        "pdfdocumentmanagercli.exe",
+        RUNTIME_ABI_FILENAME,
+        "license",
+        "_internal/base_library.zip",
+    }:
+        return True
+    if "/" not in low and low.endswith(".txt"):
+        return True
+    if low.startswith(
+        (
+            "_internal/pdf_doc_manager/",
+            "_internal/resources/",
+            "_internal/assets/",
+            "resources/dictionaries/",
+            "assets/",
+        )
+    ):
+        return True
+    return False
+
+
+def compute_runtime_abi_hash(portable_dir: Path) -> tuple[str, int]:
+    """Compute deterministic SHA-256 fingerprint of the stable runtime layer (`_internal` DLLs + Tesseract)."""
+    root = Path(portable_dir).expanduser().resolve()
+    entries: list[str] = []
+    if not root.is_dir():
+        return "", 0
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root).as_posix()
+        low = rel.lower()
+        if is_protected_user_data_path(rel) or is_app_patch_layer_path(rel):
+            continue
+        if low in {
+            PORTABLE_FLAG_FILENAME.lower(),
+            "release_manifest.json",
+            "apply_update.ps1",
+            "apply_update.bat",
+            "cleanup_staging.ps1",
+            "update_manifest.json",
+            "helper_started.flag",
+        } or low.startswith("_update_staging/"):
+            continue
+        if not (low.startswith("_internal/") or low.startswith("resources/tesseract/")):
+            continue
+        fh_hash = hashlib.sha256()
+        with p.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                fh_hash.update(chunk)
+        entries.append(f"{rel}:{p.stat().st_size}:{fh_hash.hexdigest().lower()}\n")
+    if not entries:
+        return "", 0
+    h = hashlib.sha256()
+    for line in entries:
+        h.update(line.encode("utf-8"))
+    return h.hexdigest().lower(), len(entries)
+
+
+def read_local_runtime_abi_hash(app_dir: Path | None) -> str | None:
+    """Read local `runtime_abi.json` from `app_dir` if present and valid."""
+    if app_dir is None:
+        return None
+    root = Path(app_dir).expanduser().resolve()
+    abi_file = root / RUNTIME_ABI_FILENAME
+    if not abi_file.is_file() or not (root / "_internal").is_dir():
+        return None
+    try:
+        data = json.loads(abi_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    cand = str(data.get("runtime_abi_hash") or "").strip().lower() if isinstance(data, dict) else ""
+    return cand if _HEX64_RE.match(cand) else None
+
+
+def extract_runtime_abi_hash_from_text(text: str | None) -> str | None:
+    """Extract a 64-hex `runtime_abi_hash` marker from SHA256SUMS comments or release body."""
+    if not text:
+        return None
+    m = _RUNTIME_ABI_LINE_RE.search(text)
+    if not m:
+        return None
+    cand = m.group(1).strip().lower()
+    return cand if _HEX64_RE.match(cand) else None
+
+
 def _hashes_for_name(text: str, name: str) -> set[str]:
     """Extract all 64-hex SHA-256 digests associated with ``name`` from GNU sha256sum or Markdown tables."""
     found: set[str] = set()
@@ -453,7 +614,7 @@ def verify_file_sha256(path: Path, expected_sha256: str) -> str:
 
 @dataclass(slots=True)
 class ReleaseInfo:
-    """Parsed metadata of a GitHub Release."""
+    """Parsed metadata of a GitHub Release (supports both Full Portable and Delta AppPatch assets)."""
 
     tag_name: str
     version: str
@@ -466,7 +627,23 @@ class ReleaseInfo:
     portable_zip_size: int = 0
     portable_zip_digest: str | None = None
     portable_zip_sha256: str | None = None
+    patch_zip_name: str | None = None
+    patch_zip_url: str | None = None
+    patch_zip_size: int = 0
+    patch_zip_digest: str | None = None
+    patch_zip_sha256: str | None = None
+    runtime_abi_hash: str | None = None
     sha256_asset_url: str | None = None
+
+
+def can_use_app_patch(release: ReleaseInfo, app_dir: Path | None) -> bool:
+    """Return True iff `release` offers an AppPatch ZIP whose `runtime_abi_hash` matches `app_dir`."""
+    if not release.patch_zip_url or not release.patch_zip_name or not release.runtime_abi_hash:
+        return False
+    local_abi = read_local_runtime_abi_hash(app_dir)
+    if not local_abi:
+        return False
+    return hmac.compare_digest(local_abi.lower(), release.runtime_abi_hash.strip().lower())
 
 
 def resolve_expected_sha256(
@@ -474,18 +651,27 @@ def resolve_expected_sha256(
     *,
     digest_field: str | None = None,
     fetch_text: HttpGetTextFn | None = None,
+    use_patch: bool = False,
 ) -> str:
     """Resolve and cross-check SHA-256 across digest, SHA256SUMS asset, and release body (fail-fast).
 
     Raises ``UpdateIntegrityError`` if the asset name is unsafe, no valid hash is found,
     or multiple sources report conflicting hashes.
     """
-    name = (release.portable_zip_name or "").strip()
+    if use_patch:
+        name = (release.patch_zip_name or "").strip()
+        default_digest = release.patch_zip_digest
+        default_sha = release.patch_zip_sha256
+    else:
+        name = (release.portable_zip_name or "").strip()
+        default_digest = release.portable_zip_digest
+        default_sha = release.portable_zip_sha256
+
     if not _SAFE_ASSET_NAME_RE.match(name):
         raise UpdateIntegrityError(f"Tên gói cập nhật không hợp lệ: {name!r}")
 
     found: dict[str, set[str]] = {}
-    eff_digest = digest_field if digest_field is not None else release.portable_zip_digest
+    eff_digest = digest_field if digest_field is not None else default_digest
     if eff_digest:
         raw_d = eff_digest.strip().lower()
         if raw_d.startswith("sha256:"):
@@ -495,12 +681,12 @@ def resolve_expected_sha256(
         else:
             raise UpdateIntegrityError(f"Trường digest SHA-256 không hợp lệ: {eff_digest!r}")
 
-    if release.portable_zip_sha256:
-        raw_s = release.portable_zip_sha256.strip().lower()
+    if default_sha:
+        raw_s = default_sha.strip().lower()
         if _HEX64_RE.match(raw_s):
             found.setdefault("release_sha256", set()).add(raw_s)
         else:
-            raise UpdateIntegrityError("Trường portable_zip_sha256 không hợp lệ.")
+            raise UpdateIntegrityError("Trường sha256 của gói cập nhật không hợp lệ.")
 
     if release.sha256_asset_url:
         fetcher = fetch_text or _default_http_get_text
@@ -538,6 +724,7 @@ class UpdateCheckResult:
     latest_version: str
     release: ReleaseInfo | None = None
     error_message: str | None = None
+    selected_update_mode: str = "full"  # "patch" (~7 MB delta) or "full" (~174 MB Portable)
 
 
 @dataclass(slots=True)
@@ -1069,9 +1256,10 @@ class GitHubUpdater:
         self,
         *,
         current_version: str = APP_VERSION,
+        app_dir: Path | None = None,
         timeout: int = 15,
     ) -> UpdateCheckResult:
-        """Query GitHub latest release API and compare against `current_version`."""
+        """Query GitHub latest release API, compare version, and detect if fast AppPatch delta applies."""
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
@@ -1104,6 +1292,10 @@ class GitHubUpdater:
         portable_url: str | None = None
         portable_size = 0
         portable_digest: str | None = None
+        patch_name: str | None = None
+        patch_url: str | None = None
+        patch_size = 0
+        patch_digest: str | None = None
         sha_url: str | None = None
 
         for asset in assets:
@@ -1113,7 +1305,12 @@ class GitHubUpdater:
             dl_url = str(asset.get("browser_download_url") or "")
             digest_raw = str(asset.get("digest") or "").strip() or None
             low = aname.lower()
-            if low.endswith(".zip") and "portable" in low:
+            if low.endswith(".zip") and ("apppatch" in low or "_patch" in low):
+                patch_name = aname
+                patch_url = dl_url
+                patch_size = int(asset.get("size") or 0)
+                patch_digest = digest_raw
+            elif low.endswith(".zip") and "portable" in low:
                 portable_name = aname
                 portable_url = dl_url
                 portable_size = int(asset.get("size") or 0)
@@ -1126,17 +1323,29 @@ class GitHubUpdater:
             elif "sha256" in low and low.endswith(".txt"):
                 sha_url = dl_url
 
-        parsed_sha256: str | None = None
-        if portable_digest and portable_digest.lower().startswith("sha256:"):
-            cand = portable_digest[7:].strip().lower()
-            if _HEX64_RE.match(cand):
-                parsed_sha256 = cand
+        def _parse_digest(d_raw: str | None) -> str | None:
+            if d_raw and d_raw.lower().startswith("sha256:"):
+                cand = d_raw[7:].strip().lower()
+                if _HEX64_RE.match(cand):
+                    return cand
+            return None
+
+        parsed_sha256 = _parse_digest(portable_digest)
+        parsed_patch_sha256 = _parse_digest(patch_digest)
+        body_text = str(data.get("body") or "")
+        remote_abi = extract_runtime_abi_hash_from_text(body_text)
+
+        # If release has an AppPatch asset and local install has runtime_abi.json, also check SHA256SUMS header
+        if not remote_abi and patch_url and sha_url and read_local_runtime_abi_hash(app_dir):
+            with contextlib.suppress(Exception):
+                sums_txt = self._http_get_text(sha_url, min(timeout, 15))
+                remote_abi = extract_runtime_abi_hash_from_text(sums_txt)
 
         release = ReleaseInfo(
             tag_name=tag_name or f"v{latest_ver}",
             version=latest_ver,
             title=str(data.get("name") or tag_name or f"v{latest_ver}"),
-            body=str(data.get("body") or ""),
+            body=body_text,
             html_url=str(data.get("html_url") or ""),
             published_at=str(data.get("published_at") or ""),
             portable_zip_name=portable_name,
@@ -1144,21 +1353,35 @@ class GitHubUpdater:
             portable_zip_size=portable_size,
             portable_zip_digest=portable_digest,
             portable_zip_sha256=parsed_sha256,
+            patch_zip_name=patch_name,
+            patch_zip_url=patch_url,
+            patch_zip_size=patch_size,
+            patch_zip_digest=patch_digest,
+            patch_zip_sha256=parsed_patch_sha256,
+            runtime_abi_hash=remote_abi,
             sha256_asset_url=sha_url,
         )
+        selected_mode = "patch" if can_use_app_patch(release, app_dir) else "full"
         return UpdateCheckResult(
             has_update=is_newer_version(tag_name or latest_ver, current_version),
             current_version=current_version,
             latest_version=latest_ver,
             release=release,
+            selected_update_mode=selected_mode,
         )
 
-    def resolve_release_sha256(self, release: ReleaseInfo) -> str:
-        """Resolve and cross-validate expected SHA-256 for ``release`` prior to downloading."""
+    def resolve_release_sha256(
+        self,
+        release: ReleaseInfo,
+        *,
+        use_patch: bool = False,
+    ) -> str:
+        """Resolve and cross-validate expected SHA-256 for ``release`` (Full Portable or Delta AppPatch)."""
         return resolve_expected_sha256(
             release,
-            digest_field=release.portable_zip_digest,
+            digest_field=(release.patch_zip_digest if use_patch else release.portable_zip_digest),
             fetch_text=self._http_get_text,
+            use_patch=use_patch,
         )
 
     def download_release_zip(
@@ -1168,30 +1391,40 @@ class GitHubUpdater:
         *,
         expected_sha256: str | None = None,
         require_sha256: bool = True,
+        use_patch: bool = False,
         progress_cb: Callable[[int, int], None] | None = None,
         timeout: int = 300,
     ) -> Path:
-        """Download the Portable `.zip` asset and verify SHA-256 independently of transport."""
-        if not release.portable_zip_url:
-            raise ValueError("Phiên bản phát hành chưa đính kèm tệp Portable (.zip).")
-        filename = (
-            release.portable_zip_name
-            or f"PDF_Document_Manager_{release.tag_name}_Portable.zip"
-        ).strip()
+        """Download the selected `.zip` asset (Delta AppPatch or Full Portable) and verify SHA-256."""
+        if use_patch:
+            dl_url = release.patch_zip_url
+            filename = (
+                release.patch_zip_name
+                or f"PDF_Document_Manager_{release.tag_name}_AppPatch.zip"
+            ).strip()
+        else:
+            dl_url = release.portable_zip_url
+            filename = (
+                release.portable_zip_name
+                or f"PDF_Document_Manager_{release.tag_name}_Portable.zip"
+            ).strip()
+
+        if not dl_url:
+            raise ValueError(
+                "Phiên bản phát hành chưa đính kèm tệp cập nhật (.zip) phù hợp."
+            )
         if not _SAFE_ASSET_NAME_RE.match(filename):
             raise UpdateIntegrityError(f"Tên tệp phát hành không hợp lệ: {filename!r}")
 
         if not self._custom_download_injected:
-            assert_allowed_update_url(release.portable_zip_url)
+            assert_allowed_update_url(dl_url)
 
         resolved_hash: str | None = expected_sha256
         if require_sha256 and not resolved_hash:
-            resolved_hash = self.resolve_release_sha256(release)
+            resolved_hash = self.resolve_release_sha256(release, use_patch=use_patch)
 
         target = Path(dest_dir).expanduser().resolve() / filename
-        downloaded_path = self._download_fn(
-            release.portable_zip_url, target, progress_cb, timeout
-        )
+        downloaded_path = self._download_fn(dl_url, target, progress_cb, timeout)
         if resolved_hash:
             try:
                 verify_file_sha256(downloaded_path, resolved_hash)
@@ -1209,6 +1442,7 @@ class GitHubUpdater:
         current_pid: int | None = None,
         expected_sha256: str | None = None,
         downloaded_zip_path: Path | None = None,
+        update_mode: str = "auto",
         launch_helper: bool = False,
     ) -> UpdateApplyResult:
         """Verify SHA-256 (anti-TOCTOU), extract into `_update_staging/`, strip `portable_data/`,
@@ -1257,6 +1491,19 @@ class GitHubUpdater:
             else 0
         )
 
+        eff_mode = (update_mode or "auto").strip().lower()
+        if eff_mode not in ("full", "patch"):
+            staged_internal = payload_root / "_internal"
+            has_python_dll = staged_internal.is_dir() and any(
+                staged_internal.glob("python3*.dll")
+            )
+            is_patch_name = "apppatch" in src_zip.name.lower() or "_patch" in src_zip.name.lower()
+            eff_mode = (
+                "patch"
+                if (is_patch_name or ((payload_root / RUNTIME_ABI_FILENAME).is_file() and not has_python_dll))
+                else "full"
+            )
+
         exe_path = resolved_app / exe_name
         manifest_path = staging_dir / "update_manifest.json"
         ps1_path = staging_dir / "apply_update.ps1"
@@ -1267,6 +1514,7 @@ class GitHubUpdater:
             "parent_pid": pid_val,
             "parent_start_filetime": parent_ft,
             "expected_process_name": expected_proc_name,
+            "update_mode": eff_mode,
             "payload_root": str(payload_root),
             "app_dir": str(resolved_app),
             "staging_dir": str(staging_dir),
