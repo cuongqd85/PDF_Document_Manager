@@ -34,6 +34,7 @@ from pdf_doc_manager.application.document_service import (
     DocumentService,
     RenamePreviewItem,
 )
+from pdf_doc_manager.application.duplicate_service import DuplicateService
 from pdf_doc_manager.domain.models import DocumentRecord
 from pdf_doc_manager.ui.labels_vi import (
     PDF_TYPE_LABELS,
@@ -156,6 +157,7 @@ class DocumentsView(QWidget):
     open_rename_recommendation_requested = Signal()
     dismiss_rename_recommendation_requested = Signal()
     export_excel_requested = Signal()
+    open_duplicates_requested = Signal()
     data_loaded = Signal()
 
     def __init__(
@@ -164,9 +166,11 @@ class DocumentsView(QWidget):
         parent: QWidget | None = None,
         *,
         page_cache: LruPdfPageImageCache | None = None,
+        duplicate_service: DuplicateService | None = None,
     ) -> None:
         super().__init__(parent)
         self.doc_service = doc_service
+        self.duplicate_service = duplicate_service or DuplicateService(doc_service.db)
         self._task_slot = UiTaskSlot(self)
         self._page = 1
         self._page_size = self.MAX_PAGE_SIZE
@@ -228,6 +232,10 @@ class DocumentsView(QWidget):
             "Xem trước Tên cũ -> Tên mới và đổi tên tệp theo chuẩn [YYYY-MM-DD]_[LoaiVB]_[SoVB]_[TrichYeu]"
         )
         self.btn_export_excel = QPushButton("📊 Xuất Excel")
+        self.btn_duplicates = QPushButton("🧹 Trùng lặp")
+        self.btn_duplicates.setToolTip(
+            "Phát hiện tệp trùng lặp 100% (SHA-256) và văn bản nghi trùng Số VB + Ngày để đối chiếu và dọn dẹp an toàn"
+        )
         self.btn_delete = QPushButton("Xóa khỏi CSDL")
         self.btn_delete.setProperty("danger", True)
 
@@ -236,6 +244,7 @@ class DocumentsView(QWidget):
             self.btn_requeue_ai,
             self.btn_rename_std,
             self.btn_export_excel,
+            self.btn_duplicates,
             self.btn_delete,
         ):
             self.action_bar_layout.addWidget(b)
@@ -453,6 +462,7 @@ class DocumentsView(QWidget):
         self.model.checked_changed.connect(self._on_checked_count_changed)
         self.btn_rename_std.clicked.connect(self._on_rename_std_clicked)
         self.btn_export_excel.clicked.connect(self.export_excel_requested.emit)
+        self.btn_duplicates.clicked.connect(self.open_duplicates_requested.emit)
         self.btn_delete.clicked.connect(self._on_delete_clicked)
         self.btn_refresh.clicked.connect(self._on_manual_refresh)
         self.btn_apply_filter.clicked.connect(self._on_apply_filters)
@@ -530,6 +540,27 @@ class DocumentsView(QWidget):
 
     def clear_rename_recommendations(self) -> None:
         self.set_rename_recommendations([])
+
+    def set_duplicate_badge_count(self, exact_redundant: int, similar_groups: int = 0) -> None:
+        """Update the toolbar Duplicate Finder button badge with live counts."""
+        exact_n = max(0, int(exact_redundant or 0))
+        sim_n = max(0, int(similar_groups or 0))
+        if exact_n > 0:
+            self.btn_duplicates.setText(f"🧹 Trùng lặp ({exact_n})")
+            self.btn_duplicates.setToolTip(
+                f"Phát hiện {exact_n} tệp trùng y hệt 100% (SHA-256) và {sim_n} nhóm nghi trùng Số VB + Ngày. "
+                "Bấm để đối chiếu PDF và dọn dẹp an toàn vào Thùng rác."
+            )
+        elif sim_n > 0:
+            self.btn_duplicates.setText(f"🧹 Trùng lặp ({sim_n} nghi trùng)")
+            self.btn_duplicates.setToolTip(
+                f"Có {sim_n} nhóm văn bản cùng Số VB + Ngày nhưng khác file. Bấm để xem PDF đối chiếu."
+            )
+        else:
+            self.btn_duplicates.setText("🧹 Trùng lặp")
+            self.btn_duplicates.setToolTip(
+                "Phát hiện tệp trùng lặp 100% (SHA-256) và văn bản nghi trùng Số VB + Ngày để đối chiếu và dọn dẹp an toàn"
+            )
 
     def shutdown_async(self) -> None:
         self._task_slot.shutdown()
@@ -775,6 +806,7 @@ class DocumentsView(QWidget):
             int,
             dict[int, str],
             int,
+            tuple[int, int],
         ]:
             opts = self.doc_service.get_filter_options() if need_opts else None
             rows, total, proj_map = self.doc_service.list_documents(
@@ -794,7 +826,13 @@ class DocumentsView(QWidget):
                     sort_by=req_sort_by,
                     sort_desc=req_sort_desc,
                 )
-            return opts, rows, total, proj_map, final_page
+            dup_scope = (
+                list(req_filter.folder_ids)
+                if req_filter.folder_ids
+                else ([req_filter.folder_id] if req_filter.folder_id is not None else None)
+            )
+            dup_counts = self.duplicate_service.count_redundant_duplicates(dup_scope)
+            return opts, rows, total, proj_map, final_page, dup_counts
 
         def _on_done(
             payload: tuple[
@@ -803,9 +841,10 @@ class DocumentsView(QWidget):
                 int,
                 dict[int, str],
                 int,
+                tuple[int, int],
             ],
         ) -> None:
-            opts, rows, total, proj_map, final_page = payload
+            opts, rows, total, proj_map, final_page, dup_counts = payload
             with suspend_widget_updates(self.table):
                 if opts is not None:
                     self._apply_filter_options_dict(opts)
@@ -821,6 +860,7 @@ class DocumentsView(QWidget):
                 self.lbl_page.setText(f"Trang {final_page} / {total_pages}")
                 self.btn_prev_page.setEnabled(final_page > 1)
                 self.btn_next_page.setEnabled(final_page < total_pages)
+                self.set_duplicate_badge_count(dup_counts[0], dup_counts[1])
             self.data_loaded.emit()
 
         self._task_slot.submit(_work, _on_done)

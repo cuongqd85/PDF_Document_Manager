@@ -693,7 +693,7 @@ def encrypt_config_bundle(
     payload: dict[str, Any],
     master_password: str,
     *,
-    app_version: str = "1.4.3",
+    app_version: str = "1.4.4",
     iterations: int = DEFAULT_ITER,
 ) -> bytes:
     """Serialize & encrypt a portable configuration payload into UTF-8 ``.pdmcfg`` JSON bytes."""

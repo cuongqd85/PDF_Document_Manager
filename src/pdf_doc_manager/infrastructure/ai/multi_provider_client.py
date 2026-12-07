@@ -136,7 +136,7 @@ def fetch_openrouter_free_vision_ids(
         else:
             req = urllib.request.Request(
                 _OPENROUTER_MODELS_URL,
-                headers={"Accept": "application/json", "User-Agent": "PDF-Document-Manager/1.4.3"},
+                headers={"Accept": "application/json", "User-Agent": "PDF-Document-Manager/1.4.4"},
                 method="GET",
             )
             with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:

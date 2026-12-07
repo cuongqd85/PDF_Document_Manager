@@ -63,6 +63,11 @@ from pdf_doc_manager.application.notification_service import (
     get_default_notification_service,
     scan_overdue_sla_notifications,
 )
+from pdf_doc_manager.application.duplicate_service import (
+    DuplicateCleanupResult,
+    DuplicateService,
+    format_bytes_human,
+)
 from pdf_doc_manager.application.review_service import ReviewService
 from pdf_doc_manager.application.search_service import SearchService
 from pdf_doc_manager.application.settings_service import SettingsService
@@ -210,6 +215,7 @@ class MainWindow(QMainWindow):
 
         # Application Services
         self.doc_service = DocumentService(db)
+        self.duplicate_service = DuplicateService(db)
         self.review_service = ReviewService(db)
         self.reference_linker = ReferenceLinker(db)
         self.search_service = SearchService(db)
@@ -516,7 +522,11 @@ class MainWindow(QMainWindow):
         if index == self.IDX_DOCUMENTS:
             from pdf_doc_manager.ui.views.documents_view import DocumentsView
 
-            view = DocumentsView(self.doc_service, page_cache=self.pdf_page_cache)
+            view = DocumentsView(
+                self.doc_service,
+                page_cache=self.pdf_page_cache,
+                duplicate_service=self.duplicate_service,
+            )
             view.document_activated.connect(lambda did: self.open_document_detail(did, 1))
             view.ocr_requested.connect(self._enqueue_ocr_batch)
             view.extract_requested.connect(self._enqueue_extract_batch)
@@ -531,6 +541,7 @@ class MainWindow(QMainWindow):
                 self.dismiss_rename_recommendations
             )
             view.export_excel_requested.connect(self._open_export_excel_dialog)
+            view.open_duplicates_requested.connect(self.open_duplicate_manager_dialog)
             view.set_scope_folder_ids(scope_fids)
             if self._pending_rename_recommendations:
                 view.set_rename_recommendations(self._pending_rename_recommendations)
@@ -1545,6 +1556,31 @@ class MainWindow(QMainWindow):
                 QSystemTrayIcon.MessageIcon.Information,
                 duration_ms,
             )
+
+    def open_duplicate_manager_dialog(self) -> None:
+        """Open the interactive Duplicate File Finder & Safe Cleanup dialog scoped to active project."""
+        from pdf_doc_manager.ui.widgets.duplicate_manager_dialog import DuplicateManagerDialog
+
+        dlg = DuplicateManagerDialog(
+            self.doc_service,
+            self.duplicate_service,
+            folder_ids=list(self._active_folder_scope_ids) or None,
+            page_cache=self.pdf_page_cache,
+            suppress_cb=self.folder_watcher._suppress_path,
+            parent=self,
+        )
+        dlg.cleanup_completed.connect(self._on_duplicates_cleaned)
+        dlg.exec()
+
+    def _on_duplicates_cleaned(self, result: object) -> None:
+        if isinstance(result, DuplicateCleanupResult) and result.removed_count > 0:
+            reclaim = format_bytes_human(result.reclaimed_bytes)
+            self.lbl_status_summary.setText(
+                f"Đã dọn dẹp {result.removed_count} tệp trùng lặp (giải phóng {reclaim})."
+            )
+        if self.IDX_DOCUMENTS in self._instantiated_views:
+            self._instantiated_views[self.IDX_DOCUMENTS].mark_filter_options_dirty()  # type: ignore[attr-defined]
+        self.refresh_all_data()
 
     def open_settings_api_keys(self) -> None:
         """Navigate directly to Settings tab and focus the Gemini API Keys input box."""

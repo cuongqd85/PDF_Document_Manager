@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.3.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.4.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.3"
-RELEASE_TITLE = "PDF Document Manager v1.4.3 (Smart Delta AppPatch Auto-Updater ~20 MB & Option A Naming)"
+TAG_NAME = "v1.4.4"
+RELEASE_TITLE = "PDF Document Manager v1.4.4 (Duplicate Finder & Safe Cleanup + Smart Delta AppPatch)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -80,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.4.3",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.4",
             "Content-Type": content_type,
         }
 
@@ -144,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.3")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.4")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -246,16 +246,20 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.3 (Smart Delta AppPatch Auto-Updater ~20 MB, Compact Option A Naming & Custom Builder)\n\n"
-        "Nâng cấp **Cơ chế Cập nhật Thông minh chỉ tải phần thay đổi (`AppPatch.zip` ~20 MB thay vì 174 MB — giảm ~88% dung lượng tải)**, "
-        "tự động đối chiếu `runtime_abi_hash` và tự dự phòng sang gói `Portable.zip` đầy đủ khi thay đổi thư viện nền.\n\n"
-        "### Các nâng cấp mới trong v1.4.3\n"
-        "1. **Cập nhật nhanh chỉ tải phần thay đổi (`AppPatch.zip` + `runtime_abi_hash` trong `updater.py`, `about_view.py`, `build_windows.ps1`):**\n"
-        "   - Đóng gói riêng gói vá `PDF_Document_Manager_v1.4.3_AppPatch.zip` chỉ gồm 33 tệp ứng dụng thay đổi (`PDFDocumentManager.exe`, `PDFDocumentManagerCLI.exe`, `base_library.zip`, `resources/dictionaries/`, `runtime_abi.json`, tài liệu hướng dẫn) — bỏ qua 1.121 tệp thư viện nền Qt/OpenCV/Tesseract (~393 MB) không đổi.\n"
-        "   - Khi kiểm tra cập nhật từ `v1.4.3` trở đi: nếu `runtime_abi_hash` khớp máy hiện tại, ứng dụng tự tải bản vá nhanh **~20 MB** và thay thế nguyên tử từng tệp ứng dụng (có backup `.pdm-old` + rollback an toàn, tuyệt đối bảo toàn `portable_data/` và `_internal/` DLL). Nếu khác ABI hoặc thiếu tệp nền, tự động fallback về gói `Portable.zip` đầy đủ.\n"
-        "2. **Kế thừa trọn vẹn toàn bộ cải tiến v1.4.2 & v1.4.1 & v1.4.0:**\n"
-        "   - Quy tắc đặt tên gọn **Phương án A (`YYMMDD` + chống lặp Loại VB + ẩn `KhongSo`)** và **Trình tùy biến mẫu tên cá nhân (`CustomNamingBuilderDialog`)**.\n"
-        "   - Giao diện Review 3 cột toàn chiều cao không che chữ, sửa lỗi `TIER1_NON_ADMIN_NATIVE` trên PDF scan ký số VGCA, phân loại chuẩn **Hồ sơ thiết kế (`HSTK`)** & **Bảng tiến độ (`BTD`)**, nhận diện Công văn Ngân hàng/Doanh nghiệp và Zero-Key Free Vision Proxy.\n\n"
+        "## PDF Document Manager v1.4.4 (Duplicate Finder & Safe Cleanup + Smart Delta AppPatch ~20 MB)\n\n"
+        "Bổ sung tính năng **Phát hiện tệp trùng lặp 2 tầng & Đề xuất xóa an toàn (`🧹 Trùng lặp`)** có xem trước PDF đối chiếu trực tiếp, "
+        "bảo vệ cứng tối thiểu 1 bản gốc mỗi nhóm và đưa tệp dư thừa vào **Thùng rác Windows** (hoặc thư mục cách ly `_TrungLap_ChoXoa/`). "
+        "**Đặc biệt:** Người dùng đang ở `v1.4.3` sẽ tự động tải **bản vá nhanh Delta `AppPatch.zip` (~20 MB)** thay vì tải lại toàn bộ 174 MB!\n\n"
+        "### Các nâng cấp mới trong v1.4.4\n"
+        "1. **Phát hiện tệp trùng lặp 2 tầng & Chấm điểm chọn bản gốc (`duplicate_service.py`):**\n"
+        "   - **Tầng 1 — Trùng y hệt 100% (`SHA-256`):** Tự động gom nhóm các tệp có nội dung giống hệt từng byte, tính dung lượng có thể giải phóng (MB) và chấm điểm thông minh chọn **1 bản gốc tốt nhất để GIỮ** (ưu tiên: *Đã duyệt tay > Tên file chuẩn > Trong thư mục lưu trữ `01_..08_` > không nằm trong Inbox/Copy*).\n"
+        "   - **Tầng 2 — Nghi trùng văn bản (Cùng Số hiệu + Ngày ban hành, khác `SHA-256`):** Hiển thị riêng các bản scan mờ vs bản ký số VGCA/PDF chữ gốc để người dùng đối chiếu trực quan (**không tự tích xóa**).\n"
+        "2. **Cửa sổ Dọn dẹp Trùng lặp & Xem trước PDF (`duplicate_manager_dialog.py`, `documents_view.py`):**\n"
+        "   - Nút **`🧹 Trùng lặp (N)`** tích hợp ngay thanh công cụ **Danh mục văn bản** với bộ đếm nhanh theo Dự án đang chọn.\n"
+        "   - Bấm vào từng dòng trùng lặp để xem trước PDF trực tiếp ở khung bên phải, mở thư mục chứa file, chọn 1 trong 3 chế độ xử lý: **Thùng rác Windows (`FOF_ALLOWUNDO`, mặc định — khôi phục được)** / **Thư mục cách ly `_TrungLap_ChoXoa/`** / **Chỉ xóa khỏi CSDL**.\n"
+        "   - **Chốt an toàn cứng:** Tuyệt đối không cho phép xóa sạch toàn bộ bản sao của bất kỳ nhóm nào (luôn bảo vệ ít nhất 1 bản gốc) và tự làm sạch cảnh báo `DUPLICATE_CONTENT` cho bản gốc còn lại sau khi dọn.\n"
+        "3. **Cập nhật siêu nhanh Delta `AppPatch.zip` (~20 MB):**\n"
+        "   - Giữ nguyên `runtime_abi_hash` của `v1.4.3`, giúp máy đang cài `v1.4.3` cập nhật lên `v1.4.4` chỉ tải **~20 MB** (tiết kiệm ~88% băng thông).\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         f"{abi_line}"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
