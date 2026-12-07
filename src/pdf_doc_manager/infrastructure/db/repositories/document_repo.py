@@ -6,10 +6,11 @@ import json
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any
 
-from pdf_doc_manager.constants import TRACKED_FIELD_NAMES
+from pdf_doc_manager.constants import META_NEEDS_REEXTRACT_KEY, TRACKED_FIELD_NAMES
 from pdf_doc_manager.domain.enums import (
     AuditActionType,
     ExtractionMethod,
@@ -18,6 +19,7 @@ from pdf_doc_manager.domain.enums import (
     ReviewStatus,
     TextQualityStatus,
     TextSource,
+    WarningCode,
 )
 from pdf_doc_manager.domain.models import (
     AuditLogEntry,
@@ -287,6 +289,102 @@ class DocumentRepository:
                 (folder_id,),
             ).fetchall()
             return [self._row_to_document(r) for r in rows]
+
+    def list_by_paths(self, file_paths: Iterable[str]) -> list[DocumentRecord]:
+        """Fetch existing documents matching any exact file_path across all watched folders."""
+        unique_paths = list(dict.fromkeys(p for p in file_paths if p))
+        if not unique_paths:
+            return []
+        results: list[DocumentRecord] = []
+        chunk_size = 400
+        with self.db.read_connection() as conn:
+            for start in range(0, len(unique_paths), chunk_size):
+                chunk = unique_paths[start : start + chunk_size]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT * FROM documents WHERE file_path IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                results.extend(self._row_to_document(r) for r in rows)
+        return results
+
+    def repair_self_duplicates(self, file_paths: Iterable[str] | None = None) -> int:
+        """Self-heal rows erroneously flagged as duplicates of themselves (duplicate_of_doc_id = id).
+
+        Clears the impossible self-duplicate marker and flags `_needs_reextract = "1"` if core
+        extracted metadata was wiped so the next extraction pass can recover it cleanly.
+        """
+        path_list = list(dict.fromkeys(p for p in file_paths if p)) if file_paths is not None else None
+        if path_list is not None and not path_list:
+            return 0
+        now = _utc_now_iso()
+        repaired = 0
+        with self.db.transaction() as conn:
+            rows: list[sqlite3.Row] = []
+            if path_list is None:
+                rows = conn.execute(
+                    """
+                    SELECT id, pdf_metadata_json, review_reasons_json,
+                           doc_number, summary, issuer_name
+                    FROM documents
+                    WHERE duplicate_of_doc_id = id
+                    """
+                ).fetchall()
+            else:
+                chunk_size = 400
+                for start in range(0, len(path_list), chunk_size):
+                    chunk = path_list[start : start + chunk_size]
+                    placeholders = ", ".join("?" for _ in chunk)
+                    rows.extend(
+                        conn.execute(
+                            f"""
+                            SELECT id, pdf_metadata_json, review_reasons_json,
+                                   doc_number, summary, issuer_name
+                            FROM documents
+                            WHERE duplicate_of_doc_id = id
+                              AND file_path IN ({placeholders})
+                            """,
+                            chunk,
+                        ).fetchall()
+                    )
+
+            for row in rows:
+                doc_id = int(row["id"])
+                reasons_raw = json.loads(row["review_reasons_json"] or "[]")
+                reasons = [
+                    r for r in reasons_raw if r != WarningCode.DUPLICATE_CONTENT.value
+                ]
+                meta = json.loads(row["pdf_metadata_json"] or "{}")
+                if (
+                    not row["doc_number"]
+                    and not row["summary"]
+                    and not row["issuer_name"]
+                ):
+                    meta[META_NEEDS_REEXTRACT_KEY] = "1"
+                conn.execute(
+                    """
+                    UPDATE documents
+                    SET is_duplicate_content = 0,
+                        duplicate_of_doc_id = NULL,
+                        review_reasons_json = ?,
+                        pdf_metadata_json = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        json.dumps(reasons, ensure_ascii=False),
+                        json.dumps(meta, ensure_ascii=False),
+                        now,
+                        doc_id,
+                    ),
+                )
+                repaired += 1
+        if repaired:
+            logger.info(
+                "Đã tự động khắc phục %d bản ghi tự trùng lặp (duplicate_of_doc_id = id).",
+                repaired,
+            )
+        return repaired
 
     def get_pages(self, document_id: int) -> list[PageContent]:
         with self.db.read_connection() as conn:
@@ -867,6 +965,72 @@ class DocumentRepository:
                 WHERE id = ?
                 """,
                 params,
+            )
+
+    def reassign_folder_many(
+        self,
+        items: list[tuple[int, int, str, str, FileSyncState]],
+    ) -> None:
+        """Re-assign folder ownership and sync state without touching extracted metadata/OCR/pages."""
+        if not items:
+            return
+        now = _utc_now_iso()
+        params = [
+            (
+                int(folder_id),
+                folder_path,
+                relative_path,
+                sync_state.value,
+                now,
+                now,
+                int(doc_id),
+            )
+            for doc_id, folder_id, folder_path, relative_path, sync_state in items
+        ]
+        with self.db.transaction() as conn:
+            conn.executemany(
+                """
+                UPDATE documents
+                SET folder_id = ?, folder_path = ?, relative_path = ?,
+                    file_sync_state = ?, last_scanned_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                params,
+            )
+
+    def update_fingerprint_and_folder(
+        self,
+        document_id: int,
+        *,
+        folder_id: int,
+        folder_path: str,
+        relative_path: str,
+        file_size: int,
+        mtime_ns: int,
+        sync_state: FileSyncState = FileSyncState.READY,
+    ) -> None:
+        """Update file size/mtime and folder ownership when SHA-256 is unchanged, preserving all metadata."""
+        now = _utc_now_iso()
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE documents
+                SET folder_id = ?, folder_path = ?, relative_path = ?,
+                    file_size = ?, mtime_ns = ?, file_sync_state = ?,
+                    last_scanned_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    int(folder_id),
+                    folder_path,
+                    relative_path,
+                    int(file_size),
+                    int(mtime_ns),
+                    sync_state.value,
+                    now,
+                    now,
+                    int(document_id),
+                ),
             )
 
     def sync_fts_document(self, document_id: int) -> None:

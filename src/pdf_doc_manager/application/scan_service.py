@@ -168,6 +168,7 @@ class ScanService:
         chunk_size = max(1, int(batch_commit_size))
         pending_job_items: list[ScanJobItemRecord] = []
         pending_touch_ids: list[int] = []
+        pending_reassigns: list[tuple[int, int, str, str, FileSyncState]] = []
         pending_upserts: list[tuple[DocumentRecord, list[PageContent] | None]] = []
         pending_sha256s: set[str] = set()
 
@@ -185,6 +186,9 @@ class ScanService:
             if pending_touch_ids:
                 self.doc_repo.touch_scanned_many(pending_touch_ids, FileSyncState.READY)
                 pending_touch_ids.clear()
+            if pending_reassigns:
+                self.doc_repo.reassign_folder_many(pending_reassigns)
+                pending_reassigns.clear()
             if pending_job_items:
                 self.job_repo.add_items_and_update_job(pending_job_items, job)
                 pending_job_items.clear()
@@ -198,9 +202,16 @@ class ScanService:
             self.job_repo.update_job(job)
 
             discovered_paths = {str(entry.file_path) for entry in entries}
+            self.doc_repo.repair_self_duplicates(discovered_paths)
             existing_by_path: dict[str, DocumentRecord] = {
                 d.file_path: d for d in self.doc_repo.list_by_folder(folder.id)
             }
+            cross_folder_paths = [
+                p for p in discovered_paths if p not in existing_by_path
+            ]
+            if cross_folder_paths:
+                for doc in self.doc_repo.list_by_paths(cross_folder_paths):
+                    existing_by_path[doc.file_path] = doc
             prehashed_sha256: dict[str, str] = {}
             if len(entries) >= 6 and not is_network_or_cloud_stream_path(root_path):
                 hash_targets = [
@@ -282,6 +293,7 @@ class ScanService:
                     force_rescan=force_rescan,
                     existing_by_path=existing_by_path,
                     pending_touch_ids=pending_touch_ids,
+                    pending_reassigns=pending_reassigns,
                     pending_upserts=pending_upserts,
                     pending_sha256s=pending_sha256s,
                     flush_upserts_cb=_flush_upserts,
@@ -394,6 +406,25 @@ class ScanService:
 
         if existing is not None:
             if existing.id is not None:
+                if (
+                    existing.folder_id != folder.id
+                    or existing.folder_path != folder.path
+                    or existing.relative_path != entry.relative_path
+                ):
+                    self.doc_repo.reassign_folder_many(
+                        [
+                            (
+                                existing.id,
+                                folder.id,
+                                folder.path,
+                                entry.relative_path,
+                                entry.sync_state,
+                            )
+                        ]
+                    )
+                    existing.folder_id = folder.id
+                    existing.folder_path = folder.path
+                    existing.relative_path = entry.relative_path
                 self.doc_repo.update_sync_state(
                     existing.id,
                     entry.sync_state,
@@ -447,6 +478,7 @@ class ScanService:
         force_rescan: bool,
         existing_by_path: dict[str, DocumentRecord] | None = None,
         pending_touch_ids: list[int] | None = None,
+        pending_reassigns: list[tuple[int, int, str, str, FileSyncState]] | None = None,
         pending_upserts: list[tuple[DocumentRecord, list[PageContent] | None]] | None = None,
         pending_sha256s: set[str] | None = None,
         flush_upserts_cb: object | None = None,
@@ -484,7 +516,27 @@ class ScanService:
             and existing.sha256
         ):
             if existing.id is not None:
-                if pending_touch_ids is not None:
+                needs_reassign = (
+                    existing.folder_id != folder.id
+                    or existing.folder_path != folder.path
+                    or existing.relative_path != entry.relative_path
+                )
+                if needs_reassign:
+                    reassign_item = (
+                        existing.id,
+                        folder.id,
+                        folder.path,
+                        entry.relative_path,
+                        FileSyncState.READY,
+                    )
+                    if pending_reassigns is not None:
+                        pending_reassigns.append(reassign_item)
+                    else:
+                        self.doc_repo.reassign_folder_many([reassign_item])
+                    existing.folder_id = folder.id
+                    existing.folder_path = folder.path
+                    existing.relative_path = entry.relative_path
+                elif pending_touch_ids is not None:
                     pending_touch_ids.append(existing.id)
                 else:
                     self.doc_repo.touch_scanned(existing.id, FileSyncState.READY)
@@ -526,11 +578,25 @@ class ScanService:
             and existing.sha256 == sha256
             and existing.content_extracted_at is not None
         ):
+            existing.folder_id = folder.id
+            existing.folder_path = folder.path
+            existing.relative_path = entry.relative_path
             existing.file_size = entry.file_size
             existing.mtime_ns = entry.mtime_ns
             existing.file_sync_state = FileSyncState.READY
             existing.last_scanned_at = _utc_now_iso()
-            self.doc_repo.upsert_document(existing, sync_fts=not defer_fts_sync)
+            if existing.id is not None:
+                self.doc_repo.update_fingerprint_and_folder(
+                    existing.id,
+                    folder_id=folder.id,
+                    folder_path=folder.path,
+                    relative_path=entry.relative_path,
+                    file_size=entry.file_size,
+                    mtime_ns=entry.mtime_ns,
+                    sync_state=FileSyncState.READY,
+                )
+            else:
+                self.doc_repo.upsert_document(existing, sync_fts=not defer_fts_sync)
             return ScanJobItemRecord(
                 job_id=job_id,
                 file_path=path_str,
@@ -580,7 +646,9 @@ class ScanService:
                 (
                     m
                     for m in sha_matches
-                    if not m.is_duplicate_content and Path(m.file_path).exists()
+                    if not m.is_duplicate_content
+                    and m.file_path != path_str
+                    and Path(m.file_path).exists()
                 ),
                 None,
             )

@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.4.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.5.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.4"
-RELEASE_TITLE = "PDF Document Manager v1.4.4 (Duplicate Finder & Safe Cleanup + Smart Delta AppPatch)"
+TAG_NAME = "v1.4.5"
+RELEASE_TITLE = "PDF Document Manager v1.4.5 (Safe Parent-Child Folder Incremental Scan + Self-Duplicate Auto-Repair)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -80,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.4.4",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.5",
             "Content-Type": content_type,
         }
 
@@ -144,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.4")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.5")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -246,20 +246,20 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.4 (Duplicate Finder & Safe Cleanup + Smart Delta AppPatch ~20 MB)\n\n"
-        "Bổ sung tính năng **Phát hiện tệp trùng lặp 2 tầng & Đề xuất xóa an toàn (`🧹 Trùng lặp`)** có xem trước PDF đối chiếu trực tiếp, "
-        "bảo vệ cứng tối thiểu 1 bản gốc mỗi nhóm và đưa tệp dư thừa vào **Thùng rác Windows** (hoặc thư mục cách ly `_TrungLap_ChoXoa/`). "
-        "**Đặc biệt:** Người dùng đang ở `v1.4.3` sẽ tự động tải **bản vá nhanh Delta `AppPatch.zip` (~20 MB)** thay vì tải lại toàn bộ 174 MB!\n\n"
-        "### Các nâng cấp mới trong v1.4.4\n"
-        "1. **Phát hiện tệp trùng lặp 2 tầng & Chấm điểm chọn bản gốc (`duplicate_service.py`):**\n"
-        "   - **Tầng 1 — Trùng y hệt 100% (`SHA-256`):** Tự động gom nhóm các tệp có nội dung giống hệt từng byte, tính dung lượng có thể giải phóng (MB) và chấm điểm thông minh chọn **1 bản gốc tốt nhất để GIỮ** (ưu tiên: *Đã duyệt tay > Tên file chuẩn > Trong thư mục lưu trữ `01_..08_` > không nằm trong Inbox/Copy*).\n"
-        "   - **Tầng 2 — Nghi trùng văn bản (Cùng Số hiệu + Ngày ban hành, khác `SHA-256`):** Hiển thị riêng các bản scan mờ vs bản ký số VGCA/PDF chữ gốc để người dùng đối chiếu trực quan (**không tự tích xóa**).\n"
-        "2. **Cửa sổ Dọn dẹp Trùng lặp & Xem trước PDF (`duplicate_manager_dialog.py`, `documents_view.py`):**\n"
-        "   - Nút **`🧹 Trùng lặp (N)`** tích hợp ngay thanh công cụ **Danh mục văn bản** với bộ đếm nhanh theo Dự án đang chọn.\n"
-        "   - Bấm vào từng dòng trùng lặp để xem trước PDF trực tiếp ở khung bên phải, mở thư mục chứa file, chọn 1 trong 3 chế độ xử lý: **Thùng rác Windows (`FOF_ALLOWUNDO`, mặc định — khôi phục được)** / **Thư mục cách ly `_TrungLap_ChoXoa/`** / **Chỉ xóa khỏi CSDL**.\n"
-        "   - **Chốt an toàn cứng:** Tuyệt đối không cho phép xóa sạch toàn bộ bản sao của bất kỳ nhóm nào (luôn bảo vệ ít nhất 1 bản gốc) và tự làm sạch cảnh báo `DUPLICATE_CONTENT` cho bản gốc còn lại sau khi dọn.\n"
+        "## PDF Document Manager v1.4.5 (Safe Parent-Child Folder Incremental Scan + Self-Duplicate Auto-Repair)\n\n"
+        "Bản vá quan trọng khắc phục triệt để lỗi quét chồng chéo giữa **thư mục con** và **thư mục mẹ**: "
+        "khi bạn đã quét/trích xuất xong thư mục con rồi sau đó thêm và quét lại thư mục mẹ, toàn bộ file đã xử lý trong thư mục con "
+        "sẽ được **bỏ qua ngay lập tức (0 tính lại SHA-256, 0 OCR lại, 0 gọi lại AI)**, giữ nguyên 100% metadata và không bao giờ bị gắn nhầm cờ tự trùng lặp (`DUPLICATE_CONTENT`).\n\n"
+        "### Các nâng cấp & sửa lỗi trong v1.4.5\n"
+        "1. **Nhận diện tài liệu đã lập chỉ mục xuyên thư mục cha–con (`scan_service.py`, `document_repo.py`):**\n"
+        "   - Bổ sung truy vấn theo lô `list_by_paths()` cho toàn bộ đường dẫn phát hiện trong cây thư mục, giúp `ScanService` nhận biết ngay các tệp đã quét ở thư mục con (hoặc thư mục chồng chéo) ngay cả khi khác `folder_id`.\n"
+        "   - Khi quét thư mục mẹ ở chế độ Incremental, tệp không đổi trong thư mục con được **bỏ qua (SKIPPED)** ở cả bước quét lẫn bước trích xuất/OCR/AI, đồng thời chuyển gọn quyền sở hữu `folder_id`/`relative_path` bằng `reassign_folder_many()` mà **không đụng tới metadata, OCR, pages hay FTS5**.\n"
+        "   - Cập nhật riêng fingerprint (`update_fingerprint_and_folder`) khi Google Drive chạm `mtime_ns` nhưng `SHA-256` không đổi.\n"
+        "2. **Chống tự đánh dấu trùng lặp & Tự động khắc phục dữ liệu cũ (`repair_self_duplicates`):**\n"
+        "   - Thêm chốt bảo vệ `m.file_path != path_str` trong bước kiểm tra trùng nội dung `SHA-256` để tuyệt đối không bao giờ xảy ra trạng thái bản ghi tự trỏ `duplicate_of_doc_id = id`.\n"
+        "   - Tự động phát hiện và làm sạch các bản ghi bị ảnh hưởng từ phiên bản trước (`duplicate_of_doc_id = id`), gỡ cảnh báo `DUPLICATE_CONTENT` sai và gắn cờ trích xuất lại nếu metadata bị xóa trắng.\n"
         "3. **Cập nhật siêu nhanh Delta `AppPatch.zip` (~20 MB):**\n"
-        "   - Giữ nguyên `runtime_abi_hash` của `v1.4.3`, giúp máy đang cài `v1.4.3` cập nhật lên `v1.4.4` chỉ tải **~20 MB** (tiết kiệm ~88% băng thông).\n\n"
+        "   - Giữ nguyên `runtime_abi_hash` của `v1.4.3`/`v1.4.4`, giúp máy đang cài tự động nâng cấp lên `v1.4.5` chỉ với gói vá ~20 MB.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         f"{abi_line}"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
@@ -270,7 +270,7 @@ def build_release_notes(
         "```powershell\n"
         f"Get-FileHash .\\{portable_zip.name} -Algorithm SHA256\n"
         "```\n\n"
-        "*Kiểm thử tự động: **100% PASS (0 failed / 0 QA defects)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, `providers = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
+        "*Kiểm thử tự động: **100% PASS (357 passed, 0 failed / 0 QA defects)**. `portable_data/config.json` sạch hoàn toàn (`api_keys = []`, `providers = []`, 0 tệp CSDL/dữ liệu cá nhân).*\n"
     )
 
 
@@ -402,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Zero-Key Free Vision Proxy, Weighted Striping & Portable DPAPI",
+            "message": f"Release {TAG_NAME}: Safe Parent-Child Folder Incremental Scan & Self-Duplicate Auto-Repair",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:
