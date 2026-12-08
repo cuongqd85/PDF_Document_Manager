@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import os
 from pathlib import Path
 
 from pdf_doc_manager.domain.enums import FileSyncState
@@ -14,7 +16,18 @@ from pdf_doc_manager.infrastructure.db.repositories import (
     JobRepository,
     ProjectRepository,
 )
+from pdf_doc_manager.infrastructure.watcher.scanner import FolderScanner
 from pdf_doc_manager.infrastructure.watcher.win_fs_utils import detect_google_drive_path
+
+
+@dataclass(slots=True)
+class RedundantSubfolderCandidate:
+    """A watched subfolder that lies strictly inside an already-active parent WatchedFolder."""
+
+    child: WatchedFolder
+    parent: WatchedFolder
+    child_doc_count: int = 0
+    same_project: bool = True
 
 
 @dataclass(slots=True)
@@ -273,3 +286,146 @@ class FolderService:
 
     def list_recent_jobs(self, limit: int = 30) -> list[ScanJobRecord]:
         return self.job_repo.list_jobs(limit=limit)
+
+    @staticmethod
+    def _norm_dir(path_str: str) -> str:
+        return os.path.normcase(os.path.abspath(str(path_str))).rstrip("\\/")
+
+    def find_redundant_subfolders(
+        self,
+        *,
+        parent_folder_id: int | None = None,
+        include_different_project: bool = True,
+    ) -> list[RedundantSubfolderCandidate]:
+        """Find watched subfolders that are strictly contained inside an active parent watched folder.
+
+        When the user intentionally watches only separate sibling subfolders (NO parent folder added)
+        to skip unwanted folders, this returns an empty list so selective scanning is preserved.
+        """
+        folders = self.folder_repo.list_all()
+        active_parents = [f for f in folders if f.id is not None and f.is_active and f.path]
+        if not active_parents:
+            return []
+
+        norm_by_id = {int(f.id): self._norm_dir(f.path) for f in folders if f.id is not None and f.path}
+        # Sort active parents outermost (shortest path) -> deepest
+        sorted_parents = sorted(active_parents, key=lambda f: len(norm_by_id[int(f.id)]))  # type: ignore[arg-type]
+
+        candidates: list[RedundantSubfolderCandidate] = []
+        for child in folders:
+            if child.id is None or not child.path:
+                continue
+            c_norm = norm_by_id[int(child.id)]
+            owner_parent: WatchedFolder | None = None
+            for cand_parent in sorted_parents:
+                assert cand_parent.id is not None
+                if int(cand_parent.id) == int(child.id):
+                    continue
+                p_norm = norm_by_id[int(cand_parent.id)]
+                if not c_norm.startswith(p_norm + os.sep):
+                    continue
+                # Respect parent exclude_patterns: if parent explicitly excludes this child dir, keep child independent
+                if cand_parent.exclude_patterns:
+                    try:
+                        rel_dir = str(Path(child.path).relative_to(Path(cand_parent.path)))
+                    except ValueError:
+                        rel_dir = Path(child.path).name
+                    if FolderScanner._matches_exclude(
+                        Path(child.path).name, rel_dir, list(cand_parent.exclude_patterns)
+                    ):
+                        continue
+                owner_parent = cand_parent
+                break
+            if owner_parent is None or owner_parent.id is None:
+                continue
+            if parent_folder_id is not None and int(owner_parent.id) != int(parent_folder_id):
+                continue
+            child_docs = self.doc_repo.list_by_folder(int(child.id))
+            same_proj = child.unified_project_key == owner_parent.unified_project_key
+            if not include_different_project and not same_proj and len(child_docs) > 0:
+                continue
+            candidates.append(
+                RedundantSubfolderCandidate(
+                    child=child,
+                    parent=owner_parent,
+                    child_doc_count=len(child_docs),
+                    same_project=same_proj,
+                )
+            )
+        return candidates
+
+    def merge_subfolder_into_parent(self, child_folder_id: int, parent_folder_id: int) -> int:
+        """Merge `child_folder_id` into `parent_folder_id` atomically without rescanning or losing metadata.
+
+        Reassigns all documents (updating `folder_id`, `folder_path`, `relative_path`), scan jobs,
+        project notifications, and deferred AI queue rows, then removes the redundant child folder row.
+        Returns the number of reassigned documents.
+        """
+        if int(child_folder_id) == int(parent_folder_id):
+            return 0
+        child = self.folder_repo.get_by_id(int(child_folder_id))
+        parent = self.folder_repo.get_by_id(int(parent_folder_id))
+        if child is None or parent is None:
+            raise KeyError("Không tìm thấy thư mục con hoặc thư mục mẹ để gộp.")
+
+        parent_root = Path(parent.path)
+        now = datetime.now(timezone.utc).isoformat()
+        moved_docs = 0
+        with self.db.transaction() as conn:
+            doc_rows = conn.execute(
+                "SELECT id, file_path, file_name FROM documents WHERE folder_id = ?",
+                (int(child_folder_id),),
+            ).fetchall()
+            for row in doc_rows:
+                fpath = Path(str(row["file_path"]))
+                try:
+                    rel_path = str(fpath.relative_to(parent_root))
+                except ValueError:
+                    rel_path = str(row["file_name"])
+                conn.execute(
+                    """
+                    UPDATE documents
+                    SET folder_id = ?, folder_path = ?, relative_path = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (int(parent_folder_id), parent.path, rel_path, now, int(row["id"])),
+                )
+                moved_docs += 1
+
+            # Reassign related history/queue rows cleanly before deleting child folder
+            for tbl in ("scan_jobs", "project_notifications", "ai_deferred_queue"):
+                try:
+                    conn.execute(
+                        f"UPDATE {tbl} SET folder_id = ? WHERE folder_id = ?",
+                        (int(parent_folder_id), int(child_folder_id)),
+                    )
+                except Exception:
+                    pass
+            conn.execute(
+                "DELETE FROM watched_folders WHERE id = ?",
+                (int(child_folder_id),),
+            )
+        return moved_docs
+
+    def merge_redundant_subfolders(
+        self,
+        *,
+        parent_folder_id: int | None = None,
+        include_different_project: bool = True,
+    ) -> tuple[int, int]:
+        """Merge all detected redundant subfolders into their owning active parent folders.
+
+        Returns `(merged_folder_count, reassigned_doc_count)`.
+        """
+        candidates = self.find_redundant_subfolders(
+            parent_folder_id=parent_folder_id,
+            include_different_project=include_different_project,
+        )
+        merged_folders = 0
+        moved_docs = 0
+        for cand in candidates:
+            if cand.child.id is None or cand.parent.id is None:
+                continue
+            moved_docs += self.merge_subfolder_into_parent(int(cand.child.id), int(cand.parent.id))
+            merged_folders += 1
+        return merged_folders, moved_docs

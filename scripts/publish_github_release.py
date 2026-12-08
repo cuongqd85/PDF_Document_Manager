@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.12.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.13.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.12"
-RELEASE_TITLE = "PDF Document Manager v1.4.12 (Tray RAM trim, SQLite VACUUM & auto-dismiss handled popup alerts)"
+TAG_NAME = "v1.4.13"
+RELEASE_TITLE = "PDF Document Manager v1.4.13 (Fix watcher bogus subfolder creation + smart subfolder merge)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -247,7 +247,12 @@ def build_release_notes(
     )
     return (
         "## PDF Document Manager v1.4.9 (New-document popup: info + PDF preview + rename proposal)\n\n"
-        "**Mới trong v1.4.12:**\n"
+        "**Mới trong v1.4.13:**\n"
+        "- **Vá lỗi bộ giám sát tự tạo dòng thư mục con rác:** Khi có văn bản PDF mới rơi vào thư mục con sâu bên trong thư mục dự án đang theo dõi, `FolderWatcherService` nay tự tìm đúng **thư mục gốc đang sở hữu** và chỉ nạp đúng **1 file mới đó** (`ScanService.index_single_file`), không bao giờ tự đẻ thêm dòng thư mục con mới hay kéo file ra khỏi dự án chính.\n"
+        "- **Nút `🔗 Gộp thư mục con` thông minh trong tab Thư mục quét:**\n"
+        "  - Khi **đã có thư mục mẹ đang bật**, phát hiện và gộp gọn các thư mục con dư thừa (cả thư mục rỗng 0 tệp lẫn thư mục con bị tách nhầm trước đây) về thư mục mẹ chỉ trong 1 cú bấm — **không quét lại, không mất dữ liệu hay chỉnh sửa**, đồng thời tự gợi ý gộp khi thêm thư mục mẹ bao trùm thư mục con cũ.\n"
+        "  - **Tôn trọng ngoại lệ quét chọn lọc:** Nếu người dùng chỉ thêm riêng từng thư mục con (không thêm thư mục mẹ để bỏ qua các thư mục không cần quét), phần mềm luôn giữ nguyên độc lập và không gộp.\n\n"
+        "**Từ v1.4.12:**\n"
         "- **Tự động giải phóng RAM khi chạy ngầm dưới khay hệ thống (Tray):** Khi thu nhỏ / ẩn ứng dụng xuống khay hệ thống, phần mềm tự xả cache ảnh preview PDF, gọi SQLite `PRAGMA shrink_memory` + `wal_checkpoint(PASSIVE)`, `gc.collect()` và thu gọn working set Windows giúp treo nền siêu nhẹ.\n"
         "- **Nút `🧹 Nén gọn CSDL (VACUUM)` trong Cài đặt:** Thu hồi dung lượng thừa trong `pdf_doc_manager.db` an toàn (quiesce luồng đọc + `WAL TRUNCATE` + `VACUUM` + `PRAGMA optimize`), hiển thị rõ dung lượng trước/sau và số MB đã giải phóng.\n"
         "- **Tự động xóa thông báo trên giao diện chính sau khi xử lý trong cửa sổ Văn bản mới:** Khi bấm *Đổi tên theo đề xuất* hoặc *Giữ tên gốc* trong popup văn bản mới, phần mềm tự gỡ văn bản đó khỏi banner Kiến nghị đổi tên (cả thanh chính lẫn Danh mục), giảm bộ đếm `🔔 Thông báo (N)` và đánh dấu đã đọc trong CSDL.\n\n"
@@ -429,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Tray RAM trim, SQLite VACUUM button & auto-dismiss handled popup notifications",
+            "message": f"Release {TAG_NAME}: Fix watcher bogus subfolder creation + smart parent-child subfolder merge",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

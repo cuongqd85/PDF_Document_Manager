@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,6 +83,127 @@ class ScanService:
         self.doc_repo = DocumentRepository(db)
         self.job_repo = JobRepository(db)
         self.audit_repo = AuditRepository(db)
+
+    @staticmethod
+    def _is_strict_subpath(child: Path, parent: Path) -> bool:
+        """Return True if `child` lies inside `parent` (strictly or equal), case-insensitive on Windows."""
+        c_norm = os.path.normcase(os.path.abspath(str(child))).rstrip("\\/")
+        p_norm = os.path.normcase(os.path.abspath(str(parent))).rstrip("\\/")
+        if c_norm == p_norm:
+            return True
+        return c_norm.startswith(p_norm + os.sep)
+
+    def find_owning_watched_folder(self, file_path: Path) -> WatchedFolder | None:
+        """Resolve the existing WatchedFolder that owns `file_path` (never creating bogus subfolder entries).
+
+        Preference rules:
+        1. Active watched folders containing `file_path` take priority over inactive ones.
+        2. When both a parent root and a child subfolder match and belong to the SAME project
+           (or the child is redundant under the parent), prefer the parent root so documents
+           stay consolidated under the main project folder.
+        3. If a deeper child subfolder explicitly belongs to a DIFFERENT project name, honor it.
+        """
+        resolved_dir = file_path.expanduser().resolve().parent
+        all_folders = self.folder_repo.list_all()
+        matches: list[WatchedFolder] = []
+        for fld in all_folders:
+            if not fld.path:
+                continue
+            try:
+                if self._is_strict_subpath(resolved_dir, Path(fld.path)):
+                    matches.append(fld)
+            except OSError:
+                continue
+        if not matches:
+            return None
+
+        active = [f for f in matches if f.is_active]
+        pool = active or matches
+        # Sort outermost (shortest path) -> deepest (longest path)
+        pool.sort(key=lambda f: len(os.path.normcase(os.path.abspath(f.path)).rstrip("\\/")))
+        outermost = pool[0]
+        deepest = pool[-1]
+        if (
+            deepest.id != outermost.id
+            and deepest.unified_project_key != outermost.unified_project_key
+        ):
+            return deepest
+        return outermost
+
+    def index_single_file(
+        self,
+        file_path: Path,
+        *,
+        folder: WatchedFolder | None = None,
+        force_rescan: bool = False,
+    ) -> DocumentRecord | None:
+        """Index or update ONE PDF file inside its owning WatchedFolder without scanning siblings.
+
+        Prevents FolderWatcherService from auto-registering bogus subfolder entries (e.g. `Giai ngan`)
+        when a new file drops into a nested directory of an already-watched parent folder.
+        """
+        resolved_file = normalize_scan_root(file_path.expanduser().resolve())
+        if not resolved_file.is_file() or resolved_file.suffix.lower() != ".pdf":
+            return None
+
+        owner = folder or self.find_owning_watched_folder(resolved_file)
+        if owner is None:
+            parent_dir = normalize_scan_root(resolved_file.parent)
+            owner = self.folder_repo.ensure_folder(
+                WatchedFolder(
+                    path=str(parent_dir),
+                    display_name=parent_dir.name or str(parent_dir),
+                    is_google_drive=detect_google_drive_path(parent_dir),
+                )
+            )
+        if owner.id is None:
+            owner = self.folder_repo.ensure_folder(owner)
+        assert owner.id is not None
+
+        root_path = normalize_scan_root(Path(owner.path))
+        try:
+            rel_path = str(resolved_file.relative_to(root_path))
+        except ValueError:
+            rel_path = resolved_file.name
+
+        patterns = list(owner.exclude_patterns or [])
+        if patterns and self.scanner._matches_exclude(resolved_file.name, rel_path, patterns):
+            return None
+
+        is_cloud = is_network_or_cloud_stream_path(root_path)
+        sync_state, size, mtime_ns, detail = self.scanner.readiness_checker.classify(
+            resolved_file,
+            debounce_tracker=self.scanner.debounce_tracker,
+            probe_read=not is_cloud,
+        )
+        entry = FileDiscoveryEntry(
+            file_path=resolved_file,
+            relative_path=rel_path,
+            file_name=resolved_file.name,
+            sync_state=sync_state,
+            file_size=size,
+            mtime_ns=mtime_ns,
+            error_message=detail,
+        )
+        path_str = str(resolved_file)
+        existing_map: dict[str, DocumentRecord] = {}
+        existing_doc = self.doc_repo.get_by_path(path_str)
+        if existing_doc is not None:
+            existing_map[path_str] = existing_doc
+
+        self._process_entry(
+            job_id=0,
+            folder=owner,
+            entry=entry,
+            discovered_paths={path_str},
+            force_rescan=force_rescan,
+            existing_by_path=existing_map,
+            defer_fts_sync=False,
+        )
+        indexed = self.doc_repo.get_by_path(path_str)
+        if indexed is not None and indexed.id is not None:
+            self.doc_repo.sync_fts_document(int(indexed.id))
+        return indexed
 
     def scan_folder_path(
         self,

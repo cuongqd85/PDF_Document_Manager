@@ -91,7 +91,7 @@ def _init_db_and_cfg(base_dir: Path) -> tuple[DatabaseManager, AppConfig]:
 
 
 def test_v131_gemini_flash_lite_latest_default_routing_and_fallbacks() -> None:
-    assert APP_VERSION == "1.4.12"
+    assert APP_VERSION == "1.4.13"
     assert DEFAULT_GEMINI_MODEL == "gemini-flash-lite-latest"
     assert FAST_SCAN_GEMINI_MODELS[:3] == (
         "gemini-flash-lite-latest",
@@ -339,12 +339,12 @@ def test_v131_zero_toolbar_truncation_and_table_headers_at_1280x720(
         win.show()
         _pump(app)
 
-        # 1. ScanFoldersView (FoldersView): all 8 action buttons visible & zero horizontal clipping
+        # 1. ScanFoldersView (FoldersView): all action buttons visible & zero horizontal clipping
         win.navigate_to(MainWindow.IDX_FOLDERS)
         _pump(app)
         fv = win.folders_view
         assert fv.width() <= win.stack.width()
-        assert len(fv._action_buttons) == 8
+        assert len(fv._action_buttons) == 9
         for btn in fv._action_buttons:
             assert btn.isVisible() is True
             assert btn.width() >= btn.sizeHint().width(), (

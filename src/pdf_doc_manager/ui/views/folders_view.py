@@ -33,6 +33,7 @@ from pdf_doc_manager.application.folder_service import (
     ConsolidatedProjectSummary,
     FolderService,
     FolderSummary,
+    RedundantSubfolderCandidate,
 )
 from pdf_doc_manager.domain.enums import FileSyncState
 from pdf_doc_manager.domain.models import (
@@ -248,12 +249,18 @@ class FoldersView(QWidget):
             "Gán thư mục vào Dự án có sẵn hoặc tạo Dự án mới & bật/tắt thông báo Mới / Hỏa tốc / Quá hạn SLA"
         )
         self.btn_toggle_active = QPushButton("Bật/tắt theo dõi")
+        self.btn_merge_subfolders = QPushButton("🔗 Gộp thư mục con")
+        self.btn_merge_subfolders.setToolTip(
+            "Gộp các thư mục con nằm bên trong thư mục mẹ đã quét vào thư mục mẹ (không quét lại, không mất dữ liệu).\n"
+            "Giữ nguyên các thư mục con nếu anh đang quét riêng mà không thêm thư mục mẹ."
+        )
         self.btn_remove = QPushButton("Xóa khỏi theo dõi")
         for w in (
             lbl_row1,
             self.btn_add,
             self.btn_edit_project,
             self.btn_toggle_active,
+            self.btn_merge_subfolders,
             self.btn_remove,
         ):
             self.toolbar_row1_layout.addWidget(w)
@@ -284,6 +291,7 @@ class FoldersView(QWidget):
             self.btn_add,
             self.btn_edit_project,
             self.btn_toggle_active,
+            self.btn_merge_subfolders,
             self.btn_remove,
             self.btn_scan_inc,
             self.btn_scan_full,
@@ -402,6 +410,7 @@ class FoldersView(QWidget):
         self.tbl_folders.doubleClicked.connect(lambda _idx: self.edit_selected_folder_project())
         self.btn_remove.clicked.connect(self._remove_selected)
         self.btn_toggle_active.clicked.connect(self._toggle_selected)
+        self.btn_merge_subfolders.clicked.connect(self.prompt_merge_redundant_subfolders)
         self.btn_scan_inc.clicked.connect(lambda: self._emit_scan(False))
         self.btn_scan_full.clicked.connect(lambda: self._emit_scan(True))
         self.btn_extract_ocr.clicked.connect(self._emit_extract_ocr)
@@ -465,7 +474,7 @@ class FoldersView(QWidget):
         )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        self.add_folder_path(
+        new_fid = self.add_folder_path(
             folder_path,
             project_name=dlg.resolved_project_name(),
             project_code=dlg.resolved_project_code(),
@@ -473,6 +482,68 @@ class FoldersView(QWidget):
             notify_urgent=dlg.chk_notify_urgent.isChecked(),
             notify_overdue_sla=dlg.chk_notify_overdue.isChecked(),
         )
+        if new_fid is not None:
+            covered = self.folder_service.find_redundant_subfolders(
+                parent_folder_id=new_fid, include_different_project=False
+            )
+            if covered:
+                self.prompt_merge_redundant_subfolders(candidates=covered)
+
+    def prompt_merge_redundant_subfolders(
+        self,
+        *,
+        candidates: list[RedundantSubfolderCandidate] | None = None,
+        silent: bool = False,
+    ) -> tuple[int, int]:
+        """Confirm and merge redundant watched subfolders into their owning active parent folders."""
+        items = (
+            list(candidates)
+            if candidates is not None
+            else self.folder_service.find_redundant_subfolders(include_different_project=True)
+        )
+        if not items:
+            if not silent:
+                QMessageBox.information(
+                    self,
+                    "Không có thư mục con trùng lặp",
+                    "Hiện không có thư mục con nào nằm bên trong thư mục mẹ đang bật.\n"
+                    "(Nếu anh chỉ thêm riêng từng thư mục con mà không thêm thư mục mẹ, phần mềm luôn giữ nguyên.)",
+                )
+            return 0, 0
+        if not silent:
+            lines = [
+                f"• [{c.child.id}] {c.child.path} ({c.child_doc_count} tệp)\n"
+                f"    → gộp vào [{c.parent.id}] {c.parent.path}"
+                for c in items
+            ]
+            reply = QMessageBox.question(
+                self,
+                "Gộp thư mục con vào thư mục mẹ",
+                f"Phát hiện {len(items)} thư mục con nằm trong thư mục chính đang theo dõi:\n\n"
+                + "\n".join(lines)
+                + "\n\nChuyển toàn bộ hồ sơ về thư mục chính và xóa dòng thư mục con dư thừa?\n"
+                "(Không quét lại, không mất dữ liệu hay chỉnh sửa.)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return 0, 0
+        merged = 0
+        moved = 0
+        for c in items:
+            if c.child.id is None or c.parent.id is None:
+                continue
+            moved += self.folder_service.merge_subfolder_into_parent(int(c.child.id), int(c.parent.id))
+            merged += 1
+        self.reload()
+        self.folders_changed.emit()
+        if not silent:
+            QMessageBox.information(
+                self,
+                "Đã gộp thư mục con",
+                f"Đã gộp {merged} thư mục con vào thư mục chính (chuyển {moved} hồ sơ, không cần quét lại).",
+            )
+        return merged, moved
 
     def edit_selected_folder_project(self) -> bool:
         """Open dialog to assign folder to an existing Unified Project or edit Project Name/Code & notifications."""
@@ -551,16 +622,33 @@ class FoldersView(QWidget):
             self.retry_failed_requested.emit(fid)
 
     def reload(self) -> None:
-        def _work() -> tuple[list[FolderSummary], list[ConsolidatedProjectSummary], list[Any]]:
+        def _work() -> tuple[
+            list[FolderSummary],
+            list[ConsolidatedProjectSummary],
+            list[Any],
+            int,
+        ]:
             summaries = self.folder_service.list_folders_with_stats()[:MAX_UI_BATCH_ROWS]
             consolidated = self.folder_service.list_consolidated_projects(summaries)
             jobs = self.folder_service.list_recent_jobs(limit=20)
-            return summaries, consolidated, jobs
+            redundant_cnt = len(
+                self.folder_service.find_redundant_subfolders(include_different_project=True)
+            )
+            return summaries, consolidated, jobs, redundant_cnt
 
         def _on_done(
-            payload: tuple[list[FolderSummary], list[ConsolidatedProjectSummary], list[Any]]
+            payload: tuple[
+                list[FolderSummary],
+                list[ConsolidatedProjectSummary],
+                list[Any],
+                int,
+            ]
         ) -> None:
-            summaries, consolidated, jobs = payload
+            summaries, consolidated, jobs, redundant_cnt = payload
+            self.btn_merge_subfolders.setText(
+                f"🔗 Gộp thư mục con ({redundant_cnt})" if redundant_cnt > 0 else "🔗 Gộp thư mục con"
+            )
+            self.btn_merge_subfolders.setEnabled(redundant_cnt > 0)
             with suspend_widget_updates(
                 self.tbl_project_summary, self.tbl_folders, self.tbl_jobs
             ):

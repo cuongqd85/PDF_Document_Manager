@@ -668,10 +668,11 @@ class FolderWatcherService:
             )
             return res, raw_text, page_count
 
-        # PDF path: index into parent folder via ScanService + Smart ExtractionService
+        # PDF path: index ONLY this file into its existing owning WatchedFolder (never creating bogus subfolder rows)
         scan_svc = ScanService(self.db)
-        scan_svc.scan_folder_path(file_path.parent)
-        doc = self.doc_repo.get_by_path(str(file_path.resolve())) or self.doc_repo.get_by_path(str(file_path))
+        doc = scan_svc.index_single_file(file_path) or self.doc_repo.get_by_path(
+            str(file_path.resolve())
+        ) or self.doc_repo.get_by_path(str(file_path))
         if doc is None or doc.id is None:
             p1 = PageContent(page_number=1, raw_text="", text_source=TextSource.UNKNOWN)
             res = self._pipeline.extract([p1], file_path, projects=projects, aliases_by_project=aliases_map)
@@ -912,9 +913,9 @@ class FolderWatcherService:
         self._suppress_path(final_path)
         was_renamed = final_path.name != orig_name
 
-        # Re-index final destination if PDF moved/renamed so SQLite reflects accurate path
+        # Re-index final destination if PDF moved/renamed so SQLite reflects accurate path (without creating bogus folders)
         if final_path != src and final_path.suffix.lower() == ".pdf":
-            ScanService(self.db).scan_folder_path(final_path.parent)
+            ScanService(self.db).index_single_file(final_path)
         doc_id = self._resolve_indexed_doc_id(final_path)
         if was_renamed:
             self._record_watcher_rename_audit(doc_id, orig_name, final_path.name)
@@ -1029,7 +1030,7 @@ class FolderWatcherService:
             )
             self._suppress_path(final_path)
             if final_path != src and final_path.suffix.lower() == ".pdf":
-                ScanService(self.db).scan_folder_path(final_path.parent)
+                ScanService(self.db).index_single_file(final_path)
             if final_path.name != orig_name:
                 self._record_watcher_rename_audit(
                     self._resolve_indexed_doc_id(final_path), orig_name, final_path.name
