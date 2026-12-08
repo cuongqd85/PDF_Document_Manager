@@ -6,7 +6,6 @@ import io
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -18,6 +17,13 @@ from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     select_footer_page_number,
 )
 from pdf_doc_manager.infrastructure.ocr.image_preprocessor import fit_bgr_to_width
+from pdf_doc_manager.infrastructure.ocr.pil_image_ops import (
+    bgr_to_gray,
+    bgr_to_hsv_cv,
+    brighten_background_bgr,
+    decode_bgr,
+    encode_jpeg,
+)
 
 DEFAULT_PROXY_MAX_IMAGE_BYTES = 180_000
 
@@ -27,7 +33,7 @@ def _auto_trim_scan_margins(bgr: np.ndarray, *, pad_px: int = 14) -> np.ndarray:
     h, w = bgr.shape[:2]
     if h < 120 or w < 120:
         return bgr
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    gray = bgr_to_gray(bgr)
     mask = (gray < 240) & (gray > 18)
     ys, xs = np.where(mask)
     if len(ys) < 50:
@@ -43,7 +49,7 @@ def _auto_trim_scan_margins(bgr: np.ndarray, *, pad_px: int = 14) -> np.ndarray:
 
 def _enhance_red_stamp_readability(bgr: np.ndarray) -> np.ndarray:
     """Boost dark ink visibility under red official stamps while brightening yellowed scan paper."""
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    hsv = bgr_to_hsv_cv(bgr)
     # Suppress light red stamp fill without erasing black/blue ink underneath
     s = hsv[:, :, 1].astype(np.float32)
     v = hsv[:, :, 2].astype(np.float32)
@@ -57,14 +63,7 @@ def _enhance_red_stamp_readability(bgr: np.ndarray) -> np.ndarray:
         out[red_mask, 0] = np.clip(out[red_mask, 0].astype(np.int16) + 55, 0, 255).astype(np.uint8)
         out[red_mask, 1] = np.clip(out[red_mask, 1].astype(np.int16) + 55, 0, 255).astype(np.uint8)
     # Gentle contrast stretch on background
-    lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
-    l_ch, a_ch, b_ch = cv2.split(lab)
-    p98 = float(np.percentile(l_ch, 98))
-    if 150.0 < p98 < 248.0:
-        scale = 252.0 / p98
-        l_ch = np.clip(l_ch.astype(np.float32) * scale, 0, 255).astype(np.uint8)
-        out = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
-    return out
+    return brighten_background_bgr(out)
 
 
 def encode_bounded_jpeg(
@@ -80,25 +79,19 @@ def encode_bounded_jpeg(
     for scale_w in (width, min(width, 920), min(width, 800)):
         resized = fit_bgr_to_width(bgr, scale_w)
         for cand_q in (q, max(50, q - 12), 52):
-            ok, enc = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, cand_q])
-            if not ok:
-                continue
-            raw = enc.tobytes()
+            raw = encode_jpeg(resized, quality=cand_q)
             if len(raw) <= max_bytes:
                 return raw
-    ok, enc = cv2.imencode(".jpg", fit_bgr_to_width(bgr, 720), [cv2.IMWRITE_JPEG_QUALITY, 48])
-    if not ok:
-        raise RuntimeError("Không nén được ảnh scan sang JPEG.")
-    return enc.tobytes()
+    return encode_jpeg(fit_bgr_to_width(bgr, 720), quality=48)
 
 
 def compress_jpeg_bytes_to_limit(jpeg_bytes: bytes, *, max_bytes: int = DEFAULT_PROXY_MAX_IMAGE_BYTES) -> bytes:
     """Re-compress existing JPEG bytes if they exceed Proxy size threshold."""
     if len(jpeg_bytes) <= max_bytes:
         return jpeg_bytes
-    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
-    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if bgr is None:
+    try:
+        bgr = decode_bgr(jpeg_bytes)
+    except ValueError:
         return jpeg_bytes
     return encode_bounded_jpeg(bgr, max_width_px=min(1024, bgr.shape[1]), jpeg_quality=68, max_bytes=max_bytes)
 
@@ -166,7 +159,7 @@ def build_stage2_header_zoom_jpeg(
     ratio = max(0.30, min(0.62, float(header_ratio)))
     y0 = 0
     if h1 > 80:
-        gray = cv2.cvtColor(p1_bgr, cv2.COLOR_BGR2GRAY)
+        gray = bgr_to_gray(p1_bgr)
         ink_rows = np.where(np.mean(gray < 235, axis=1) > 0.002)[0]
         if len(ink_rows) > 0:
             y0 = min(int(round(0.20 * h1)), max(0, int(ink_rows[0]) - int(round(0.02 * h1))))

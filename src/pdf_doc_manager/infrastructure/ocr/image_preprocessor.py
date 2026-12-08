@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-import cv2
 import numpy as np
 
+from pdf_doc_manager.infrastructure.ocr.pil_image_ops import (
+    encode_jpeg,
+    resize_array,
+)
 from pdf_doc_manager.infrastructure.ocr.preprocessor import (
     DEFAULT_MAX_DIMENSION,
     ImageDiagnostics,
@@ -24,8 +27,7 @@ def fit_bgr_to_width(img: np.ndarray, width: int) -> np.ndarray:
     if iw == width:
         return img
     new_h = max(1, int(round(ih * (width / max(1, iw)))))
-    interp = cv2.INTER_AREA if iw > width else cv2.INTER_CUBIC
-    return cv2.resize(img, (width, new_h), interpolation=interp)
+    return resize_array(img, width, new_h, downscale=(iw > width))
 
 
 def compose_header_footer_jpeg(
@@ -46,10 +48,7 @@ def compose_header_footer_jpeg(
     stacked = np.vstack([top_fit, divider, bot_fit])
 
     q = max(30, min(100, int(jpeg_quality)))
-    ok, enc = cv2.imencode(".jpg", stacked, [cv2.IMWRITE_JPEG_QUALITY, q])
-    if not ok:
-        raise RuntimeError("Không nén được ảnh ghép Header+Footer sang JPEG.")
-    return enc.tobytes()
+    return encode_jpeg(stacked, quality=q)
 
 
 __all__ = [

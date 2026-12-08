@@ -727,15 +727,15 @@ def _render_page_bgr(pdf_engine: IPdfEngine, file_path: Path, page_number: int, 
         bgr = render_bgr(file_path, page_number, dpi=dpi)
         if bgr is not None:
             return bgr
-    import cv2
-    import numpy as np
+    from pdf_doc_manager.infrastructure.ocr.pil_image_ops import decode_bgr
 
     png_bytes = pdf_engine.render_page_image(file_path, page_number, dpi=dpi)
-    buf = np.frombuffer(png_bytes, dtype=np.uint8)
-    bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-    if bgr is None:
-        raise RuntimeError(f"Không giải mã được ảnh trang {page_number} của {file_path.name}.")
-    return bgr
+    try:
+        return decode_bgr(png_bytes)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Không giải mã được ảnh trang {page_number} của {file_path.name}."
+        ) from exc
 
 
 _FOOTER_END_CUES: tuple[str, ...] = (
@@ -882,10 +882,10 @@ def build_header_footer_composite_jpeg(
     h1, _ = p1_bgr.shape[:2]
     header_y0 = 0
     if h1 > 80:
-        import cv2
         import numpy as np
+        from pdf_doc_manager.infrastructure.ocr.pil_image_ops import bgr_to_gray
 
-        gray_p1 = cv2.cvtColor(p1_bgr, cv2.COLOR_BGR2GRAY)
+        gray_p1 = bgr_to_gray(p1_bgr)
         ink_p1 = np.where(np.mean(gray_p1 < 235, axis=1) > 0.002)[0]
         if len(ink_p1) > 0:
             header_y0 = max(0, int(ink_p1[0]) - int(round(0.02 * h1)))
@@ -909,10 +909,10 @@ def build_header_footer_composite_jpeg(
     y_start = max(0, min(hn - 20, int(round(hn * (1.0 - f_ratio)))))
     y_end = hn
     if target_footer_page > 1 and hn > 40:
-        import cv2
         import numpy as np
+        from pdf_doc_manager.infrastructure.ocr.pil_image_ops import bgr_to_gray
 
-        gray_last = cv2.cvtColor(last_bgr, cv2.COLOR_BGR2GRAY)
+        gray_last = bgr_to_gray(last_bgr)
         ink_rows = np.where(np.mean(gray_last < 235, axis=1) > 0.002)[0]
         if len(ink_rows) > 0:
             y_end = max(20, min(hn, int(ink_rows[-1]) + int(round(0.04 * hn))))

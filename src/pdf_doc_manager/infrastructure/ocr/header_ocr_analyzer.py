@@ -11,7 +11,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import cv2
+from pdf_doc_manager.infrastructure.ocr.pil_image_ops import (
+    decode_bgr,
+    encode_png,
+    resize_array,
+)
 import numpy as np
 
 from pdf_doc_manager.config import OcrConfig
@@ -461,10 +465,7 @@ class HeaderOcrAnalyzer:
         y1_frac: float,
     ) -> tuple[bytes, np.ndarray, int, int]:
         cropped, x0, y0 = cls._crop_bgr_array(bgr, x0_frac, y0_frac, x1_frac, y1_frac)
-        ok, enc = cv2.imencode(".png", cropped, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-        if not ok:
-            raise RuntimeError("Không mã hóa được vùng crop header.")
-        return enc.tobytes(), cropped, x0, y0
+        return encode_png(cropped, compress_level=1), cropped, x0, y0
 
     def _can_parallelize_ocr(self) -> bool:
         return type(self.ocr_engine).__name__ in (
@@ -592,10 +593,11 @@ class HeaderOcrAnalyzer:
             return []
 
         strip = crop_bgr[y0:y1, x0:x1]
-        up_strip = cv2.resize(
+        up_strip = resize_array(
             strip,
-            (max(1, strip.shape[1] * 2), max(1, strip.shape[0] * 2)),
-            interpolation=cv2.INTER_CUBIC,
+            max(1, strip.shape[1] * 2),
+            max(1, strip.shape[0] * 2),
+            downscale=False,
         )
 
         if hasattr(self.preprocessor, "diagnose_bgr"):
@@ -776,10 +778,11 @@ class HeaderOcrAnalyzer:
         if crop_bgr.size == 0:
             return None, []
         if full_w < 2200:
-            crop_bgr = cv2.resize(
+            crop_bgr = resize_array(
                 crop_bgr,
-                (max(1, int(round(crop_bgr.shape[1] * 1.5))), max(1, int(round(crop_bgr.shape[0] * 1.5)))),
-                interpolation=cv2.INTER_CUBIC,
+                max(1, crop_bgr.shape[1] * 2),
+                max(1, crop_bgr.shape[0] * 2),
+                downscale=False,
             )
 
         if hasattr(self.preprocessor, "diagnose_bgr"):
@@ -1348,8 +1351,7 @@ class HeaderOcrAnalyzer:
                     cand_png = self.pdf_engine.render_page_image(file_path, 1, dpi=render_dpi_check)
                     page_diag = self.preprocessor.diagnose(cand_png)
                     if page_diag.red_pixel_ratio >= 0.0003 and render_dpi_check >= 300:
-                        buf = np.frombuffer(cand_png, dtype=np.uint8)
-                        pre_rendered_bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                        pre_rendered_bgr = decode_bgr(cand_png)
             if page_diag.red_pixel_ratio >= 0.0003:
                 should_run = True
                 trigger_reasons.append("OCR_PAGE_HAS_RED_INK")
@@ -1367,8 +1369,7 @@ class HeaderOcrAnalyzer:
                 raw_png = self.pdf_engine.render_page_image(
                     file_path, 1, dpi=render_dpi
                 )
-                buf = np.frombuffer(raw_png, dtype=np.uint8)
-                full_bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                full_bgr = decode_bgr(raw_png)
         if full_bgr is None:
             return initial_result
 

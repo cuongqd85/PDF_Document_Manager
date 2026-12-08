@@ -43,6 +43,7 @@ hiddenimports = [
     "pdf_doc_manager.infrastructure.security.crypto_store",
     "pdf_doc_manager.infrastructure.security.secret_scrubber",
     "pdf_doc_manager.infrastructure.pdf.pypdfium2_engine",
+    "pdf_doc_manager.infrastructure.ocr.pil_image_ops",
     "pdf_doc_manager.infrastructure.ocr.tesseract_engine",
     "pdf_doc_manager.infrastructure.ocr.winrt_engine",
     "pdf_doc_manager.infrastructure.ocr.signer_red_stamp_recovery",
@@ -80,7 +81,7 @@ hiddenimports = [
     "winrt.windows.storage.streams",
 ]
 
-for pkg in ("pypdfium2", "pypdfium2_raw", "cv2", "openpyxl", "rapidfuzz", "PIL", "watchdog", "docx"):
+for pkg in ("pypdfium2", "pypdfium2_raw", "openpyxl", "rapidfuzz", "PIL", "watchdog", "docx"):
     pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
     datas.extend(pkg_datas)
     binaries.extend(pkg_bins)
@@ -94,6 +95,7 @@ except Exception:
     pass
 
 excludes = [
+    "cv2",
     "playwright",
     "greenlet",
     "pyee",
@@ -127,6 +129,20 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+
+# Strip unused heavy native binaries (~29 MB) while keeping 100% of QtWidgets / Pillow / PDF / OCR features intact
+_DROP_BINARY_FRAGMENTS = (
+    "opengl32sw.dll",
+    "opencv_videoio_ffmpeg",
+    "_avif",
+    "qdirect2d.dll",
+    "qtiff.dll",
+)
+a.binaries = [
+    entry
+    for entry in a.binaries
+    if not any(frag in str(entry[0]).lower() for frag in _DROP_BINARY_FRAGMENTS)
+]
 
 pyz = PYZ(a.pure)
 

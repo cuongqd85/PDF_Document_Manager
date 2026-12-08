@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-import cv2
+from pdf_doc_manager.infrastructure.ocr.pil_image_ops import resize_array
 import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_raw
@@ -671,10 +671,11 @@ class Pypdfium2Engine:
                     longest = max(h, w)
                     if longest > eff_max:
                         ratio = float(eff_max) / float(longest)
-                        bgr = cv2.resize(
+                        bgr = resize_array(
                             bgr,
-                            (max(1, int(w * ratio)), max(1, int(h * ratio))),
-                            interpolation=cv2.INTER_AREA,
+                            max(1, int(w * ratio)),
+                            max(1, int(h * ratio)),
+                            downscale=True,
                         )
                 return bgr
             finally:

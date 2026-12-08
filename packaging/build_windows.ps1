@@ -1,4 +1,4 @@
-# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.4.18
+# Reproducible Windows Offline Packaging Script for PDF Document Manager v1.4.19
 # Builds Slim PyInstaller --onedir Portable distribution (zero Playwright) + bundled Tesseract 5 + release_manifest.json + ZIP.
 # Compatible with Windows PowerShell 5.1.
 
@@ -8,7 +8,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $SpecFile = Join-Path $ScriptDir "pyinstaller.spec"
-$AppVersion = "1.4.18"
+$AppVersion = "1.4.19"
 
 if (-not (Test-Path $VenvPython)) {
     throw "Khong tim thay Python venv tai $VenvPython"
@@ -98,12 +98,14 @@ if ($LASTEXITCODE -ne 0) {
     throw "Tao clean portable_data/config.json that bai."
 }
 
-# Verify heavy Playwright runtime is NOT bundled in slim v1.3.1 Portable
-$PwDriverDir = Join-Path $PortableDir "_internal\playwright"
-if (Test-Path $PwDriverDir) {
-    throw "Playwright khong duoc phep dong goi trong ban Slim Portable v1.3.1 ($PwDriverDir)."
+# Verify heavy Playwright / OpenCV / FFmpeg / software OpenGL runtimes are NOT bundled in Slim Portable
+foreach ($forbidden in @("_internal\playwright", "_internal\cv2", "_internal\PySide6\opengl32sw.dll")) {
+    $fPath = Join-Path $PortableDir $forbidden
+    if (Test-Path $fPath) {
+        throw "Khong duoc phep dong goi thu vien thua trong ban Slim Portable ($fPath)."
+    }
 }
-Write-Host "Slim Portable verified OK: 0 Playwright binaries bundled." -ForegroundColor Green
+Write-Host "Slim Portable verified OK: 0 Playwright / OpenCV / FFmpeg / opengl32sw binaries bundled." -ForegroundColor Green
 
 # Ensure external resources/dictionaries and assets/donate_qr.png sit next to the EXE
 $DictDest = Join-Path $PortableDir "resources\dictionaries"
@@ -137,7 +139,7 @@ Copy-Item -Path (Join-Path $TessSource "tesseract.exe") -Destination $TessDest -
 Get-ChildItem -Path $TessSource -Filter "*.dll" -File | ForEach-Object {
     Copy-Item -Path $_.FullName -Destination $TessDest -Force
 }
-Get-ChildItem -Path (Join-Path $TessSource "tessdata") -Filter "*.traineddata" -File | ForEach-Object {
+Get-ChildItem -Path (Join-Path $TessSource "tessdata") -Filter "*.traineddata" -File | Where-Object { $_.Name -ne "osd.traineddata" } | ForEach-Object {
     Copy-Item -Path $_.FullName -Destination $TessDataDest -Force
 }
 foreach ($sub in @("configs", "tessconfigs")) {
@@ -212,7 +214,6 @@ deps = [
     "PySide6-Essentials",
     "shiboken6",
     "pypdfium2",
-    "opencv-python-headless",
     "numpy",
     "pillow",
     "rapidfuzz",
@@ -288,19 +289,25 @@ Write-Host "[6/7] Kiem tra Inno Setup (ISCC.exe)..." -ForegroundColor Cyan
 $IsccPath = $null
 foreach ($cand in @(
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-    "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+    "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+    "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe"
 )) {
     if (Test-Path $cand) {
         $IsccPath = $cand
         break
     }
 }
+$SetupExePath = Join-Path $ReleaseRoot "PDF_Document_Manager_v${AppVersion}_Setup.exe"
 if ($IsccPath) {
     & $IsccPath (Join-Path $ScriptDir "installer.iss")
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup bien dich that bai."
     }
-    Write-Host "Da tao Windows Installer thanh cong." -ForegroundColor Green
+    if (Test-Path $SetupExePath) {
+        $setupMb = [math]::Round((Get-Item $SetupExePath).Length / 1MB, 2)
+        Write-Host "SETUP EXE OK: PDF_Document_Manager_v${AppVersion}_Setup.exe ($setupMb MB)" -ForegroundColor Green
+        Copy-Item -Path $SetupExePath -Destination (Join-Path $DistDir "PDF_Document_Manager_v${AppVersion}_Setup.exe") -Force
+    }
 } else {
     Write-Host "Inno Setup 6 (ISCC.exe) chua cai tren may -> chi dong goi ban Portable + san sang script installer.iss." -ForegroundColor Yellow
 }

@@ -421,11 +421,15 @@ class WinRtOcrEngine:
                 ),
             )
 
-        import cv2
+        import io
+        from PIL import Image
 
-        arr = np.frombuffer(image_bytes, dtype=np.uint8)
-        decoded = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
-        if decoded is None or decoded.size == 0:
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as pil_im:
+                rgba = np.asarray(pil_im.convert("RGBA"), dtype=np.uint8)
+        except Exception:
+            rgba = None
+        if rgba is None or rgba.size == 0:
             return OcrPageResult(
                 page_number=page_number,
                 text="",
@@ -438,26 +442,24 @@ class WinRtOcrEngine:
                 error_message="Không giải mã được ảnh đầu vào cho Windows OCR.",
             )
 
-        orig_h, orig_w = decoded.shape[:2]
-        if decoded.ndim == 2:
-            bgra = cv2.cvtColor(decoded, cv2.COLOR_GRAY2BGRA)
-        elif decoded.shape[2] == 3:
-            bgra = cv2.cvtColor(decoded, cv2.COLOR_BGR2BGRA)
-        elif decoded.shape[2] == 4:
-            bgra = decoded
-        else:
-            bgra = cv2.cvtColor(decoded[:, :, :3], cv2.COLOR_BGR2BGRA)
+        orig_h, orig_w = rgba.shape[:2]
+        # Convert RGBA -> contiguous BGRA for WinRT SoftwareBitmap
+        bgra = np.ascontiguousarray(rgba[:, :, [2, 1, 0, 3]])
 
         work_bgra = bgra
         max_dim = 4800
         longest = max(orig_h, orig_w)
         if longest > max_dim and longest > 0:
             scale = float(max_dim) / float(longest)
-            work_bgra = cv2.resize(
-                bgra,
-                (max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale)))),
-                interpolation=cv2.INTER_AREA,
+            new_w = max(1, int(round(orig_w * scale)))
+            new_h = max(1, int(round(orig_h * scale)))
+            resized_rgba = np.asarray(
+                Image.fromarray(rgba, mode="RGBA").resize(
+                    (new_w, new_h), resample=Image.Resampling.BOX
+                ),
+                dtype=np.uint8,
             )
+            work_bgra = np.ascontiguousarray(resized_rgba[:, :, [2, 1, 0, 3]])
 
         work_h, work_w = work_bgra.shape[:2]
         scale_x = float(orig_w) / float(max(1, work_w))

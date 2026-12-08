@@ -1,13 +1,27 @@
-"""Adaptive OpenCV image preprocessing preserving Vietnamese diacritics and stamped text."""
+"""Adaptive Pillow/NumPy image preprocessing preserving Vietnamese diacritics and stamped text."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 
 from pdf_doc_manager.domain.models import PreprocessingProfile
+from pdf_doc_manager.infrastructure.ocr.pil_image_ops import (
+    adaptive_threshold_gray,
+    bgr_to_gray,
+    bgr_to_hsv_cv,
+    decode_bgr,
+    dilate_mask,
+    encode_png,
+    enhance_local_contrast_gray,
+    estimate_skew_angle_gray,
+    laplacian_variance,
+    median_blur_gray,
+    resize_array,
+    rotate_array,
+    sharpen_array,
+)
 
 
 DEFAULT_MAX_DIMENSION = 3600
@@ -51,76 +65,54 @@ class ImagePreprocessor:
 
     @staticmethod
     def _decode_image(image_bytes: bytes) -> np.ndarray:
-        if not image_bytes:
-            raise ValueError("Dữ liệu ảnh rỗng.")
-        buf = np.frombuffer(image_bytes, dtype=np.uint8)
-        img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-        if img is None:
-            raise ValueError("Không thể giải mã định dạng ảnh.")
-        return img
+        return decode_bgr(image_bytes)
 
     @staticmethod
     def _encode_png(image: np.ndarray) -> bytes:
-        ok, encoded = cv2.imencode(
-            ".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 1]
-        )
-        if not ok:
-            raise RuntimeError("Không thể mã hóa ảnh PNG sau tiền xử lý.")
-        return encoded.tobytes()
+        return encode_png(image, compress_level=1)
 
     @staticmethod
     def _estimate_skew_angle(gray: np.ndarray) -> float:
-        """Estimate mild document skew angle (degrees to pass to getRotationMatrix2D)."""
-        inv = cv2.bitwise_not(gray)
-        _, thresh = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-        ys, xs = np.where(thresh > 0)
-        if len(xs) < 50:
-            return 0.0
-        pts = np.column_stack((xs, ys)).astype(np.float32)
-        (_, _), (w, h), angle = cv2.minAreaRect(pts)
-        raw_angle = float(angle)
-        if w < h:
-            correction = raw_angle + 90.0 if raw_angle < 0 else raw_angle - 90.0
-        else:
-            correction = raw_angle
-        if abs(correction) > 15.0:
-            return 0.0
-        return round(correction, 2)
+        """Estimate mild document skew angle in degrees."""
+        return estimate_skew_angle_gray(gray)
 
     @staticmethod
     def _estimate_red_ratio(bgr: np.ndarray) -> float:
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        mask1 = cv2.inRange(hsv, np.array([0, 70, 50]), np.array([10, 255, 255]))
-        mask2 = cv2.inRange(hsv, np.array([165, 70, 50]), np.array([180, 255, 255]))
-        red_mask = cv2.bitwise_or(mask1, mask2)
+        hsv = bgr_to_hsv_cv(bgr)
+        h = hsv[:, :, 0]
+        s = hsv[:, :, 1]
+        v = hsv[:, :, 2]
+        red_mask = ((h <= 10) | (h >= 165)) & (s >= 70) & (v >= 50)
         return float(np.count_nonzero(red_mask)) / max(1, red_mask.size)
 
     def diagnose_bgr(self, bgr: np.ndarray) -> ImageDiagnostics:
         """Inspect BGR image resolution, blur, contrast, noise, skew, and red stamp presence."""
         height, width = bgr.shape[:2]
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        blur_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        gray = bgr_to_gray(bgr)
+        blur_score = laplacian_variance(gray)
 
         # Downsample large scans purely for fast contrast/noise/skew/red-ratio heuristics
         max_dim = max(height, width)
         if max_dim > 1100:
             scale = 1100.0 / max_dim
-            small_bgr = cv2.resize(
+            small_bgr = resize_array(
                 bgr,
-                (max(1, int(width * scale)), max(1, int(height * scale))),
-                interpolation=cv2.INTER_AREA,
+                max(1, int(width * scale)),
+                max(1, int(height * scale)),
+                downscale=True,
             )
-            small_gray = cv2.resize(
+            small_gray = resize_array(
                 gray,
-                (small_bgr.shape[1], small_bgr.shape[0]),
-                interpolation=cv2.INTER_AREA,
+                small_bgr.shape[1],
+                small_bgr.shape[0],
+                downscale=True,
             )
         else:
             small_bgr = bgr
             small_gray = gray
 
         dynamic_range = float(np.percentile(small_gray, 98) - np.percentile(small_gray, 2))
-        median = cv2.medianBlur(small_gray, 3)
+        median = median_blur_gray(small_gray, 3)
         noise_level = float(
             np.mean(np.abs(small_gray.astype(np.float32) - median.astype(np.float32)))
         )
@@ -250,14 +242,16 @@ class ImagePreprocessor:
     @staticmethod
     def _suppress_red_stamps(bgr: np.ndarray) -> np.ndarray:
         """Suppress red stamp ink smoothly using the Red channel while keeping dark text intact."""
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        mask1 = cv2.inRange(hsv, np.array([0, 55, 45]), np.array([14, 255, 255]))
-        mask2 = cv2.inRange(hsv, np.array([160, 55, 45]), np.array([180, 255, 255]))
-        red_mask = cv2.bitwise_or(mask1, mask2)
+        hsv = bgr_to_hsv_cv(bgr)
+        h = hsv[:, :, 0]
+        s = hsv[:, :, 1]
+        v = hsv[:, :, 2]
+        red_mask = np.where(((h <= 14) | (h >= 160)) & (s >= 55) & (v >= 45), 255, 0).astype(
+            np.uint8
+        )
 
         # Dilate slightly to cover anti-aliased pink/red fringe around stamps
-        kernel = np.ones((3, 3), dtype=np.uint8)
-        red_mask = cv2.dilate(red_mask, kernel, iterations=1)
+        red_mask = dilate_mask(red_mask, 3)
 
         # Red channel naturally keeps black ink dark while lifting red stamp pixels to light gray/white
         red_channel = bgr[:, :, 2].astype(np.float32)
@@ -280,18 +274,8 @@ class ImagePreprocessor:
     def _rotate_image(image: np.ndarray, angle_deg: float) -> np.ndarray:
         if abs(angle_deg) < 0.2:
             return image
-        h, w = image.shape[:2]
-        center = (w / 2.0, h / 2.0)
-        mat = cv2.getRotationMatrix2D(center, angle_deg, 1.0)
-        border_val: object = (255, 255, 255) if image.ndim == 3 else 255
-        return cv2.warpAffine(
-            image,
-            mat,
-            (w, h),
-            flags=cv2.INTER_CUBIC,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=border_val,  # type: ignore[arg-type]
-        )
+        border_val: int | tuple[int, int, int] = (255, 255, 255) if image.ndim == 3 else 255
+        return rotate_array(image, angle_deg, border_val=border_val)
 
     def _clamp_size(self, image: np.ndarray) -> np.ndarray:
         h, w = image.shape[:2]
@@ -306,7 +290,7 @@ class ImagePreprocessor:
             return image
         new_w = max(1, int(w * scale))
         new_h = max(1, int(h * scale))
-        return cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        return resize_array(image, new_w, new_h, downscale=True)
 
     def preprocess(
         self,
@@ -338,7 +322,7 @@ class ImagePreprocessor:
             work = self._suppress_red_stamps(work)
 
         if profile.grayscale:
-            work = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+            work = bgr_to_gray(work)
 
         if profile.upscale_factor > 1.01:
             h, w = work.shape[:2]
@@ -347,10 +331,11 @@ class ImagePreprocessor:
             if target_pixels > self.max_image_pixels:
                 factor = float(np.sqrt(self.max_image_pixels / max(1, h * w)))
             if factor > 1.01:
-                work = cv2.resize(
+                work = resize_array(
                     work,
-                    (max(1, int(w * factor)), max(1, int(h * factor))),
-                    interpolation=cv2.INTER_CUBIC,
+                    max(1, int(w * factor)),
+                    max(1, int(h * factor)),
+                    downscale=False,
                 )
 
         if abs(profile.deskew_angle_deg) >= 0.8:
@@ -358,27 +343,21 @@ class ImagePreprocessor:
 
         if profile.denoise:
             if work.ndim == 2:
-                work = cv2.medianBlur(work, 3)
+                work = median_blur_gray(work, 3)
             else:
-                work = cv2.fastNlMeansDenoisingColored(work, None, 5, 5, 7, 21)
+                work = np.stack(
+                    [median_blur_gray(work[:, :, ch], 3) for ch in range(3)],
+                    axis=-1,
+                )
 
         if profile.contrast_enhance and work.ndim == 2:
-            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-            work = clahe.apply(work)
+            work = enhance_local_contrast_gray(work)
 
         if profile.sharpen:
-            kernel = np.array([[0, -0.5, 0], [-0.5, 3.0, -0.5], [0, -0.5, 0]], dtype=np.float32)
-            work = cv2.filter2D(work, -1, kernel)
+            work = sharpen_array(work)
 
         if profile.threshold_mode == "adaptive" and work.ndim == 2:
-            work = cv2.adaptiveThreshold(
-                work,
-                255,
-                cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                cv2.THRESH_BINARY,
-                31,
-                11,
-            )
+            work = adaptive_threshold_gray(work, radius=15, c_offset=11)
 
         work = self._clamp_size(work)
         return self._encode_png(work), profile

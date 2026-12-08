@@ -6,7 +6,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-import cv2
+from pdf_doc_manager.infrastructure.ocr.pil_image_ops import (
+    decode_bgr,
+    encode_png,
+    enhance_local_contrast_gray,
+    normalize_minmax_gray,
+    resize_array,
+)
 import numpy as np
 
 from pdf_doc_manager.config import OcrConfig
@@ -96,10 +102,9 @@ def isolate_red_channel_for_dark_ink(
         lifted[red_dominant] = np.minimum(255.0, red[red_dominant] * 1.18 + 30.0)
         work = np.clip(lifted, 0, 255).astype(np.uint8)
 
-    # Mild normalization + CLAHE to sharpen faint printed signer letters without breaking diacritics
-    work = cv2.normalize(work, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    work = clahe.apply(work)
+    # Mild normalization + local contrast to sharpen faint printed signer letters without breaking diacritics
+    work = normalize_minmax_gray(work)
+    work = enhance_local_contrast_gray(work)
 
     if upscale_factor > 1.05:
         h, w = work.shape[:2]
@@ -108,10 +113,11 @@ def isolate_red_channel_for_dark_ink(
         if longest * eff_factor > max_dimension and longest > 0:
             eff_factor = float(max_dimension) / float(longest)
         if eff_factor > 1.05:
-            work = cv2.resize(
+            work = resize_array(
                 work,
-                (max(1, int(w * eff_factor)), max(1, int(h * eff_factor))),
-                interpolation=cv2.INTER_CUBIC,
+                max(1, int(w * eff_factor)),
+                max(1, int(h * eff_factor)),
+                downscale=False,
             )
     return work
 
@@ -213,8 +219,7 @@ def _render_page_for_signer(
             logger.debug("render_page_bgr thất bại ở trang %d (%s): %s", page_number, file_path, exc)
     try:
         png_bytes = pdf_engine.render_page_image(file_path, page_number, dpi=dpi)
-        arr = np.frombuffer(png_bytes, dtype=np.uint8)
-        return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        return decode_bgr(png_bytes)
     except Exception as exc:
         logger.debug("render_page_image thất bại ở trang %d (%s): %s", page_number, file_path, exc)
         return None
@@ -268,12 +273,10 @@ def recover_signer_under_red_stamp(
     clean_gray = isolate_red_channel_for_dark_ink(
         crop_bgr, upscale_factor=2.0, max_dimension=_DEFAULT_MAX_DIMENSION
     )
-    ok, encoded = cv2.imencode(".png", clean_gray, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-    if not ok:
-        return result
+    encoded_bytes = encode_png(clean_gray, compress_level=1)
 
     ocr_res = ocr_engine.ocr_image(
-        encoded.tobytes(),
+        encoded_bytes,
         page_number=last_page.page_number,
         language=cfg.language,
         psm=6,

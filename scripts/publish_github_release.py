@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.18.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.19.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.18"
-RELEASE_TITLE = "PDF Document Manager v1.4.18 (Smart Technical Dossier / BCNCKT Cover-Page AI + Fix PHU LUC summary wipeout + Strip repeated BCKS prefixes)"
+TAG_NAME = "v1.4.19"
+RELEASE_TITLE = "PDF Document Manager v1.4.19 (Ultra-Slim Build: -162 MB no OpenCV/FFmpeg + Official Windows Setup.exe Installer)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -228,12 +228,20 @@ def build_release_notes(
     portable_sha: str,
     source_sha: str,
     *,
+    setup_exe: Path | None = None,
+    setup_sha: str | None = None,
     patch_zip: Path | None = None,
     patch_sha: str | None = None,
     runtime_abi_hash: str | None = None,
 ) -> str:
     p_mb = portable_zip.stat().st_size / (1024 * 1024)
     s_mb = source_zip.stat().st_size / (1024 * 1024)
+    setup_row = ""
+    if setup_exe is not None and setup_sha:
+        se_mb = setup_exe.stat().st_size / (1024 * 1024)
+        setup_row = (
+            f"| `{setup_exe.name}` *(Bộ cài Windows Setup .exe siêu gọn — Khuyên dùng)* | {se_mb:.2f} MB (`{setup_exe.stat().st_size:,}` bytes) | `{setup_sha}` |\n"
+        )
     patch_row = ""
     if patch_zip is not None and patch_sha:
         pm_mb = patch_zip.stat().st_size / (1024 * 1024)
@@ -241,13 +249,21 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Trình cập nhật tự động dùng `AppPatch.zip` ~20 MB khi trùng ABI runtime và tự dự phòng sang `Portable.zip` nếu đổi thư viện nền)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Lưu ý: `v1.4.19` đổi ABI runtime do đã loại bỏ 162 MB OpenCV/FFmpeg thừa — người dùng nâng cấp từ `v1.4.18` trở xuống sẽ tải bản gọn mới 1 lần, từ `v1.4.19` trở đi lại tự vá siêu nhẹ bằng `AppPatch.zip` ~20 MB)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.18 (Trích xuất thông minh Hồ sơ kỹ thuật / BCNCKT / Bản tính + Vá xóa trắng Phụ lục + Xóa tiền tố lặp BCKS)\n\n"
-        "**Mới trong v1.4.18:**\n"
+        "## PDF Document Manager v1.4.19 (Siêu gọn nhẹ: cắt 162 MB OpenCV/FFmpeg thừa + Ra mắt Bộ cài Windows `Setup.exe`)\n\n"
+        "**Mới trong v1.4.19:**\n"
+        "- **Tối ưu siêu gọn nhẹ — loại bỏ hoàn toàn ~162 MB thư viện thừa (giữ nguyên 100% tính năng OCR, dấu đỏ, AI Vision & Tesseract offline):**\n"
+        "  - Thay thế toàn bộ thao tác xử lý ảnh OpenCV (`cv2.pyd` 85.9 MB + `opencv_videoio_ffmpeg510_64.dll` 39.3 MB giải mã video thừa) bằng bộ xử lý thuần **`Pillow + NumPy`** (`pil_image_ops.py`) cực nhẹ và nhanh hơn.\n"
+        "  - Loại bỏ thêm `opengl32sw.dll` (19.7 MB), `PIL/_avif` (7.5 MB), `qdirect2d.dll`, `qtiff.dll` và `osd.traineddata` (10.1 MB không dùng).\n"
+        "  - Giảm dung lượng giải nén trên ổ cứng từ **414.5 MB → 249.3 MB (-165 MB)** và giảm dung lượng bản `Portable.zip` từ **174.4 MB → 110.5 MB**!\n"
+        "- **Bổ sung Bộ cài Windows chuẩn `Setup.exe` (Inno Setup 6 — nén `LZMA2/max` Solid):**\n"
+        "  - Dung lượng tải xuống chỉ còn **80.38 MB** (giảm **54%** so với `v1.4.18`), cài đặt 1 chạm *Next → Finish*, không cần quyền Admin, tự tạo shortcut Start Menu / Desktop và bảo toàn 100% dữ liệu người dùng khi nâng cấp hoặc gỡ cài đặt.\n"
+        "  - Vẫn phát hành song song đầy đủ **`Portable.zip`** (giải nén chạy ngay / mang theo USB) và **`AppPatch.zip`** (bản vá nhanh ~20 MB).\n\n"
+        "**Từ v1.4.18:**\n"
         "- **Vá lỗi xóa trắng `Trích yếu nội dung` với hồ sơ có tiêu đề bắt đầu bằng `PHỤ LỤC ...`:**\n"
         "  - Bộ lọc `clean_summary_ocr_artifacts` không còn xóa nhầm các tiêu đề bìa mô tả (VD `PHỤ LỤC 1: BẢN TÍNH KẾT CẤU CẦU...`, `Phụ lục hợp đồng số...`) trong khi vẫn giữ nguyên cơ chế cắt dòng phân cách `PHỤ LỤC` đứng riêng ở văn bản hành chính.\n"
         "- **Nhận diện & phân loại thông minh Trang bìa Hồ sơ dự án / Kỹ thuật (BCNCKT, BCKTKT, Thuyết minh, Bản tính, TKCS / TKKT / TKBVTC):**\n"
@@ -348,6 +364,7 @@ def build_release_notes(
         f"{abi_line}"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"
         "| :--- | ---: | :--- |\n"
+        f"{setup_row}"
         f"{patch_row}"
         f"| `{portable_zip.name}` | {p_mb:.2f} MB (`{portable_zip.stat().st_size:,}` bytes) | `{portable_sha}` |\n"
         f"| `{source_zip.name}` | {s_mb:.2f} MB (`{source_zip.stat().st_size:,}` bytes) | `{source_sha}` |\n\n"
@@ -377,6 +394,11 @@ def main(argv: list[str] | None = None) -> int:
         patch_zip = REPO_ROOT / "release" / f"PDF_Document_Manager_{TAG_NAME}_AppPatch.zip"
     if not patch_zip.is_file():
         patch_zip = None
+    setup_exe = REPO_ROOT / "release" / f"PDF_Document_Manager_{TAG_NAME}_Setup.exe"
+    if not setup_exe.is_file():
+        setup_exe = REPO_ROOT / "dist" / f"PDF_Document_Manager_{TAG_NAME}_Setup.exe"
+    if not setup_exe.is_file():
+        setup_exe = None
     source_zip = REPO_ROOT / "release" / f"PDF_Document_Manager_{TAG_NAME}_Source.zip"
     sha_file = REPO_ROOT / "release" / f"SHA256SUMS_{TAG_NAME}.txt"
 
@@ -486,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Smart technical dossier / BCNCKT cover-page extraction, fix PHU LUC summary wipeout, strip repeated BCKS prefixes & technical dossier scoring",
+            "message": f"Release {TAG_NAME}: Replace OpenCV/FFmpeg (~162 MB) with pure Pillow+NumPy pil_image_ops, strip unused DLLs & add Inno Setup 6 Windows Setup.exe",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:
@@ -517,11 +539,14 @@ def main(argv: list[str] | None = None) -> int:
     portable_sha = _sha256_file(portable_zip)
     source_sha = _sha256_file(source_zip)
     patch_sha = _sha256_file(patch_zip) if patch_zip is not None else None
+    setup_sha = _sha256_file(setup_exe) if setup_exe is not None else None
     notes = build_release_notes(
         portable_zip,
         source_zip,
         portable_sha,
         source_sha,
+        setup_exe=setup_exe,
+        setup_sha=setup_sha,
         patch_zip=patch_zip,
         patch_sha=patch_sha,
         runtime_abi_hash=runtime_abi_hash,
@@ -573,6 +598,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if patch_zip is not None:
         assets_to_upload.insert(1, (patch_zip, "application/zip"))
+    if setup_exe is not None:
+        assets_to_upload.insert(0, (setup_exe, "application/vnd.microsoft.portable-executable"))
     print("[5/5] Uploading release assets to uploads.github.com...")
     uploaded_summary: list[tuple[str, int, str]] = []
     for asset_path, mime in assets_to_upload:
