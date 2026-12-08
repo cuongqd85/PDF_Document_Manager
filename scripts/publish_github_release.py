@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.15.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.16.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.15"
-RELEASE_TITLE = "PDF Document Manager v1.4.15 (Instant Doc-Number/Content search + 1-click Copy/Drag-Drop PDFs to Gemini/ChatGPT)"
+TAG_NAME = "v1.4.16"
+RELEASE_TITLE = "PDF Document Manager v1.4.16 (Fix Smart Filing display + Rename PDF preview + BBLV/stakeholder smart naming)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -246,8 +246,20 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.15 (Tìm nhanh Số VB / Nội dung + Chuyển file tức thì sang Gemini / ChatGPT / NotebookLM)\n\n"
-        "**Mới trong v1.4.15:**\n"
+        "## PDF Document Manager v1.4.16 (Sửa hiển thị Cây Thư mục + Xem trước PDF trong Đổi tên + Đặt tên BBLV & vai trò Ban-VPB-Nhà thầu)\n\n"
+        "**Mới trong v1.4.16:**\n"
+        "- **Sửa dứt điểm lỗi bẹp/cắt hình mục Cây Thư mục Dự án (Smart Project Filing) & thêm Xem trước PDF trong tab Đổi tên & Lưu trữ:**\n"
+        "  - Bọc tab **Đổi tên & Lưu trữ** trong khung cuộn dọc mượt (`QScrollArea`) và tự cuộn xuống khi mở rộng **Cây Thư mục Dự án Chuẩn**, đảm bảo toàn bộ nút và bảng 9 thư mục luôn hiển thị trọn vẹn `>= 340px`, không còn bị cắt đôi trên màn hình laptop (`1280×720` / `1366×768`).\n"
+        "  - Bổ sung khung **Xem trước PDF trực tiếp (`👁 Xem trước PDF`)** ngay bên phải bảng Đổi tên: bấm chọn hoặc tích `[✓]` vào văn bản nào là hiện ngay trang PDF bên cạnh để kiểm tra và sửa tên đích trực tiếp (có nút bật/tắt gọn gàng).\n"
+        "- **Chuẩn hóa tên file Biên bản (`BBLV` / `BBNT` / `BBBG` / `BBKT` / `BBH`) & rút gọn các bên tham gia (`Ban-VPB-Nhà thầu`, `Ban-TVGS-Alpha`):**\n"
+        "  - Tự phân loại mã Biên bản chi tiết (`BBLV` = Biên bản làm việc, `BBNT` = Biên bản nghiệm thu, `BBBG` = Biên bản bàn giao, `BBKT` = Biên bản kiểm tra, `BBH` = Biên bản họp) và **tự cắt cụm loại văn bản lặp thừa ở đầu trích yếu** cho mọi loại VB (không còn trùng ý kiểu `BB_Bien-ban-lam-viec-...`, `QD_Quyet-dinh-...`).\n"
+        "  - Rút gọn thông minh đến 3 bên tham gia theo tên ngắn dễ nhớ: **`Ban`**, **`VPB` / `Vietin` / `BIDV` / `VCB` / `MB` / `TCB` / `ACB`**, **`TVGS` / `TVTK`**, **`UBND`**, và **tên rút gọn của từng nhà thầu** (VD `250428_BBLV_Ban-VPB-SongHong_Thong-nhat-thu-tuc-giai-ngan-dot-3.pdf`, `260822_BBNT_Ban-TVGS-Alpha_Coc-khoan-nhoi-tru-T2.pdf`).\n"
+        "  - Nâng cấp prompt AI Vision để tự trích xuất các bên tham gia chính và nội dung cụ thể của Biên bản làm việc khi bấm `🔬 Quét lại HĐ / PLHĐ / Biên bản`.\n"
+        "- **3 tối ưu chuẩn hóa tên file bổ sung:**\n"
+        "  - **Bỏ đuôi tên Dự án lặp thừa** (`thuộc dự án ...`, `của dự án ...`) để toàn bộ trích yếu dành cho nội dung cốt lõi.\n"
+        "  - **Chuẩn hóa chữ `ALL CAPS` khó đọc** sang dạng chữ thường dễ đọc trong khi vẫn giữ nguyên viết tắt kỹ thuật (`TKBVTC`, `GPMB`, `TVGS`, `VPB`, `XL01`...).\n"
+        "  - **Cắt rút gọn theo ranh giới từ (`_trim_on_word_boundary`)** khi đường dẫn Windows sâu — tuyệt đối không còn cắt ngang giữa một con số (như `QD-2352` bị mất thành `QD-235`).\n\n"
+        "**Từ v1.4.15:**\n"
         "- **Tìm tức thì theo Số văn bản hoặc Nội dung toàn văn (FTS5):**\n"
         "  - Thêm bộ chọn phạm vi ngay cạnh ô tìm kiếm trong **Danh mục văn bản**: **`Số VB + Nội dung`** (mặc định), **`Chỉ Số VB`** (tìm chính xác số hiệu không cần dấu hay dấu `/`) và **`Chỉ Nội dung`** (tìm sâu trong trích yếu, tóm tắt & toàn văn trang PDF).\n"
         "  - Tự động lọc tức thì khi đang gõ (debounce 260ms) kèm nút xóa nhanh `✕` và ô tìm nhanh toàn cục `Ctrl+K`.\n"
@@ -454,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Scoped Doc-Number/Content instant search + 1-click Copy/Drag-Drop PDFs to Gemini/ChatGPT/NotebookLM",
+            "message": f"Release {TAG_NAME}: Fix Smart Filing vertical clipping, add RenameView PDF preview, BBLV/stakeholder smart naming & word-boundary trim",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

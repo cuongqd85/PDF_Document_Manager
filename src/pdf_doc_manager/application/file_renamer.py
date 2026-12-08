@@ -78,13 +78,21 @@ _CONTRACT_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
     {"HOP DONG", "PHU LUC HOP DONG", "CONTRACT"}
 )
 _MINUTES_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
-    {"BIEN BAN", "BIEN BAN NGHIEM THU", "MINUTES OF MEETING"}
+    {
+        "BIEN BAN",
+        "BIEN BAN LAM VIEC",
+        "BIEN BAN NGHIEM THU",
+        "BIEN BAN BAN GIAO",
+        "BIEN BAN KIEM TRA",
+        "BIEN BAN HOP",
+        "MINUTES OF MEETING",
+    }
 )
 _CONTRACT_MINUTES_FILENAME_RE = re.compile(
     r"(?:^|[^A-Z0-9])(?:"
     r"PLHD|PL[\-_ ]?HD|PHU\s*LUC\s*HOP\s*DONG|HOP\s*DONG|"
     r"HDMB|HDTC|HDTV|HDXL|HDKT|"
-    r"BIEN\s*BAN|BBNT|BBLV|BBBG|BBH|BB|HD"
+    r"BIEN\s*BAN|BBNT|BBLV|BBBG|BBKT|BBH|BB|HD"
     r")(?:[^A-Z0-9]|$)",
     re.IGNORECASE,
 )
@@ -217,7 +225,11 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "BAO CAO KHAO SAT": "BCKS",
     "BAO CAO THAM TRA": "BCTT",
     "BIEN BAN": "BB",
+    "BIEN BAN LAM VIEC": "BBLV",
     "BIEN BAN NGHIEM THU": "BBNT",
+    "BIEN BAN BAN GIAO": "BBBG",
+    "BIEN BAN KIEM TRA": "BBKT",
+    "BIEN BAN HOP": "BBH",
     "HOP DONG": "HD",
     "PHU LUC HOP DONG": "PLHD",
     "PHU LUC": "PL",
@@ -319,9 +331,50 @@ def _doc_number_contains_type_code(doc_type_code: str, doc_number_slug: str) -> 
     return tc in segments
 
 
+_STAKEHOLDER_BRAND_MAP: tuple[tuple[str, str], ...] = (
+    ("BAN QUAN LY DU AN", "Ban"),
+    ("BAN QLDA", "Ban"),
+    ("BQLDA", "Ban"),
+    ("CHU DAU TU", "Ban"),
+    ("VIET NAM THINH VUONG", "VPB"),
+    ("VPBANK", "VPB"),
+    ("VPB", "VPB"),
+    ("VIETINBANK", "Vietin"),
+    ("NGAN HANG TMCP CONG THUONG", "Vietin"),
+    ("CONG THUONG VIET NAM", "Vietin"),
+    ("DAU TU VA PHAT TRIEN", "BIDV"),
+    ("BIDV", "BIDV"),
+    ("NGOAI THUONG", "VCB"),
+    ("VIETCOMBANK", "VCB"),
+    ("AGRIBANK", "Agribank"),
+    ("NONG NGHIEP VA PHAT TRIEN NONG THON", "Agribank"),
+    ("NGAN HANG QUAN DOI", "MB"),
+    ("MBBANK", "MB"),
+    ("TECHCOMBANK", "TCB"),
+    ("KY THUONG", "TCB"),
+    ("NGAN HANG A CHAU", "ACB"),
+    ("TIEN PHONG", "TPB"),
+    ("TPBANK", "TPB"),
+    ("SAI GON HA NOI", "SHB"),
+    ("TU VAN GIAM SAT", "TVGS"),
+    ("TVGS", "TVGS"),
+    ("TU VAN THIET KE", "TVTK"),
+    ("TVTK", "TVTK"),
+    ("TU VAN THAM TRA", "TVTT"),
+    ("TVTT", "TVTT"),
+    ("UY BAN NHAN DAN", "UBND"),
+    ("UBND", "UBND"),
+    ("BO XAY DUNG", "BXD"),
+    ("BO GIAO THONG VAN TAI", "BGTVT"),
+    ("CUC DUONG SAT", "CDS"),
+    ("KHO BAC NHA NUOC", "KBNN"),
+    ("NGAN HANG", "NH"),
+)
+
 _ORG_PREFIX_STRIP_RE = re.compile(
     r"^(?:"
     r"BEN\s+[AB]\s*(?:\([^\)]*\))?\s*[:\-]?\s*|"
+    r"NHA\s+THAU\s*(?:THI\s+CONG|CUNG\s+CAP|TU\s+VAN)?\s*[:\-]?\s*|"
     r"CONG\s+TY\s+CO\s+PHAN\s+TAP\s+DOAN\s+|"
     r"CONG\s+TY\s+CO\s+PHAN\s+|CONG\s+TY\s+CP\s+|CTY\s+CP\s+|CTCP\s+|"
     r"CONG\s+TY\s+TRACH\s+NHIEM\s+HUU\s+HAN\s+MOT\s+THANH\s+VIEN\s+|"
@@ -333,50 +386,132 @@ _ORG_PREFIX_STRIP_RE = re.compile(
     re.IGNORECASE,
 )
 _ORG_FILLER_LEAD_RE = re.compile(
-    r"^(?:DAU\s+TU\s+VA\s+|THUONG\s+MAI\s+VA\s+DICH\s+VU\s+|THUONG\s+MAI\s+|"
+    r"^(?:DAU\s+TU\s+VA\s+XAY\s+DUNG\s+|XAY\s+DUNG\s+VA\s+THUONG\s+MAI\s+|"
+    r"XAY\s+DUNG\s+GIAO\s+THONG\s+|XAY\s+DUNG\s+CONG\s+TRINH\s+|XAY\s+DUNG\s+|"
+    r"DAU\s+TU\s+VA\s+|THUONG\s+MAI\s+VA\s+DICH\s+VU\s+|THUONG\s+MAI\s+|"
     r"DICH\s+VU\s+|SAN\s+XUAT\s+|XUAT\s+NHAP\s+KHAU\s+|DAU\s+TU\s+|PHAT\s+TRIEN\s+|"
-    r"TU\s+VAN\s+THIET\s+KE\s+|TU\s+VAN\s+)+",
+    r"TU\s+VAN\s+THIET\s+KE\s+|TU\s+VAN\s+GIAM\s+SAT\s+|TU\s+VAN\s+|VAT\s+LIEU\s+)+",
     re.IGNORECASE,
 )
 _SUMMARY_PARTIES_CLAUSE_RE = re.compile(
     r"\bgi[ữư]a\s+(?P<p1>[^.;\n]+?)\s+v[àa]\s+(?P<p2>[^.;\n]+)",
     re.IGNORECASE,
 )
+_MINUTES_WITH_PARTY_RE = re.compile(
+    r"\b(?:l[àa]m\s+vi[ệe]c|h[ọo]p|trao\s+đ[ổo]i)\s+v[ớo]i\s+(?P<party>[^.,;:\n]+?)(?=\s+(?:v[ềe]\b|t[ạa]i\b|ng[àa]y\b)|$)",
+    re.IGNORECASE,
+)
+_PRESERVE_UPPER_ACRONYMS: frozenset[str] = frozenset(
+    {
+        "GPMB", "TKKT", "TKBVTC", "BPTC", "HSMT", "HSDT", "HSTK", "BQLDA", "BQLDADS",
+        "TVGS", "TVTK", "TVTT", "UBND", "HDND", "BXD", "BGTVT", "BTC", "KBNN", "CDS",
+        "CDSVN", "VAT", "BIM", "CAD", "FIDIC", "RAMS", "SLA", "VPB", "BIDV",
+        "VCB", "MB", "ACB", "TCB", "SHB", "TPB", "TEDI", "QD", "CV", "BB", "BBLV",
+        "BBNT", "BBBG", "BBKT", "BBH", "HD", "PLHD", "PL", "BC", "TB", "GM", "KH",
+        "XL", "TV", "NT", "NH", "KM", "BCTC", "TGDA", "CLVH", "VN", "QLCL",
+    }
+)
+_DANGLING_TAIL_WORDS: frozenset[str] = frozenset(
+    {
+        "cho", "cua", "va", "ve", "tai", "theo", "voi", "cac", "tu", "den",
+        "trong", "tren", "duoi", "ngay", "so", "de", "la", "nhu", "bi", "duoc",
+    }
+)
+_DOC_TYPE_REDUNDANT_PREFIX_RE: dict[str, re.Pattern[str]] = {
+    "BBLV": re.compile(r"^(?:bien\s+ban\s+lam\s+viec|lam\s+viec|bien\s+ban)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BBNT": re.compile(r"^(?:bien\s+ban\s+nghiem\s+thu|bien\s+ban)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BBBG": re.compile(r"^(?:bien\s+ban\s+ban\s+giao|bien\s+ban)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BBKT": re.compile(r"^(?:bien\s+ban\s+kiem\s+tra|bien\s+ban)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BBH": re.compile(r"^(?:bien\s+ban\s+hop|bien\s+ban)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BB": re.compile(r"^(?:bien\s+ban\s+(?:lam\s+viec|nghiem\s+thu|ban\s+giao|kiem\s+tra|hop)|bien\s+ban)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "QD": re.compile(r"^(?:quyet\s+dinh)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "TTR": re.compile(r"^(?:to\s+trinh)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "TB": re.compile(r"^(?:thong\s+bao)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BC": re.compile(r"^(?:bao\s+cao)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "GM": re.compile(r"^(?:giay\s+moi)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "CV": re.compile(r"^(?:cong\s+van)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "HD": re.compile(r"^(?:hop\s+dong)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "PLHD": re.compile(r"^(?:phu\s+luc\s+hop\s+dong|phu\s+luc)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+}
+_PROJECT_TAIL_STRIP_RE = re.compile(
+    r"\s+(?:thuoc|cua|tai)\s+du\s+an\b.*$",
+    re.IGNORECASE,
+)
+
+
+def _trim_on_word_boundary(text: str, max_len: int) -> str:
+    """Shorten `text` to <= `max_len` without slicing inside a word or number token (e.g. `2352` -> `235`)."""
+    s = (text or "").strip(" _-.")
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len]
+    # If the very next char is a separator, `cut` already ends cleanly at a word boundary
+    if max_len < len(s) and s[max_len] in "_- .":
+        return cut.rstrip(" _-.") or cut
+    # Walk back to the last separator if it keeps >= 50% of budget
+    last_sep = max(cut.rfind("-"), cut.rfind("_"), cut.rfind(" "))
+    if last_sep >= max(6, int(max_len * 0.5)):
+        trimmed = cut[:last_sep].rstrip(" _-.")
+        if trimmed:
+            return trimmed
+    return cut.rstrip(" _-.") or cut
+
+
+def _resolve_minutes_code(
+    doc_type: str | None,
+    summary: str | None,
+    fallback_stem: str = "",
+) -> str:
+    """Resolve specific Minutes code (`BBLV`, `BBNT`, `BBBG`, `BBKT`, `BBH`, or `BB`) to avoid redundant text."""
+    up_type = to_matching_upper(doc_type or "")
+    if up_type in _DOC_TYPE_CODE_MAP and _DOC_TYPE_CODE_MAP[up_type] != "BB":
+        return _DOC_TYPE_CODE_MAP[up_type]
+    probe = to_matching_upper(f"{summary or ''} {fallback_stem or ''}")
+    if "NGHIEM THU" in probe or "BBNT" in probe:
+        return "BBNT"
+    if "LAM VIEC" in probe or "BBLV" in probe:
+        return "BBLV"
+    if "BAN GIAO" in probe or "BBBG" in probe:
+        return "BBBG"
+    if "KIEM TRA" in probe or "BBKT" in probe:
+        return "BBKT"
+    if "BIEN BAN HOP" in probe or "HOP GIAO BAN" in probe or "BBH" in probe:
+        return "BBH"
+    return "BB"
 
 
 def _shorten_contract_party(raw_party: str) -> str:
-    """Turn a verbose organization/company name into a crisp readable tag (e.g. 'MinhPhat', 'XDSongHong')."""
+    """Turn a stakeholder/company/bank name into a crisp tag (e.g. 'Ban', 'VPB', 'TVGS', 'Alpha', 'MienTrung')."""
     raw = strip_accents(raw_party or "").strip(" .,:;-–—")
     if not raw:
         return ""
-    # Check parenthesized uppercase acronym like '(TEDI)' or '(BQLDA)' (ignoring role labels)
+    cleaned = re.sub(r"\([^\)]*\)", " ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,:;-–—")
+    up = to_matching_upper(cleaned)
+    # 1. Brand / standard Ban QLDA stakeholder codes (Ban, VPB, BIDV, TVGS, UBND...)
+    for phrase, abbr in _STAKEHOLDER_BRAND_MAP:
+        if re.search(rf"(?:^|[^A-Z0-9]){re.escape(phrase)}(?:[^A-Z0-9]|$)", up):
+            return abbr
+    # 2. Parenthesized uppercase acronym like '(TEDI)' (ignoring generic role labels)
     for m_par in re.finditer(r"\(([A-Za-z0-9\-]{2,12})\)", raw):
         token = m_par.group(1).strip()
         if token.upper() not in ("BENA", "BENB", "MUA", "BAN", "CDT", "NT") and any(
             ch.isupper() for ch in token
         ):
             return token
-    cleaned = re.sub(r"\([^\)]*\)", " ", raw)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,:;-–—")
-    up = to_matching_upper(cleaned)
-    for phrase, abbr in _ISSUER_SHORT_MAP:
-        if phrase in up:
-            return strip_accents(abbr)
     stripped = _ORG_PREFIX_STRIP_RE.sub("", up).strip()
     if stripped:
         filler_trimmed = _ORG_FILLER_LEAD_RE.sub("", stripped).strip()
         if len([w for w in re.split(r"[^A-Za-z0-9]+", filler_trimmed) if w]) >= 1:
             stripped = filler_trimmed
     core = stripped or up
-    core = re.sub(r"\bXAY\s+DUNG\b", "XD", core)
     words = [w for w in re.split(r"[^A-Za-z0-9]+", core) if w]
     if not words:
         return ""
-    # Keep up to 3 crisp words in PascalCase (preserving short uppercase acronyms like XD, MTV)
     picked = words[:3]
     parts: list[str] = []
     for w in picked:
-        if len(w) <= 3 and w.isalpha() and w in ("XD", "TM", "DV", "DT", "TV", "KT", "VT", "GT", "BXD", "GTVT"):
+        if w.upper() in _PRESERVE_UPPER_ACRONYMS:
             parts.append(w.upper())
         else:
             parts.append(w[:1].upper() + w[1:].lower())
@@ -387,20 +522,22 @@ def _shorten_contract_party(raw_party: str) -> str:
 def _extract_contract_parties_slug(
     issuer_name: str | None,
     summary: str | None,
+    *,
+    fallback_stem: str = "",
+    max_parties: int = 3,
 ) -> tuple[str, bool]:
-    """Extract compact 'PartyA-PartyB' slug for Contracts/PLHĐ. Returns `(slug, found_two_parties)`."""
+    """Extract compact stakeholder list ('Ban-VPB-MienTrung', 'SongHong-MinhPhat'). Returns `(slug, has_multi)`."""
     raw_parties: list[str] = []
     if issuer_name:
         cleaned_iss = re.sub(r"\s+", " ", issuer_name).strip()
-        # Split on explicit two-party separators
         split_parts = re.split(
-            r"\s+(?:[-–—&/]|v[àa])\s+|\s*[-–—]\s*(?=(?:C[ôo]ng\s+ty|Cty|Ban\s+|UBND|T[ậa]p\s+đo[àa]n|T[ổo]ng\s+c[ôo]ng|B[êe]n\s+))",
+            r"\s*(?:[,;]|[-–—&/]|\bv[àa]\b)\s*",
             cleaned_iss,
             flags=re.IGNORECASE,
         )
         split_parts = [p.strip(" .,:;-–—") for p in split_parts if p and p.strip(" .,:;-–—")]
         if len(split_parts) >= 2:
-            raw_parties = split_parts[:2]
+            raw_parties = split_parts[:max_parties]
 
     if len(raw_parties) < 2 and summary:
         m = _SUMMARY_PARTIES_CLAUSE_RE.search(summary)
@@ -410,18 +547,36 @@ def _extract_contract_parties_slug(
             if p1 and p2:
                 raw_parties = [p1, p2]
 
-    if len(raw_parties) >= 2:
-        t1 = _shorten_contract_party(raw_parties[0])
-        t2 = _shorten_contract_party(raw_parties[1])
-        if t1 and t2 and t1.lower() != t2.lower():
-            return f"{t1}-{t2}"[:34], True
-        if t1 or t2:
-            return (t1 or t2)[:24], False
+    if not raw_parties:
+        for src_txt in (summary or "", fallback_stem.replace("_", " ")):
+            m_with = _MINUTES_WITH_PARTY_RE.search(src_txt)
+            if m_with:
+                party_txt = m_with.group("party").strip(" .,:;-–—")
+                if party_txt:
+                    if issuer_name:
+                        raw_parties = [issuer_name, party_txt]
+                    else:
+                        raw_parties = [party_txt]
+                    break
 
-    if issuer_name:
-        t_single = _shorten_contract_party(issuer_name)
-        if t_single:
-            return t_single[:24], False
+    if not raw_parties and issuer_name:
+        raw_parties = [issuer_name]
+
+    tags: list[str] = []
+    seen_low: set[str] = set()
+    for p in raw_parties:
+        t = _shorten_contract_party(p)
+        if t and t.lower() not in seen_low:
+            seen_low.add(t.lower())
+            tags.append(t)
+        if len(tags) >= max_parties:
+            break
+
+    if len(tags) >= 2:
+        joined = "-".join(tags)
+        return _trim_on_word_boundary(joined, 38), True
+    if len(tags) == 1:
+        return tags[0][:24], False
     return "", False
 
 
@@ -456,26 +611,59 @@ def _slug_issuer(issuer_name: str | None, *, omit_empty: bool = True) -> str:
     return acronym[:16] or ("" if omit_empty else "CoQuan")
 
 
+def _normalize_summary_word_casing(words: list[str]) -> list[str]:
+    """Convert noisy ALL-CAPS multi-word prose into clean Sentence case while preserving acronyms/codes."""
+    alpha_words = [w for w in words if any(ch.isalpha() for ch in w)]
+    if len(alpha_words) < 3:
+        return words
+    alpha_chars = [ch for w in alpha_words for ch in w if ch.isalpha()]
+    if len(alpha_chars) < 10:
+        return words
+    upper_ratio = sum(1 for ch in alpha_chars if ch.isupper()) / len(alpha_chars)
+    if upper_ratio < 0.65:
+        return words
+    normalized: list[str] = []
+    for w in words:
+        up = w.upper()
+        if up in _PRESERVE_UPPER_ACRONYMS or (any(ch.isdigit() for ch in w) and any(ch.isalpha() for ch in w)):
+            normalized.append(up)
+        else:
+            normalized.append(w.lower())
+    return normalized
+
+
 def _slug_summary(
     summary: str | None,
     fallback_stem: str,
     max_words: int = 8,
     *,
     word_separator: str = "-",
+    doc_type_code: str | None = None,
 ) -> str:
     sep = word_separator if word_separator in SUPPORTED_RENAME_SEPARATORS else "-"
     ascii_txt = strip_accents(summary or "").strip()
     ascii_txt = _SUMMARY_LEAD_RE.sub("", ascii_txt).strip()
+    if ascii_txt and doc_type_code:
+        rx = _DOC_TYPE_REDUNDANT_PREFIX_RE.get(doc_type_code.upper())
+        if rx is not None:
+            deduped = rx.sub("", ascii_txt).strip()
+            if len([w for w in re.split(r"[^A-Za-z0-9]+", deduped) if w]) >= 2:
+                ascii_txt = deduped
     if ascii_txt:
         trimmed_filler = _SUMMARY_FILLER_LEAD_RE.sub("", ascii_txt).strip()
         if len([w for w in re.split(r"[^A-Za-z0-9]+", trimmed_filler) if w]) >= 4:
             ascii_txt = trimmed_filler
+        trimmed_proj = _PROJECT_TAIL_STRIP_RE.sub("", ascii_txt).strip(" ,;:-")
+        if len([w for w in re.split(r"[^A-Za-z0-9]+", trimmed_proj) if w]) >= 3:
+            ascii_txt = trimmed_proj
     if not ascii_txt:
         ascii_txt = strip_accents(fallback_stem or "").strip()
     words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_txt) if w]
     if not words:
         return "Van-ban" if sep == "-" else ("Van ban" if sep == " " else "Van_ban")
-    selected = words[: max(3, int(max_words or 8))]
+    words = _normalize_summary_word_casing(words)
+    limit_words = max(3, int(max_words or 8))
+    selected = words[:limit_words]
     if selected:
         selected[0] = selected[0][:1].upper() + selected[0][1:]
     joined = sep.join(selected)
@@ -564,7 +752,7 @@ def fit_filename_to_path_limit(
     avail = limit - dir_len - len(ext) - _SUFFIX_RESERVE
     if avail < 12:
         return filename
-    trimmed = stem[:avail].rstrip(" _-.") or stem[:avail]
+    trimmed = _trim_on_word_boundary(stem, avail)
     return f"{trimmed}{ext}"
 
 
@@ -681,8 +869,12 @@ def build_standardized_filename(
     date_slug = _slug_issue_date(
         issue_date, date_format=eff_date_fmt, omit_empty=eff_omit_empty
     )
+    up_doc_type = to_matching_upper(doc_type or "")
     doc_type_slug = _slug_doc_type(doc_type)
     stem_fallback = _strip_standard_prefix(orig_path.stem, doc_type_code=doc_type_slug)
+    if up_doc_type in _MINUTES_DOC_TYPE_UPPERS:
+        doc_type_slug = _resolve_minutes_code(doc_type, summary, stem_fallback)
+        stem_fallback = _strip_standard_prefix(orig_path.stem, doc_type_code=doc_type_slug)
     doc_num_slug = _slug_doc_number(doc_number, omit_empty=eff_omit_empty)
     issuer_slug = _slug_issuer(issuer_name, omit_empty=eff_omit_empty)
     summary_slug = _slug_summary(
@@ -690,6 +882,7 @@ def build_standardized_filename(
         stem_fallback,
         max_words=eff_max_words,
         word_separator=eff_summary_sep,
+        doc_type_code=doc_type_slug,
     )
 
     # Anti-duplication: omit doc_type if doc_number already embeds the exact type code (e.g. 125-QD-UBND)
@@ -698,11 +891,52 @@ def build_standardized_filename(
 
     cap = max(45, int(eff_max_len or 120))
 
+    # Smart Minutes (BBLV / BBNT / BBBG / BBKT / BBH / BB) naming when using default tokens:
+    # Include date + specific code (BBLV/BBNT/...) + concise stakeholders (Ban-VPB-MienTrung, Ban-TVGS-Alpha) + topic (no redundant "Bien-ban-lam-viec").
+    if not eff_template and up_doc_type in _MINUTES_DOC_TYPE_UPPERS:
+        parties_slug, has_multi_parties = _extract_contract_parties_slug(
+            issuer_name,
+            summary,
+            fallback_stem=stem_fallback,
+            max_parties=3,
+        )
+        # Preserve explicit [Cơ quan] token behavior (e.g. BQLDADS) when caller explicitly chose [Cơ quan] for a single agency
+        if not (RENAME_TOKEN_ISSUER in active_tokens and not has_multi_parties):
+            clean_min_sum = summary or ""
+            if parties_slug and clean_min_sum:
+                trimmed_min = _SUMMARY_PARTIES_CLAUSE_RE.sub("", clean_min_sum).strip(" ,;:-–—.")
+                trimmed_min = _MINUTES_WITH_PARTY_RE.sub("", trimmed_min).strip(" ,;:-–—.")
+                if len([w for w in re.split(r"[^A-Za-z0-9]+", strip_accents(trimmed_min)) if w]) >= 2:
+                    clean_min_sum = trimmed_min
+            min_summary_slug = _slug_summary(
+                clean_min_sum,
+                stem_fallback,
+                max_words=eff_max_words,
+                word_separator=eff_summary_sep,
+                doc_type_code=doc_type_slug or "BB",
+            )
+            fixed_parts = [p for p in (date_slug, doc_type_slug, doc_num_slug, parties_slug) if p]
+            if min_summary_slug:
+                fixed_len = sum(len(p) for p in fixed_parts) + len(fixed_parts) + len(ext)
+                avail_summary = max(12, cap - fixed_len)
+                if len(min_summary_slug) > avail_summary:
+                    min_summary_slug = _trim_on_word_boundary(min_summary_slug, avail_summary) or "BB"
+                fixed_parts.append(min_summary_slug)
+            joined = eff_field_sep.join(fixed_parts) if fixed_parts else (doc_type_slug or "BB")
+            if len(joined) + len(ext) > cap:
+                joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
+            candidate = f"{joined}{ext}"
+            return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
+
     # Smart Contract / Addendum (PLHĐ / HĐ) naming when using default tokens (no custom template):
-    # Omit date prefix and highlight `PLHD` / `HD` + number + `Bên A - Bên B` + clean subject ("về việc gì").
-    up_doc_type = to_matching_upper(doc_type or "")
+    # Omit date prefix and highlight `PLHD` / `HD` + number + concise stakeholders + clean subject ("về việc gì").
     if not eff_template and up_doc_type in _CONTRACT_DOC_TYPE_UPPERS:
-        parties_slug, has_two_parties = _extract_contract_parties_slug(issuer_name, summary)
+        parties_slug, has_two_parties = _extract_contract_parties_slug(
+            issuer_name,
+            summary,
+            fallback_stem=stem_fallback,
+            max_parties=3,
+        )
         use_contract_layout = (
             up_doc_type == "PHU LUC HOP DONG"
             or has_two_parties
@@ -729,19 +963,20 @@ def build_standardized_filename(
                 stem_fallback,
                 max_words=eff_max_words,
                 word_separator=eff_summary_sep,
+                doc_type_code=lead_code,
             )
             fixed_parts = [p for p in (lead_code, clean_num, parties_slug) if p]
             if contract_summary_slug:
                 fixed_len = sum(len(p) for p in fixed_parts) + len(fixed_parts) + len(ext)
                 avail_summary = max(12, cap - fixed_len)
                 if len(contract_summary_slug) > avail_summary:
-                    contract_summary_slug = (
-                        contract_summary_slug[:avail_summary].rstrip(" _-.") or "HD"
-                    )
+                    contract_summary_slug = _trim_on_word_boundary(
+                        contract_summary_slug, avail_summary
+                    ) or "HD"
                 fixed_parts.append(contract_summary_slug)
             joined = eff_field_sep.join(fixed_parts) if fixed_parts else lead_code
             if len(joined) + len(ext) > cap:
-                joined = joined[: max(12, cap - len(ext))].rstrip(" _-.")
+                joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
             candidate = f"{joined}{ext}"
             return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
 
@@ -802,13 +1037,13 @@ def build_standardized_filename(
         avail_summary = max(10, cap - fixed_len)
         s_part = token_values[RENAME_TOKEN_SUMMARY]
         if len(s_part) > avail_summary:
-            s_part = s_part[:avail_summary].rstrip(" _-.") or "VB"
+            s_part = _trim_on_word_boundary(s_part, avail_summary) or "VB"
         token_values[RENAME_TOKEN_SUMMARY] = s_part
 
     parts = [token_values[t] for t in active_tokens if token_values.get(t)]
     joined = eff_field_sep.join(parts) if parts else "Van_ban"
     if len(joined) + len(ext) > cap:
-        joined = joined[: max(12, cap - len(ext))].rstrip(" _-.")
+        joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
     candidate = f"{joined}{ext}"
     candidate = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
     return candidate

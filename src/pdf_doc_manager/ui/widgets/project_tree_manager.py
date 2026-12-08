@@ -351,7 +351,8 @@ class SmartProjectFilingPanel(QGroupBox):
         suppress_cb: Callable[[Path], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__("Cây Thư mục & Tự động Phân loại (Smart Project Filing v1.3.0)", parent)
+        super().__init__("Cây Thư mục && Tự động Phân loại (Smart Project Filing)", parent)
+        self.setMinimumHeight(340)
         self.organizer = organizer
         self.settings_service = settings_service
         self._suppress_cb = suppress_cb
@@ -422,7 +423,8 @@ class SmartProjectFilingPanel(QGroupBox):
         self.tbl_folder_tree.setAlternatingRowColors(True)
         self.tbl_folder_tree.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_folder_tree.verticalHeader().setVisible(False)
-        self.tbl_folder_tree.setMaximumHeight(215)
+        self.tbl_folder_tree.setMinimumHeight(175)
+        self.tbl_folder_tree.setMaximumHeight(240)
         h_left = self.tbl_folder_tree.horizontalHeader()
         h_left.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         h_left.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -457,7 +459,8 @@ class SmartProjectFilingPanel(QGroupBox):
         self.tbl_history.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_history.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tbl_history.verticalHeader().setVisible(False)
-        self.tbl_history.setMaximumHeight(215)
+        self.tbl_history.setMinimumHeight(150)
+        self.tbl_history.setMaximumHeight(240)
         h_right = self.tbl_history.horizontalHeader()
         h_right.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         h_right.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)

@@ -583,6 +583,7 @@ class MainWindow(QMainWindow):
                 self.doc_service,
                 self.settings_service,
                 suppress_cb=self.folder_watcher._suppress_path,
+                page_cache=self.pdf_page_cache,
             )
             view.files_updated.connect(self._on_data_mutated)
             view.set_scope_folder_ids(scope_fids)

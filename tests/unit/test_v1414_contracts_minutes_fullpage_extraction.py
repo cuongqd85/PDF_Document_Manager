@@ -117,7 +117,7 @@ def test_plhd_and_contract_smart_naming_and_legacy_0000_00_00_flag() -> None:
             "ký ngày 28 tháng 09 năm 2025 giữa Công ty TNHH MTV Minh Phát và Công ty CP Xây dựng Sông Hồng."
         ),
     )
-    assert plhd_name.startswith("PLHD_1508-SH-MP_XDSongHong-MinhPhat_")
+    assert plhd_name.startswith("PLHD_1508-SH-MP_SongHong-MinhPhat_")
     assert "0000-00-00" not in plhd_name
     assert "260815" not in plhd_name
     assert "Dieu-chinh-noi-dung-Hop-dong-mua-ban" in plhd_name
@@ -132,7 +132,7 @@ def test_plhd_and_contract_smart_naming_and_legacy_0000_00_00_flag() -> None:
         issuer_name=None,
         summary="Về việc gia hạn tiến độ thi công giữa Ban Quản lý dự án Đường sắt và Công ty TNHH An Bình",
     )
-    assert plhd_from_summary.startswith("PLHD_02_BQLDADS-AnBinh_")
+    assert plhd_from_summary.startswith("PLHD_02_Ban-AnBinh_")
     assert is_standardized_filename(plhd_from_summary) is True
 
     # Biên bản keeps its extracted meeting date prefix
@@ -143,7 +143,7 @@ def test_plhd_and_contract_smart_naming_and_legacy_0000_00_00_flag() -> None:
         doc_number=None,
         summary="Làm việc kiểm tra hiện trường gói thầu số 02",
     )
-    assert bb_name.startswith("260822_BB_Lam-viec-kiem-tra-hien-truong")
+    assert bb_name.startswith("260822_BBLV_Kiem-tra-hien-truong")
     assert is_standardized_filename(bb_name) is True
 
     assert is_contract_or_minutes_doc("Phụ lục hợp đồng", "abc.pdf") is True

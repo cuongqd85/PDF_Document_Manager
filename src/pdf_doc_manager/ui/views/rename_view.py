@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QApplication,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -26,7 +27,9 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -78,6 +81,7 @@ from pdf_doc_manager.domain.enums import AuditActionType, FileSyncState
 from pdf_doc_manager.domain.models import AuditLogEntry, DocumentRecord
 from pdf_doc_manager.ui.widgets.collapsible_box import CollapsibleBox
 from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
+from pdf_doc_manager.ui.widgets.pdf_viewer import LruPdfPageImageCache, PdfViewerWidget
 from pdf_doc_manager.ui.widgets.project_tree_manager import SmartProjectFilingPanel
 from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.ui.workers.async_runner import (
@@ -522,6 +526,7 @@ class RenameView(QWidget):
         settings_service: SettingsService,
         *,
         suppress_cb: Callable[[Path], None] | None = None,
+        page_cache: LruPdfPageImageCache | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -540,9 +545,22 @@ class RenameView(QWidget):
         self._archive_choice: dict[int, str] = {}
         self._custom_targets: dict[int, str] = {}
         self._renamed_ids: set[int] = set()
+        self._last_previewed_doc_id: int | None = None
         self.history_service = RenameHistoryService(doc_service.db)
 
-        root = QVBoxLayout(self)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+        self._page_scroll = QScrollArea(self)
+        self._page_scroll.setWidgetResizable(True)
+        self._page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._page_body = QWidget()
+        self._page_body.setMinimumWidth(0)
+        self._page_scroll.setWidget(self._page_body)
+        outer_layout.addWidget(self._page_scroll)
+
+        root = QVBoxLayout(self._page_body)
         root.setContentsMargins(12, 8, 12, 8)
         root.setSpacing(6)
 
@@ -734,6 +752,12 @@ class RenameView(QWidget):
             "Mặc định TẮT: file đã có tên chuẩn (VD 2026-12-02_CV_... hoặc 261202_CV_...) sẽ được bảo vệ,\n"
             "không bị đổi tên lại khi Thực thi ở Chế độ 1 (đổi tên trực tiếp)."
         )
+        self.btn_toggle_preview = QPushButton("👁 Xem trước PDF")
+        self.btn_toggle_preview.setCheckable(True)
+        self.btn_toggle_preview.setChecked(True)
+        self.btn_toggle_preview.setToolTip(
+            "Bật/tắt khung xem trước PDF ngay cạnh bảng (bấm hoặc tích [✓] vào văn bản để xem nội dung và sửa tên đích)"
+        )
         self.btn_open_fullscreen = QPushButton("🖥️ Toàn màn hình")
         self.btn_open_fullscreen.setToolTip(
             "Mở bảng xem trước đổi tên của trang hiện tại trong cửa sổ riêng rộng toàn màn hình để dễ rà soát & chỉnh sửa"
@@ -754,6 +778,7 @@ class RenameView(QWidget):
             self.lbl_page,
             self.btn_next_page,
             self.chk_allow_restandardize,
+            self.btn_toggle_preview,
             self.btn_open_fullscreen,
             self.btn_smart_file_selected,
             self.btn_execute,
@@ -761,7 +786,10 @@ class RenameView(QWidget):
             self.bar_sel_layout.addWidget(w)
         root.addWidget(bar_wrap)
 
+        self.table_preview_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.table_preview_splitter.setMinimumWidth(0)
         self.tbl_files = QTableWidget(0, 5)
+        self.tbl_files.setMinimumWidth(0)
         self.tbl_files.setMinimumHeight(260)
         self.tbl_files.setHorizontalHeaderLabels(
             [
@@ -782,7 +810,16 @@ class RenameView(QWidget):
         hdr_tbl.setSectionResizeMode(self.COL_TARGET, QHeaderView.ResizeMode.Stretch)
         hdr_tbl.setSectionResizeMode(self.COL_ARCHIVE_DIR, QHeaderView.ResizeMode.ResizeToContents)
         hdr_tbl.setSectionResizeMode(self.COL_STATUS, QHeaderView.ResizeMode.ResizeToContents)
-        root.addWidget(self.tbl_files, 1)
+        self.table_preview_splitter.addWidget(self.tbl_files)
+
+        self.pdf_viewer = PdfViewerWidget(self.doc_service, page_cache=page_cache)
+        self.pdf_viewer.setMinimumHeight(260)
+        self.pdf_viewer.setMinimumWidth(340)
+        self.table_preview_splitter.addWidget(self.pdf_viewer)
+        self.table_preview_splitter.setStretchFactor(0, 58)
+        self.table_preview_splitter.setStretchFactor(1, 42)
+        self.table_preview_splitter.setSizes([580, 420])
+        root.addWidget(self.table_preview_splitter, 1)
 
         # 4. Collapsible bottom Smart Project Filing & Undo History section (collapsed by default to preserve table space)
         self.smart_filing_collapsible = CollapsibleBox(
@@ -823,12 +860,16 @@ class RenameView(QWidget):
         self.chk_allow_restandardize.toggled.connect(self._update_selected_counter)
         self.cmb_auto_mode.activated.connect(self._on_auto_mode_changed)
         self.btn_undo_rename.clicked.connect(self.open_undo_dialog)
+        self.btn_toggle_preview.toggled.connect(self._on_toggle_preview)
         self.btn_open_fullscreen.clicked.connect(self.open_fullscreen_dialog)
         self.btn_refresh.clicked.connect(self.reload)
         self.cmb_rename_filter.currentIndexChanged.connect(self.reload)
         self.btn_smart_file_selected.clicked.connect(self.smart_file_selected)
         self.btn_execute.clicked.connect(self.execute_selected)
         self.tbl_files.itemChanged.connect(self._on_table_item_changed)
+        self.tbl_files.cellClicked.connect(lambda r, _c: self._preview_row(r))
+        self.tbl_files.currentCellChanged.connect(lambda r, _c, _pr, _pc: self._preview_row(r))
+        self.smart_filing_collapsible.toggled.connect(self._on_smart_filing_toggled)
 
         self._load_config_into_controls()
         install_wheel_guard(self)
@@ -859,10 +900,52 @@ class RenameView(QWidget):
         return accepted
 
     def is_loading(self) -> bool:
-        return self._task_slot.is_loading()
+        return self._task_slot.is_loading() or self.pdf_viewer.is_rendering()
 
     def shutdown_async(self) -> None:
         self._task_slot.shutdown()
+        self.pdf_viewer.shutdown_async()
+
+    def resizeEvent(self, event: object) -> None:
+        super().resizeEvent(event)  # type: ignore[arg-type]
+        vp_w = self._page_scroll.viewport().width()
+        if vp_w > 200:
+            self._page_body.setMaximumWidth(vp_w)
+
+    def showEvent(self, event: object) -> None:
+        super().showEvent(event)  # type: ignore[arg-type]
+        vp_w = self._page_scroll.viewport().width()
+        if vp_w > 200:
+            self._page_body.setMaximumWidth(vp_w)
+
+    def _on_smart_filing_toggled(self, expanded: bool) -> None:
+        if expanded:
+            QTimer.singleShot(
+                0,
+                lambda: self._page_scroll.ensureWidgetVisible(self.smart_filing_collapsible, 0, 24),
+            )
+
+    def _on_toggle_preview(self, visible: bool) -> None:
+        self.pdf_viewer.setVisible(bool(visible))
+        if visible:
+            row = self.tbl_files.currentRow()
+            if row < 0 and self._documents:
+                row = 0
+            if row >= 0:
+                self._preview_row(row, force=True)
+
+    def _preview_row(self, row: int, *, force: bool = False) -> None:
+        if not self.btn_toggle_preview.isChecked():
+            return
+        if not (0 <= row < len(self._documents)):
+            return
+        doc = self._documents[row]
+        if doc.id is None:
+            return
+        if not force and self._last_previewed_doc_id == int(doc.id):
+            return
+        self._last_previewed_doc_id = int(doc.id)
+        self.pdf_viewer.load_document(int(doc.id), doc.file_path, doc.page_count, page=1)
 
     def _load_config_into_controls(self) -> None:
         rcfg = self.settings_service.get_config().auto_rename
@@ -1230,6 +1313,8 @@ class RenameView(QWidget):
         self._populate_table()
         self.lbl_page.setText(f"Trang {self._page_index + 1}/{self.page_count()}")
         self.btn_prev_page.setEnabled(self._page_index > 0)
+        if self._documents and self.btn_toggle_preview.isChecked():
+            self._preview_row(0)
         self.btn_next_page.setEnabled(self._page_index < self.page_count() - 1)
 
     # ------------------------------------------------------------------
@@ -1414,6 +1499,8 @@ class RenameView(QWidget):
         elif item.column() == self.COL_CHECK:
             self._check_state[doc_id] = item.checkState() == Qt.CheckState.Checked
             self._update_selected_counter()
+            if item.checkState() == Qt.CheckState.Checked:
+                self._preview_row(item.row())
 
     def _set_all_checked(self, checked: bool) -> None:
         """Select / deselect EVERY document in the current list (all pages)."""
