@@ -59,6 +59,7 @@ class DocumentFilter:
     folder_ids: list[int] = field(default_factory=list)
     file_sync_state: str | None = None
     quick_search: str | None = None
+    quick_search_scope: str = "ALL"  # "ALL" | "DOC_NUMBER" | "CONTENT"
     has_warnings_only: bool = False
     warning_code: str | None = None
     hide_duplicates: bool = False
@@ -85,6 +86,7 @@ class DocumentFilter:
             "folder_ids": list(self.folder_ids),
             "file_sync_state": self.file_sync_state,
             "quick_search": self.quick_search,
+            "quick_search_scope": self.quick_search_scope,
             "has_warnings_only": self.has_warnings_only,
             "warning_code": self.warning_code,
             "hide_duplicates": self.hide_duplicates,

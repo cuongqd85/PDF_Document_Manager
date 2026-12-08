@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -37,6 +37,12 @@ from pdf_doc_manager.application.document_service import (
 )
 from pdf_doc_manager.application.duplicate_service import DuplicateService
 from pdf_doc_manager.domain.models import DocumentRecord
+from pdf_doc_manager.ui.external_ai_transfer import (
+    build_ai_prompt_context,
+    copy_file_paths_to_clipboard,
+    copy_files_to_clipboard,
+    open_external_ai_with_files,
+)
 from pdf_doc_manager.ui.labels_vi import (
     PDF_TYPE_LABELS,
     REVIEW_STATUS_LABELS,
@@ -159,6 +165,7 @@ class DocumentsView(QWidget):
     dismiss_rename_recommendation_requested = Signal()
     export_excel_requested = Signal()
     open_duplicates_requested = Signal()
+    status_message = Signal(str)
     data_loaded = Signal()
 
     def __init__(
@@ -194,12 +201,24 @@ class DocumentsView(QWidget):
         hdr.addWidget(lbl_title)
         hdr.addSpacing(8)
 
-        self.txt_quick = QLineEdit()
-        self.txt_quick.setPlaceholderText(
-            "Tìm toàn văn FTS5 không dấu (số VB, trích yếu, nội dung PDF, kính gửi, file)..."
+        self.cmb_search_scope = QComboBox()
+        self.cmb_search_scope.addItem("Số VB + Nội dung", "ALL")
+        self.cmb_search_scope.addItem("Chỉ Số VB", "DOC_NUMBER")
+        self.cmb_search_scope.addItem("Chỉ Nội dung", "CONTENT")
+        self.cmb_search_scope.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
         )
-        self.txt_quick.setMinimumWidth(200)
-        self.btn_search_fts = QPushButton("🔍 Tìm FTS5")
+        self.cmb_search_scope.setToolTip(
+            "Chọn phạm vi tìm nhanh: cả Số VB + Nội dung toàn văn (FTS5), chỉ Số văn bản, hoặc chỉ Nội dung/Trích yếu"
+        )
+
+        self.txt_quick = QLineEdit()
+        self.txt_quick.setClearButtonEnabled(True)
+        self.txt_quick.setPlaceholderText(
+            "Gõ Số VB (VD: 1508/PLHĐ) hoặc từ khóa nội dung để tìm tức thì..."
+        )
+        self.txt_quick.setMinimumWidth(180)
+        self.btn_search_fts = QPushButton("🔍 Tìm")
         self.btn_search_fts.setProperty("primary", True)
 
         self.btn_columns = QToolButton()
@@ -211,6 +230,7 @@ class DocumentsView(QWidget):
 
         self.btn_refresh = QPushButton("Làm mới")
 
+        hdr.addWidget(self.cmb_search_scope)
         hdr.addWidget(self.txt_quick, 1)
         hdr.addWidget(self.btn_search_fts)
         hdr.addWidget(self.btn_columns)
@@ -236,6 +256,43 @@ class DocumentsView(QWidget):
         self.btn_rename_std.setToolTip(
             "Xem trước Tên cũ -> Tên mới và đổi tên tệp theo chuẩn [YYYY-MM-DD]_[LoaiVB]_[SoVB]_[TrichYeu]"
         )
+        self.btn_open_source = QPushButton("📂 Mở nguồn")
+        self.btn_open_source.setToolTip(
+            "Mở thư mục chứa và bôi đen file PDF gốc trong Windows Explorer (Ctrl+Shift+O)"
+        )
+        self.btn_send_to_ai = QPushButton("🤖 Copy / Gửi AI")
+        self.btn_send_to_ai.setToolTip(
+            "Copy file PDF gốc vào Clipboard (Ctrl+Shift+C) để Ctrl+V thẳng vào Gemini, ChatGPT, Claude, NotebookLM, Zalo — hoặc kéo thả trực tiếp dòng từ bảng!"
+        )
+        self.send_ai_menu = QMenu(self.btn_send_to_ai)
+        self.act_ai_copy_file = self.send_ai_menu.addAction(
+            "📋 Copy file PDF (Ctrl+V vào Gemini / ChatGPT / Zalo)"
+        )
+        self.send_ai_menu.addSeparator()
+        self.act_ai_open_gemini = self.send_ai_menu.addAction(
+            "✨ Copy file + Mở Gemini (gemini.google.com)"
+        )
+        self.act_ai_open_chatgpt = self.send_ai_menu.addAction(
+            "💬 Copy file + Mở ChatGPT (chatgpt.com)"
+        )
+        self.act_ai_open_notebooklm = self.send_ai_menu.addAction(
+            "📓 Copy file + Mở NotebookLM"
+        )
+        self.act_ai_open_claude = self.send_ai_menu.addAction(
+            "🧠 Copy file + Mở Claude (claude.ai)"
+        )
+        self.send_ai_menu.addSeparator()
+        self.act_ai_copy_prompt = self.send_ai_menu.addAction(
+            "📝 Copy thông tin & nội dung VB (Prompt dán hỏi AI)"
+        )
+        self.act_ai_copy_path = self.send_ai_menu.addAction(
+            "🔗 Copy đường dẫn file gốc"
+        )
+        self.act_ai_open_source = self.send_ai_menu.addAction(
+            "📂 Mở tại nguồn (Windows Explorer)"
+        )
+        self.btn_send_to_ai.setMenu(self.send_ai_menu)
+
         self.btn_export_excel = QPushButton("📊 Xuất Excel")
         self.btn_duplicates = QPushButton("🧹 Trùng lặp")
         self.btn_duplicates.setToolTip(
@@ -257,6 +314,8 @@ class DocumentsView(QWidget):
         )
 
         for b in (
+            self.btn_send_to_ai,
+            self.btn_open_source,
             self.btn_summarize_ai,
             self.btn_extract_selected,
             self.btn_requeue_ai,
@@ -268,6 +327,18 @@ class DocumentsView(QWidget):
         ):
             self.action_bar_layout.addWidget(b)
         root.addWidget(action_wrap)
+
+        self.lbl_transfer_toast = QLabel("")
+        self.lbl_transfer_toast.setWordWrap(True)
+        self.lbl_transfer_toast.setStyleSheet(
+            "background-color: #ECFDF5; color: #065F46; border: 1px solid #6EE7B7; "
+            "border-radius: 5px; padding: 5px 10px; font-weight: 600;"
+        )
+        self.lbl_transfer_toast.setVisible(False)
+        root.addWidget(self.lbl_transfer_toast)
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(lambda: self.lbl_transfer_toast.setVisible(False))
 
         # Prominent 1-click Rename Recommendation Banner (shown when new non-standard files arrive)
         self._recommended_items: list[RenamePreviewItem] = []
@@ -398,6 +469,8 @@ class DocumentsView(QWidget):
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        self.table.setDragEnabled(True)
+        self.table.setDragDropMode(QTableView.DragDropMode.DragOnly)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(False)
@@ -434,7 +507,7 @@ class DocumentsView(QWidget):
         self.lbl_color_legend = QLabel(
             "<span style='color:#1D4ED8;font-weight:700;'>● Đậm xanh</span>: Chưa đổi tên &nbsp;·&nbsp; "
             "<span style='color:#9A3412;font-weight:700;'>⏳ Đậm cam</span>: Chưa trích xuất/Chờ AI &nbsp;·&nbsp; "
-            "<span style='color:#475569;'>Chữ thường</span>: Đã đổi tên chuẩn"
+            "<span style='color:#475569;'>Kéo thả dòng hoặc Ctrl+Shift+C để dán file PDF vào Gemini / ChatGPT</span>"
         )
         self.lbl_color_legend.setTextFormat(Qt.TextFormat.RichText)
         self.lbl_color_legend.setWordWrap(True)
@@ -519,6 +592,31 @@ class DocumentsView(QWidget):
         self.model.checked_changed.connect(self._on_checked_count_changed)
         self.btn_rename_std.clicked.connect(self._on_rename_std_clicked)
         self.cmb_rename_state.currentIndexChanged.connect(self._on_apply_filters)
+        self.btn_open_source.clicked.connect(self._on_open_source_clicked)
+        self.act_ai_copy_file.triggered.connect(self.copy_selected_files_to_clipboard)
+        self.act_ai_open_gemini.triggered.connect(lambda: self.send_selected_to_external_ai("gemini"))
+        self.act_ai_open_chatgpt.triggered.connect(lambda: self.send_selected_to_external_ai("chatgpt"))
+        self.act_ai_open_notebooklm.triggered.connect(lambda: self.send_selected_to_external_ai("notebooklm"))
+        self.act_ai_open_claude.triggered.connect(lambda: self.send_selected_to_external_ai("claude"))
+        self.act_ai_copy_prompt.triggered.connect(self.copy_selected_ai_prompt_to_clipboard)
+        self.act_ai_copy_path.triggered.connect(self.copy_selected_paths_to_clipboard)
+        self.act_ai_open_source.triggered.connect(self._on_open_source_clicked)
+
+        self._shortcut_copy_files = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
+        self._shortcut_copy_files.activated.connect(self.copy_selected_files_to_clipboard)
+        self._shortcut_open_source = QShortcut(QKeySequence("Ctrl+Shift+O"), self)
+        self._shortcut_open_source.activated.connect(self._on_open_source_clicked)
+
+        self._search_debounce = QTimer(self)
+        self._search_debounce.setSingleShot(True)
+        self._search_debounce.setInterval(260)
+        self._search_debounce.timeout.connect(self._on_apply_filters)
+        self.txt_quick.textEdited.connect(lambda _txt: self._search_debounce.start())
+        self.txt_quick.textChanged.connect(
+            lambda txt: self._search_debounce.start() if txt == "" else None
+        )
+        self.cmb_search_scope.currentIndexChanged.connect(self._on_apply_filters)
+
         self.btn_export_excel.clicked.connect(self.export_excel_requested.emit)
         self.btn_duplicates.clicked.connect(self.open_duplicates_requested.emit)
         self.btn_delete.clicked.connect(self._on_delete_clicked)
@@ -780,6 +878,7 @@ class DocumentsView(QWidget):
             date_from=self.txt_date_from.text().strip() or None,
             date_to=self.txt_date_to.text().strip() or None,
             quick_search=self.txt_quick.text().strip() or None,
+            quick_search_scope=str(self.cmb_search_scope.currentData() or "ALL"),
         )
 
     def clear_filters(self) -> None:
@@ -802,7 +901,13 @@ class DocumentsView(QWidget):
             cmb.blockSignals(False)
         self.txt_date_from.clear()
         self.txt_date_to.clear()
+        self.txt_quick.blockSignals(True)
         self.txt_quick.clear()
+        self.txt_quick.blockSignals(False)
+        self._search_debounce.stop()
+        self.cmb_search_scope.blockSignals(True)
+        self.cmb_search_scope.setCurrentIndex(0)
+        self.cmb_search_scope.blockSignals(False)
         self._page = 1
         self.reload(refresh_filters=False)
 
@@ -997,13 +1102,115 @@ class DocumentsView(QWidget):
                 doc_ids.append(d.id)
         return doc_ids
 
+    def selected_document_records(self) -> list[DocumentRecord]:
+        """Return currently checked `[✓]` DocumentRecords, or highlighted row(s) if none checked."""
+        ids = self.selected_documents()
+        if not ids:
+            return []
+        by_id: dict[int, DocumentRecord] = {}
+        for r in range(self.model.rowCount()):
+            d = self.model.document_at(r)
+            if d is not None and d.id is not None:
+                by_id[int(d.id)] = d
+        return [by_id[i] for i in ids if i in by_id]
+
+    def _show_transfer_feedback(self, message: str, *, ok: bool = True) -> None:
+        if ok:
+            self.lbl_transfer_toast.setStyleSheet(
+                "background-color: #ECFDF5; color: #065F46; border: 1px solid #6EE7B7; "
+                "border-radius: 5px; padding: 5px 10px; font-weight: 600;"
+            )
+        else:
+            self.lbl_transfer_toast.setStyleSheet(
+                "background-color: #FEF2F2; color: #991B1B; border: 1px solid #FCA5A5; "
+                "border-radius: 5px; padding: 5px 10px; font-weight: 600;"
+            )
+        self.lbl_transfer_toast.setText(message)
+        self.lbl_transfer_toast.setVisible(True)
+        self._toast_timer.start(5000)
+        self.status_message.emit(message)
+
+    def copy_selected_files_to_clipboard(self, docs: list[DocumentRecord] | None = None) -> tuple[bool, int, str]:
+        target_docs = docs if docs is not None else self.selected_document_records()
+        if not target_docs:
+            msg = "Vui lòng chọn hoặc tích [✓] ít nhất 1 văn bản để copy file PDF."
+            self._show_transfer_feedback(msg, ok=False)
+            return False, 0, msg
+        ok, count, msg = copy_files_to_clipboard([d.file_path for d in target_docs])
+        self._show_transfer_feedback(msg, ok=ok)
+        return ok, count, msg
+
+    def copy_selected_paths_to_clipboard(self, docs: list[DocumentRecord] | None = None) -> tuple[bool, int, str]:
+        target_docs = docs if docs is not None else self.selected_document_records()
+        if not target_docs:
+            msg = "Vui lòng chọn hoặc tích [✓] ít nhất 1 văn bản để copy đường dẫn."
+            self._show_transfer_feedback(msg, ok=False)
+            return False, 0, msg
+        ok, count, msg = copy_file_paths_to_clipboard([d.file_path for d in target_docs])
+        self._show_transfer_feedback(msg, ok=ok)
+        return ok, count, msg
+
+    def send_selected_to_external_ai(
+        self,
+        target: str,
+        docs: list[DocumentRecord] | None = None,
+        *,
+        url_opener: Any = None,
+    ) -> tuple[bool, int, str]:
+        target_docs = docs if docs is not None else self.selected_document_records()
+        if not target_docs:
+            msg = "Vui lòng chọn hoặc tích [✓] ít nhất 1 văn bản trước khi chuyển sang AI."
+            self._show_transfer_feedback(msg, ok=False)
+            return False, 0, msg
+        ok, count, msg = open_external_ai_with_files(
+            target,
+            [d.file_path for d in target_docs],
+            url_opener=url_opener,
+        )
+        self._show_transfer_feedback(msg, ok=ok)
+        return ok, count, msg
+
+    def copy_selected_ai_prompt_to_clipboard(self, docs: list[DocumentRecord] | None = None) -> tuple[bool, str]:
+        target_docs = docs if docs is not None else self.selected_document_records()
+        if not target_docs:
+            msg = "Vui lòng chọn hoặc tích [✓] ít nhất 1 văn bản để tạo prompt gửi AI."
+            self._show_transfer_feedback(msg, ok=False)
+            return False, msg
+        page_texts: dict[int, str] = {}
+        for d in target_docs[:5]:
+            if d.id is not None:
+                pages = self.doc_service.doc_repo.get_pages(int(d.id))
+                txt = "\n".join((p.raw_text or "").strip() for p in pages[:3] if p.raw_text)
+                if txt:
+                    page_texts[int(d.id)] = txt
+        prompt = build_ai_prompt_context(target_docs, page_texts_by_doc=page_texts)
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(prompt)
+        msg = f"✅ Đã copy Prompt + thông tin của {len(target_docs)} văn bản — dán vào Gemini / ChatGPT để phân tích ngay!"
+        self._show_transfer_feedback(msg, ok=True)
+        return True, msg
+
+    def _on_open_source_clicked(self) -> None:
+        target_docs = self.selected_document_records()
+        if not target_docs:
+            self._show_transfer_feedback("Vui lòng chọn một văn bản để mở thư mục chứa.", ok=False)
+            return
+        ok, msg = self.doc_service.open_containing_folder(target_docs[0].file_path)
+        if not ok:
+            self._show_transfer_feedback(msg, ok=False)
+        else:
+            self._show_transfer_feedback(f"📂 Đã mở tại nguồn: {target_docs[0].file_name}", ok=True)
+
     def _on_checked_count_changed(self, count: int) -> None:
         if count > 0:
+            self.btn_send_to_ai.setText(f"🤖 Copy / Gửi AI ({count})")
             self.btn_summarize_ai.setText(f"✨ Tổng hợp ý chính (AI) ({count})")
             self.btn_extract_selected.setText(f"🔍 Trích xuất ({count})")
             self.btn_requeue_ai.setText(f"🔄 Chạy lại AI ({count})")
             self.btn_rename_std.setText(f"Đổi tên file chuẩn ({count})")
         else:
+            self.btn_send_to_ai.setText("🤖 Copy / Gửi AI")
             self.btn_summarize_ai.setText("✨ Tổng hợp ý chính (AI)")
             self.btn_extract_selected.setText("🔍 Trích xuất")
             self.btn_requeue_ai.setText("🔄 Chạy lại AI")
@@ -1050,11 +1257,22 @@ class DocumentsView(QWidget):
         if doc is None or doc.id is None:
             return
         selected_ids = self.selected_documents() or [doc.id]
+        selected_records = self.selected_document_records() or [doc]
+        n_sel = len(selected_records)
 
         menu = QMenu(self)
+        act_copy_files = menu.addAction(
+            f"📋 Copy file PDF ({n_sel} file — Ctrl+V vào Gemini / ChatGPT / Zalo)"
+        )
+        act_send_gemini = menu.addAction(f"✨ Copy file + Mở Gemini ({n_sel} file)")
+        act_send_chatgpt = menu.addAction(f"💬 Copy file + Mở ChatGPT ({n_sel} file)")
+        act_send_notebooklm = menu.addAction(f"📓 Copy file + Mở NotebookLM ({n_sel} file)")
+        act_copy_prompt = menu.addAction(f"📝 Copy Prompt & nội dung hỏi AI ({n_sel} VB)")
+        menu.addSeparator()
+        act_open_dir = menu.addAction("📂 Mở tại nguồn (Windows Explorer)")
+        act_open_pdf = menu.addAction("📄 Mở file PDF")
+        act_copy_path = menu.addAction(f"🔗 Copy đường dẫn file ({n_sel} file)")
         act_detail = menu.addAction("Xem chi tiết văn bản")
-        act_open_pdf = menu.addAction("Mở file PDF")
-        act_open_dir = menu.addAction("Mở thư mục chứa PDF")
         menu.addSeparator()
         act_copy_num = menu.addAction("Sao chép Số văn bản")
         act_copy_sum = menu.addAction("Sao chép Trích yếu")
@@ -1073,7 +1291,19 @@ class DocumentsView(QWidget):
         chosen = menu.exec(self.table.viewport().mapToGlobal(pos))  # type: ignore[arg-type]
         if chosen is None:
             return
-        if chosen == act_detail:
+        if chosen == act_copy_files:
+            self.copy_selected_files_to_clipboard(selected_records)
+        elif chosen == act_send_gemini:
+            self.send_selected_to_external_ai("gemini", selected_records)
+        elif chosen == act_send_chatgpt:
+            self.send_selected_to_external_ai("chatgpt", selected_records)
+        elif chosen == act_send_notebooklm:
+            self.send_selected_to_external_ai("notebooklm", selected_records)
+        elif chosen == act_copy_prompt:
+            self.copy_selected_ai_prompt_to_clipboard(selected_records)
+        elif chosen == act_copy_path:
+            self.copy_selected_paths_to_clipboard(selected_records)
+        elif chosen == act_detail:
             self.document_activated.emit(doc.id)
         elif chosen == act_open_pdf:
             ok, msg = self.doc_service.open_pdf_external(doc.file_path)
@@ -1083,6 +1313,8 @@ class DocumentsView(QWidget):
             ok, msg = self.doc_service.open_containing_folder(doc.file_path)
             if not ok:
                 QMessageBox.warning(self, "Không thể mở thư mục", msg)
+            else:
+                self._show_transfer_feedback(f"📂 Đã mở tại nguồn: {doc.file_name}", ok=True)
         elif chosen == act_copy_num:
             QApplication.clipboard().setText(doc.doc_number or "")
         elif chosen == act_copy_sum:

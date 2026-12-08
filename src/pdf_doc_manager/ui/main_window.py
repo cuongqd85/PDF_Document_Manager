@@ -304,9 +304,10 @@ class MainWindow(QMainWindow):
         self.cmb_project_scope.addItem("📁 Tất cả dự án", None)
 
         self.txt_global_search = QLineEdit()
-        self.txt_global_search.setPlaceholderText("Tìm nhanh FTS5 (Ctrl+K)...")
-        self.txt_global_search.setMinimumWidth(135)
-        self.txt_global_search.setMaximumWidth(185)
+        self.txt_global_search.setClearButtonEnabled(True)
+        self.txt_global_search.setPlaceholderText("Tìm Số VB / Nội dung (Ctrl+K)...")
+        self.txt_global_search.setMinimumWidth(145)
+        self.txt_global_search.setMaximumWidth(200)
 
         self.btn_notification_center = QPushButton("🔔 Thông báo (0)")
         self.btn_notification_center.setObjectName("NotificationCenterButton")
@@ -546,6 +547,7 @@ class MainWindow(QMainWindow):
             )
             view.export_excel_requested.connect(self._open_export_excel_dialog)
             view.open_duplicates_requested.connect(self.open_duplicate_manager_dialog)
+            view.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 5000))
             view.set_scope_folder_ids(scope_fids)
             if self._pending_rename_recommendations:
                 view.set_rename_recommendations(self._pending_rename_recommendations)
@@ -569,6 +571,7 @@ class MainWindow(QMainWindow):
                 lambda ids: self._enqueue_ai_extract_batch(ids, high_dpi_full_page=True)
             )
             view.summarize_requested.connect(self._enqueue_summarize_batch)
+            view.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 5000))
             view.set_scope_folder_ids(scope_fids)
             self._replace_stack_placeholder(index, view)
             return view

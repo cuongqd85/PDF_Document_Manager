@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 
 from pdf_doc_manager.application.file_renamer import (
@@ -13,6 +13,7 @@ from pdf_doc_manager.application.file_renamer import (
     is_document_unextracted,
 )
 from pdf_doc_manager.domain.models import DocumentRecord
+from pdf_doc_manager.ui.external_ai_transfer import create_file_drag_mime_data
 from pdf_doc_manager.ui.labels_vi import REVIEW_STATUS_COLORS, label_review_status
 
 # Visual distinction between already-renamed documents and new/pending documents (v1.4.10)
@@ -237,10 +238,36 @@ class DocumentTableModel(QAbstractTableModel):
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:
         if not index.isValid():
             return Qt.ItemFlag.NoItemFlags
-        base = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        base = (
+            Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+            | Qt.ItemFlag.ItemIsDragEnabled
+        )
         if index.column() == self.COL_CHECK:
             return base | Qt.ItemFlag.ItemIsUserCheckable
         return base
+
+    def mimeTypes(self) -> list[str]:
+        return ["text/uri-list"]
+
+    def mimeData(self, indexes: list[QModelIndex]) -> QMimeData:
+        """Build native file-URL drag payload (`CF_HDROP`) so rows can be dragged straight into Gemini/ChatGPT."""
+        paths: list[str] = []
+        if self._checked_ids:
+            for r in self._rows:
+                if r.id is not None and int(r.id) in self._checked_ids and r.file_path:
+                    paths.append(r.file_path)
+        if not paths:
+            seen_rows: set[int] = set()
+            for idx in indexes:
+                if not idx.isValid() or idx.row() in seen_rows:
+                    continue
+                seen_rows.add(idx.row())
+                doc = self.document_at(idx.row())
+                if doc is not None and doc.file_path:
+                    paths.append(doc.file_path)
+        mime = create_file_drag_mime_data(paths)
+        return mime if mime is not None else QMimeData()
 
     def setData(
         self,

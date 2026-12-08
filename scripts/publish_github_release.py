@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.14.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.15.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.14"
-RELEASE_TITLE = "PDF Document Manager v1.4.14 (Full-page high-DPI AI scan for Contracts/PLHD/Minutes + batch rescan & smart naming)"
+TAG_NAME = "v1.4.15"
+RELEASE_TITLE = "PDF Document Manager v1.4.15 (Instant Doc-Number/Content search + 1-click Copy/Drag-Drop PDFs to Gemini/ChatGPT)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -246,8 +246,17 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.14 (Quét nét nguyên trang cho Hợp đồng / PLHĐ / Biên bản & Quét lại hàng loạt)\n\n"
-        "**Mới trong v1.4.14:**\n"
+        "## PDF Document Manager v1.4.15 (Tìm nhanh Số VB / Nội dung + Chuyển file tức thì sang Gemini / ChatGPT / NotebookLM)\n\n"
+        "**Mới trong v1.4.15:**\n"
+        "- **Tìm tức thì theo Số văn bản hoặc Nội dung toàn văn (FTS5):**\n"
+        "  - Thêm bộ chọn phạm vi ngay cạnh ô tìm kiếm trong **Danh mục văn bản**: **`Số VB + Nội dung`** (mặc định), **`Chỉ Số VB`** (tìm chính xác số hiệu không cần dấu hay dấu `/`) và **`Chỉ Nội dung`** (tìm sâu trong trích yếu, tóm tắt & toàn văn trang PDF).\n"
+        "  - Tự động lọc tức thì khi đang gõ (debounce 260ms) kèm nút xóa nhanh `✕` và ô tìm nhanh toàn cục `Ctrl+K`.\n"
+        "- **Chuyển 1 hoặc nhiều file PDF sang Gemini / ChatGPT / NotebookLM / Claude nhanh nhất trên Windows:**\n"
+        "  - **Copy file thực vào Windows Clipboard (`CF_HDROP` — phím tắt `Ctrl+Shift+C`):** bấm **`🤖 Copy / Gửi AI`** → **`📋 Copy file PDF`** rồi sang cửa sổ **Gemini / ChatGPT / Claude / Zalo** bấm **`Ctrl+V`** là đính kèm thẳng tệp PDF ngay lập tức (hỗ trợ cả nhiều file đã tích `[✓]`, không cần mở hộp thoại chọn file!).\n"
+        "  - **1 chạm Copy file + Mở ngay trình duyệt AI:** các mục **`✨ Copy file + Mở Gemini`**, **`💬 Copy file + Mở ChatGPT`**, **`📓 Copy file + Mở NotebookLM`**, **`🧠 Copy file + Mở Claude`** tự copy file PDF vào Clipboard và mở sẵn trang AI để dán `Ctrl+V` ngay.\n"
+        "  - **Kéo-thả trực tiếp (Drag & Drop) từ bảng Danh mục văn bản:** kéo thẳng 1 dòng (hoặc toàn bộ các dòng đã tích `[✓]`) thả trực tiếp vào ô chat Gemini / ChatGPT / NotebookLM / Zalo / Windows Explorer.\n"
+        "  - **Mở nhanh tại nguồn (`📂 Mở nguồn` / `Ctrl+Shift+O`)** bôi đen đúng file PDF gốc trong Windows Explorer, kèm **`📝 Copy Prompt & nội dung VB`** và **`🔗 Copy đường dẫn file`** có sẵn ở cả **Danh mục văn bản**, **Menu chuột phải** và **Review & Liên kết**.\n\n"
+        "**Từ v1.4.14:**\n"
         "- **Quét nét nguyên Trang 1 (220 DPI) bằng AI cho Hợp đồng, Phụ lục HĐ, Biên bản & tài liệu phi hành chính:**\n"
         "  - Thêm nút **`🔬 Scan nét Tr.1`** trong tab **Review & Liên kết** kèm gợi ý trực quan ngay trên thanh cảnh báo khi văn bản bị thiếu ngày/tóm tắt, thuộc nhóm Hợp đồng / Phụ lục HĐ / Biên bản hoặc tài liệu không theo mẫu văn bản NĐ 30.\n"
         "  - Tự động gửi nguyên Trang 1 độ phân giải cao (thay vì cắt 35% đầu trang) để AI đọc đầy đủ ngày lập biên bản / ngày ký (`Hôm nay, ngày ...`, `Vào hồi ... ngày ...`), tên 2 bên ký kết (`Bên A - Bên B`) và tiêu đề/trích yếu trọn vẹn.\n"
@@ -445,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Full-page high-DPI AI scan for Contracts/PLHD/Minutes, smart PLHD/HD party naming & batch rescan",
+            "message": f"Release {TAG_NAME}: Scoped Doc-Number/Content instant search + 1-click Copy/Drag-Drop PDFs to Gemini/ChatGPT/NotebookLM",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

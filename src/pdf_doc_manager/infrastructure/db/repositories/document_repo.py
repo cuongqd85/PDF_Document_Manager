@@ -1731,12 +1731,52 @@ class DocumentRepository:
             )
 
         quick = str(f.get("quick_search") or "").strip()
+        quick_scope = str(f.get("quick_search_scope") or "ALL").strip().upper()
+        if quick_scope not in ("ALL", "DOC_NUMBER", "CONTENT"):
+            quick_scope = "ALL"
         fts_param_idx: int | None = None
         if quick:
-            fts_quick_expr = self._build_quick_search_fts_expr(quick)
+            fts_field_scope = (
+                "doc_number"
+                if quick_scope == "DOC_NUMBER"
+                else ("CONTENT" if quick_scope == "CONTENT" else "ALL")
+            )
+            fts_quick_expr = self._build_quick_search_fts_expr(quick, field_scope=fts_field_scope)
             raw_like = f"%{self._escape_like(quick)}%"
             alnum_q = self._alnum_upper(quick)
-            if fts_quick_expr:
+            if quick_scope == "DOC_NUMBER":
+                if alnum_q:
+                    alnum_like = f"%{self._escape_like(alnum_q)}%"
+                    clauses.append(
+                        "("
+                        "UPPER(REPLACE(REPLACE(REPLACE(COALESCE(d.doc_number_normalized, COALESCE(d.doc_number, '')), '/', ''), '-', ''), ' ', '')) LIKE ? ESCAPE '\\' OR "
+                        "COALESCE(d.doc_number, '') LIKE ? ESCAPE '\\' OR "
+                        "d.file_name LIKE ? ESCAPE '\\'"
+                        ")"
+                    )
+                    params.extend([alnum_like, raw_like, raw_like])
+                else:
+                    clauses.append(
+                        "(COALESCE(d.doc_number, '') LIKE ? ESCAPE '\\' OR d.file_name LIKE ? ESCAPE '\\')"
+                    )
+                    params.extend([raw_like, raw_like])
+            elif quick_scope == "CONTENT":
+                if fts_quick_expr:
+                    fts_param_idx = len(params)
+                    clauses.append(
+                        "("
+                        "d.id IN (SELECT document_id FROM documents_fts WHERE documents_fts MATCH ?) OR "
+                        "COALESCE(d.summary, '') LIKE ? ESCAPE '\\' OR "
+                        "COALESCE(d.executive_summary, '') LIKE ? ESCAPE '\\'"
+                        ")"
+                    )
+                    params.extend([fts_quick_expr, raw_like, raw_like])
+                else:
+                    clauses.append(
+                        "(COALESCE(d.summary, '') LIKE ? ESCAPE '\\' OR COALESCE(d.executive_summary, '') LIKE ? ESCAPE '\\')"
+                    )
+                    params.extend([raw_like, raw_like])
+            elif fts_quick_expr:
                 fts_param_idx = len(params)
                 if alnum_q:
                     alnum_like = f"%{self._escape_like(alnum_q)}%"
@@ -1858,12 +1898,14 @@ class DocumentRepository:
             "project_name",
             "document_group",
         }
+        if field_scope == "CONTENT":
+            return f"{{summary keywords full_text full_text_no_accent}} : ({expr})"
         if field_scope in allowed_scopes:
             return f"{field_scope} : ({expr})"
         return expr
 
     @classmethod
-    def _build_quick_search_fts_expr(cls, quick: str) -> str:
+    def _build_quick_search_fts_expr(cls, quick: str, *, field_scope: str = "ALL") -> str:
         cleaned = (quick or "").strip()
         if not cleaned:
             return ""
@@ -1873,7 +1915,7 @@ class DocumentRepository:
         alnum_q = cls._alnum_upper(cleaned)
         exprs: list[str] = []
         for cand in (cleaned, no_accent, compact, compact_no_acc, alnum_q):
-            ex = cls._build_fts_expr(cand, field_scope="ALL")
+            ex = cls._build_fts_expr(cand, field_scope=field_scope)
             if ex and ex not in exprs:
                 exprs.append(ex)
         if not exprs:

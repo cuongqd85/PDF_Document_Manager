@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QVBoxLayout,
     QWidget,
+    QApplication,
 )
 
 from pdf_doc_manager.application.document_service import (
@@ -56,6 +58,12 @@ from pdf_doc_manager.infrastructure.extraction.reference_linker import (
     RELATION_LABELS_VI,
     ReferenceChainSummary,
     ReferenceLinker,
+)
+from pdf_doc_manager.ui.external_ai_transfer import (
+    build_ai_prompt_context,
+    copy_file_paths_to_clipboard,
+    copy_files_to_clipboard,
+    open_external_ai_with_files,
 )
 from pdf_doc_manager.ui.labels_vi import (
     DOSSIER_GROUPS_VI,
@@ -93,6 +101,7 @@ class ReviewView(QWidget):
     ai_extract_requested = Signal(list)
     high_dpi_ai_extract_requested = Signal(list)
     summarize_requested = Signal(list)
+    status_message = Signal(str)
     data_loaded = Signal()
 
     def __init__(
@@ -138,11 +147,45 @@ class ReviewView(QWidget):
         lbl.setStyleSheet("font-size: 14pt; font-weight: 700; color: #1B3A5C;")
         hdr.addWidget(lbl)
         hdr.addStretch(1)
+        self.btn_send_to_ai = QPushButton("🤖 Copy / Gửi AI")
+        self.btn_send_to_ai.setToolTip(
+            "Copy file PDF hiện tại (hoặc các hồ sơ đã tích [✓]) vào Clipboard để Ctrl+V thẳng vào Gemini / ChatGPT / NotebookLM, hoặc mở tại nguồn"
+        )
+        self.send_ai_menu = QMenu(self.btn_send_to_ai)
+        self.act_ai_copy_file = self.send_ai_menu.addAction(
+            "📋 Copy file PDF (Ctrl+V vào Gemini / ChatGPT / Zalo)"
+        )
+        self.send_ai_menu.addSeparator()
+        self.act_ai_open_gemini = self.send_ai_menu.addAction(
+            "✨ Copy file + Mở Gemini (gemini.google.com)"
+        )
+        self.act_ai_open_chatgpt = self.send_ai_menu.addAction(
+            "💬 Copy file + Mở ChatGPT (chatgpt.com)"
+        )
+        self.act_ai_open_notebooklm = self.send_ai_menu.addAction(
+            "📓 Copy file + Mở NotebookLM"
+        )
+        self.act_ai_open_claude = self.send_ai_menu.addAction(
+            "🧠 Copy file + Mở Claude (claude.ai)"
+        )
+        self.send_ai_menu.addSeparator()
+        self.act_ai_copy_prompt = self.send_ai_menu.addAction(
+            "📝 Copy thông tin & nội dung VB (Prompt hỏi AI)"
+        )
+        self.act_ai_copy_path = self.send_ai_menu.addAction(
+            "🔗 Copy đường dẫn file gốc"
+        )
+        self.act_ai_open_source = self.send_ai_menu.addAction(
+            "📂 Mở tại nguồn (Windows Explorer)"
+        )
+        self.btn_send_to_ai.setMenu(self.send_ai_menu)
+
         self.btn_relink_all = QPushButton("🔗 Quét && Liên kết chuỗi VB")
         self.btn_relink_all.setToolTip(
             "Trích xuất lại toàn bộ số văn bản viện dẫn (Căn cứ / Phúc đáp / Kèm theo) và tự đánh dấu Đã trả lời"
         )
         self.btn_refresh = QPushButton("Làm mới danh sách")
+        hdr.addWidget(self.btn_send_to_ai)
         hdr.addWidget(self.btn_relink_all)
         hdr.addWidget(self.btn_refresh)
         root.addLayout(hdr)
@@ -426,6 +469,14 @@ class ReviewView(QWidget):
         splitter.setSizes([235, 455, 370])
 
         # Signals
+        self.act_ai_copy_file.triggered.connect(self._copy_current_files_for_ai)
+        self.act_ai_open_gemini.triggered.connect(lambda: self._send_current_to_external_ai("gemini"))
+        self.act_ai_open_chatgpt.triggered.connect(lambda: self._send_current_to_external_ai("chatgpt"))
+        self.act_ai_open_notebooklm.triggered.connect(lambda: self._send_current_to_external_ai("notebooklm"))
+        self.act_ai_open_claude.triggered.connect(lambda: self._send_current_to_external_ai("claude"))
+        self.act_ai_copy_prompt.triggered.connect(self._copy_current_prompt_for_ai)
+        self.act_ai_copy_path.triggered.connect(self._copy_current_paths_for_ai)
+        self.act_ai_open_source.triggered.connect(self._open_current_source_folder)
         self.btn_refresh.clicked.connect(self.reload)
         self.btn_relink_all.clicked.connect(self._relink_all_chains)
         self.btn_prev_page.clicked.connect(self._prev_page)
@@ -1329,6 +1380,73 @@ class ReviewView(QWidget):
         self.review_service.mark_needs_review(self._current_doc.id)
         self.review_updated.emit()
         self.reload()
+
+    def _active_transfer_documents(self) -> list[DocumentRecord]:
+        checked_ids = set(self.checked_document_ids())
+        if checked_ids:
+            docs = [d for d in self._queue if d.id is not None and int(d.id) in checked_ids]
+            if docs:
+                return docs
+        return [self._current_doc] if self._current_doc is not None else []
+
+    def _copy_current_files_for_ai(self) -> tuple[bool, int, str]:
+        docs = self._active_transfer_documents()
+        if not docs:
+            msg = "Chưa chọn văn bản nào để copy file PDF."
+            self.status_message.emit(msg)
+            return False, 0, msg
+        ok, count, msg = copy_files_to_clipboard([d.file_path for d in docs])
+        self.status_message.emit(msg)
+        return ok, count, msg
+
+    def _send_current_to_external_ai(self, target: str) -> tuple[bool, int, str]:
+        docs = self._active_transfer_documents()
+        if not docs:
+            msg = "Chưa chọn văn bản nào để chuyển sang AI."
+            self.status_message.emit(msg)
+            return False, 0, msg
+        ok, count, msg = open_external_ai_with_files(target, [d.file_path for d in docs])
+        self.status_message.emit(msg)
+        return ok, count, msg
+
+    def _copy_current_paths_for_ai(self) -> tuple[bool, int, str]:
+        docs = self._active_transfer_documents()
+        if not docs:
+            msg = "Chưa chọn văn bản nào để copy đường dẫn."
+            self.status_message.emit(msg)
+            return False, 0, msg
+        ok, count, msg = copy_file_paths_to_clipboard([d.file_path for d in docs])
+        self.status_message.emit(msg)
+        return ok, count, msg
+
+    def _copy_current_prompt_for_ai(self) -> tuple[bool, str]:
+        docs = self._active_transfer_documents()
+        if not docs:
+            msg = "Chưa chọn văn bản nào để tạo prompt AI."
+            self.status_message.emit(msg)
+            return False, msg
+        page_texts: dict[int, str] = {}
+        for d in docs[:5]:
+            if d.id is not None:
+                pages = self.doc_service.doc_repo.get_pages(int(d.id))
+                txt = "\n".join((p.raw_text or "").strip() for p in pages[:3] if p.raw_text)
+                if txt:
+                    page_texts[int(d.id)] = txt
+        prompt = build_ai_prompt_context(docs, page_texts_by_doc=page_texts)
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(prompt)
+        msg = f"✅ Đã copy Prompt + thông tin của {len(docs)} văn bản — dán vào Gemini / ChatGPT ngay!"
+        self.status_message.emit(msg)
+        return True, msg
+
+    def _open_current_source_folder(self) -> None:
+        docs = self._active_transfer_documents()
+        if not docs:
+            self.status_message.emit("Chưa chọn văn bản nào để mở tại nguồn.")
+            return
+        ok, msg = self.doc_service.open_containing_folder(docs[0].file_path)
+        self.status_message.emit(f"📂 Đã mở tại nguồn: {docs[0].file_name}" if ok else msg)
 
     def _reextract_current(self) -> None:
         if self._current_doc is not None and self._current_doc.id is not None:
