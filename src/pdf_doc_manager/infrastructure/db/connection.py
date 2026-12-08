@@ -366,6 +366,58 @@ class DatabaseManager:
         finally:
             check_conn.close()
 
+    def shrink_memory(self) -> None:
+        """Release idle SQLite page-cache memory and passively checkpoint WAL (safe when hiding to tray)."""
+        with self._write_lock:
+            if self._writer_conn is not None and not self._closed_final:
+                try:
+                    self._writer_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                except sqlite3.Error:
+                    pass
+                try:
+                    self._writer_conn.execute("PRAGMA shrink_memory;")
+                except sqlite3.Error:
+                    pass
+        slot: _ReadSlot | None = getattr(self._tls, "slot", None)
+        if slot is not None:
+            try:
+                slot.conn.execute("PRAGMA shrink_memory;")
+            except sqlite3.Error:
+                pass
+
+    def _total_db_files_bytes(self) -> int:
+        total = 0
+        for p in (
+            self.db_path,
+            Path(f"{self.db_path}-wal"),
+            Path(f"{self.db_path}-shm"),
+        ):
+            try:
+                if p.is_file():
+                    total += int(p.stat().st_size)
+            except OSError:
+                pass
+        return total
+
+    def compact_database(self, *, timeout_s: float = 15.0) -> tuple[int, int]:
+        """Quiesce readers, truncate WAL, and run SQLite VACUUM + optimize.
+
+        Returns `(before_bytes, after_bytes)` across `.db`, `-wal`, and `-shm`.
+        """
+        before_bytes = self._total_db_files_bytes()
+        self._quiesce_readers(timeout_s)
+        try:
+            with self._write_lock:
+                conn = self._get_writer_connection()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                conn.execute("VACUUM;")
+                conn.execute("PRAGMA optimize;")
+                conn.execute("PRAGMA shrink_memory;")
+        finally:
+            self._release_gate()
+        after_bytes = self._total_db_files_bytes()
+        return before_bytes, after_bytes
+
     def check_integrity(self) -> tuple[bool, list[str]]:
         """Run SQLite PRAGMA integrity_check and return (is_ok, messages)."""
         with self._write_lock:

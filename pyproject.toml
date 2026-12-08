@@ -1,6 +1,6 @@
 [project]
 name = "pdf-document-manager"
-version = "1.4.11"
+version = "1.4.12"
 authors = [{ name = "Nguyễn Hoàng Cường" }]
 description = "Phần mềm Windows quản lý, OCR, trích xuất và tra cứu văn bản hành chính Việt Nam chạy offline."
 readme = "README.md"

@@ -60,6 +60,9 @@ class LruPdfPageImageCache:
         with self._lock:
             return len(self._entries)
 
+    def __len__(self) -> int:
+        return self.size()
+
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()

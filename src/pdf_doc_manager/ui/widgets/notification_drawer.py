@@ -127,6 +127,51 @@ class ProjectNotificationCenterDrawer(QFrame):
         item.is_read = True
         self._render()
 
+    def dismiss_document_ids(self, doc_ids: set[int] | list[int]) -> list[int]:
+        """Remove handled document IDs from pending new-document alerts in the drawer.
+
+        When every document inside a new-document alert has been handled (renamed/kept),
+        the alert is removed from the drawer and its persisted `notification_id` is returned
+        so the caller can mark it read in SQLite as well.
+        """
+        handled = {int(d) for d in (doc_ids or ()) if d is not None}
+        if not handled:
+            return []
+        persisted_to_mark_read: list[int] = []
+        kept: list[ProjectNotificationItem] = []
+        changed = False
+        for it in self._items:
+            if not it.document_ids:
+                kept.append(it)
+                continue
+            orig_ids = [int(x) for x in it.document_ids]
+            remaining = [x for x in orig_ids if x not in handled]
+            if len(remaining) == len(orig_ids):
+                kept.append(it)
+                continue
+            changed = True
+            if not remaining and it.overdue_count == 0 and it.due_soon_count == 0:
+                it.is_read = True
+                if it.notification_id is not None:
+                    persisted_to_mark_read.append(int(it.notification_id))
+                continue
+            it.document_ids = remaining
+            if it.new_docs_count > 0:
+                it.new_docs_count = max(0, len(remaining))
+            if getattr(it, "doc_previews", None) and len(it.doc_previews) == len(orig_ids):
+                it.doc_previews = [
+                    p for d_id, p in zip(orig_ids, it.doc_previews) if d_id not in handled
+                ]
+            if not remaining:
+                it.is_read = True
+                if it.notification_id is not None:
+                    persisted_to_mark_read.append(int(it.notification_id))
+            kept.append(it)
+        if changed:
+            self._items = kept
+            self._render()
+        return persisted_to_mark_read
+
     def _render(self) -> None:
         self.tree.clear()
         if not self._items:

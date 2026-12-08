@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
+import gc
+import sys
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -1116,7 +1119,7 @@ class MainWindow(QMainWindow):
             )
             dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
             dlg.open_in_catalog_requested.connect(self._open_new_doc_in_catalog)
-            dlg.document_renamed.connect(lambda _did: self.refresh_all_data())
+            dlg.document_handled.connect(self._on_new_doc_handled_in_popup)
             self._new_docs_dialog = dlg
         dlg.add_documents(ids)
         dlg.show()
@@ -1124,6 +1127,30 @@ class MainWindow(QMainWindow):
             dlg.raise_()
             dlg.activateWindow()
         return dlg
+
+    def _on_new_doc_handled_in_popup(self, doc_id: int) -> None:
+        """Auto-dismiss main-window banners & unread notifications once a new doc is renamed/handled in popup."""
+        self.dismiss_notifications_for_documents([int(doc_id)])
+        self.refresh_all_data()
+
+    def dismiss_notifications_for_documents(self, doc_ids: list[int] | set[int]) -> None:
+        """Remove handled/renamed documents from main recommendation banners and Notification Center."""
+        handled = {int(d) for d in (doc_ids or ()) if d is not None}
+        if not handled:
+            return
+        if self._pending_rename_recommendations:
+            self._pending_rename_recommendations = [
+                it for it in self._pending_rename_recommendations if int(it.doc_id) not in handled
+            ]
+            self._sync_rename_recommendation_banners()
+        if getattr(self, "_last_new_doc_ids", None):
+            self._last_new_doc_ids = [
+                int(d) for d in self._last_new_doc_ids if int(d) not in handled
+            ]
+        persisted_ids = self.notification_drawer.dismiss_document_ids(handled)
+        for nid in persisted_ids:
+            self.notification_service.mark_notification_read(self.db, nid)
+        self._update_notification_badge()
 
     def _disable_new_docs_popup(self) -> None:
         self.config.watcher.popup_on_new_docs = False
@@ -1365,6 +1392,8 @@ class MainWindow(QMainWindow):
             self.config.auto_rename,
             suppress_cb=self.folder_watcher._suppress_path,
         )
+        if renamed_cnt > 0:
+            self.dismiss_notifications_for_documents(unique_ids)
         self.refresh_all_data()
         summary_msg = (
             f"Đã đổi tên chuẩn {renamed_cnt} tệp (giữ nguyên/đã đúng chuẩn: {skipped_cnt} tệp)."
@@ -1779,6 +1808,7 @@ class MainWindow(QMainWindow):
             self.config.auto_rename,
             suppress_cb=self.folder_watcher._suppress_path,
         )
+        self.dismiss_notifications_for_documents(target_ids)
         self.dismiss_rename_recommendations()
         if self.IDX_DOCUMENTS in self._instantiated_views:
             self._instantiated_views[self.IDX_DOCUMENTS].mark_filter_options_dirty()  # type: ignore[attr-defined]
@@ -2102,6 +2132,27 @@ class MainWindow(QMainWindow):
         if isinstance(app, QApplication):
             app.quit()
 
+    def trim_background_memory(self) -> dict[str, int]:
+        """Release PDF preview image cache, SQLite idle page cache, and OS working set when hiding to tray."""
+        cleared_pages = self.pdf_page_cache.size()
+        self.pdf_page_cache.clear()
+        try:
+            self.db.shrink_memory()
+        except Exception:
+            pass
+        collected = gc.collect()
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.kernel32.SetProcessWorkingSetSize(-1, -1, -1)
+            except Exception:
+                pass
+        return {"cleared_pages": cleared_pages, "gc_collected": collected}
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            self.trim_background_memory()
+
     def closeEvent(self, event: QCloseEvent) -> None:
         if (
             not self._force_quit
@@ -2110,6 +2161,7 @@ class MainWindow(QMainWindow):
             and self.config.tray.minimize_to_tray
         ):
             self.hide()
+            self.trim_background_memory()
             self.notify_tray(
                 APP_NAME,
                 "Ứng dụng vẫn đang chạy ngầm dưới khay hệ thống Windows.",

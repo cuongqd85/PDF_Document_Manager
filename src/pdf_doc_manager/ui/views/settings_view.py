@@ -1256,16 +1256,25 @@ class SettingsView(QWidget):
         self.lbl_last_backup.setStyleSheet("font-weight: 600; color: #1B3A5C;")
         vb.addWidget(self.lbl_last_backup)
 
-        bkp_row = QHBoxLayout()
+        bkp_wrap = QWidget()
+        bkp_row = FlowLayout(bkp_wrap, margin=0, h_spacing=8, v_spacing=6)
         self.btn_create_backup = QPushButton("Sao lưu (Backup)...")
         self.btn_create_backup.setProperty("primary", True)
         self.btn_verify_backup = QPushButton("Kiểm tra sao lưu...")
         self.btn_restore_backup = QPushButton("Khôi phục (Restore)...")
-        bkp_row.addWidget(self.btn_create_backup)
-        bkp_row.addWidget(self.btn_verify_backup)
-        bkp_row.addWidget(self.btn_restore_backup)
-        bkp_row.addStretch(1)
-        vb.addLayout(bkp_row)
+        self.btn_compact_db = QPushButton("🧹 Nén gọn CSDL (VACUUM)")
+        self.btn_compact_db.setToolTip(
+            "Thu hồi dung lượng thừa trong tệp SQLite (VACUUM + WAL checkpoint + giải phóng RAM) "
+            "sau khi xóa nhiều văn bản hoặc dọn trùng lặp."
+        )
+        for b in (
+            self.btn_create_backup,
+            self.btn_verify_backup,
+            self.btn_restore_backup,
+            self.btn_compact_db,
+        ):
+            bkp_row.addWidget(b)
+        vb.addWidget(bkp_wrap)
         root.addWidget(gb_bkp)
 
         # Group 6: Author Copyright & Optional Donate QR (260x260 + Copy STK)
@@ -1327,6 +1336,7 @@ class SettingsView(QWidget):
         self.btn_create_backup.clicked.connect(self._create_backup)
         self.btn_verify_backup.clicked.connect(self._verify_backup)
         self.btn_restore_backup.clicked.connect(self._restore_backup)
+        self.btn_compact_db.clicked.connect(self.compact_database)
 
         install_wheel_guard(self)
         self.reload()
@@ -1946,6 +1956,43 @@ class SettingsView(QWidget):
             f"• Kiểm tra toàn vẹn CSDL: {'Đạt' if rres.integrity_ok else 'Lỗi'}\n"
             f"• FTS5: {'Sẵn sàng' if rres.fts5_ok else 'Lỗi'}",
         )
+
+    def compact_database(self, *, silent: bool = False) -> tuple[int, int] | None:
+        """Run WAL checkpoint + SQLite VACUUM safely to reclaim unused DB disk space."""
+        import gc
+
+        if self._is_busy_provider is not None and self._is_busy_provider():
+            if not silent:
+                QMessageBox.warning(
+                    self,
+                    "Đang có tác vụ nền",
+                    "Vui lòng đợi tác vụ Quét / OCR / Trích xuất kết thúc trước khi nén gọn CSDL.",
+                )
+            return None
+        try:
+            before_b, after_b = self.backup_service.db.compact_database()
+            gc.collect()
+        except Exception as exc:
+            if not silent:
+                QMessageBox.warning(
+                    self,
+                    "Không thể nén gọn CSDL",
+                    f"Lỗi khi tối ưu cơ sở dữ liệu: {exc}",
+                )
+            return None
+        if not silent:
+            before_mb = before_b / (1024 * 1024)
+            after_mb = after_b / (1024 * 1024)
+            saved_mb = max(0.0, before_mb - after_mb)
+            QMessageBox.information(
+                self,
+                "Đã nén gọn & tối ưu CSDL",
+                f"Đã hoàn tất thu hồi dung lượng thừa trong SQLite (VACUUM + WAL checkpoint):\n\n"
+                f"• Trước khi nén: {before_mb:.2f} MB\n"
+                f"• Sau khi nén: {after_mb:.2f} MB\n"
+                f"• Đã giải phóng: {saved_mb:.2f} MB",
+            )
+        return before_b, after_b
 
     def _reload_projects(self) -> None:
         self.list_projects.clear()

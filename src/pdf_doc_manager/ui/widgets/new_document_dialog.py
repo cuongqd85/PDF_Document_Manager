@@ -63,6 +63,7 @@ class NewDocumentArrivalDialog(QDialog):
 
     open_in_catalog_requested = Signal(int)
     document_renamed = Signal(int)
+    document_handled = Signal(int)
 
     def __init__(
         self,
@@ -357,15 +358,18 @@ class NewDocumentArrivalDialog(QDialog):
         self.lbl_rename_state.setText(f"✔ Đã đổi tên: {msg}  (có thể Hoàn tác trong tab Đổi tên & Lưu trữ)")
         self.lbl_rename_state.setStyleSheet("color: #166534; font-weight: 600;")
         self.document_renamed.emit(did)
+        self.document_handled.emit(did)
         self._update_header()
         return True
 
     def _keep_current(self) -> None:
         if self._current_id is None:
             return
-        self._handled.add(self._current_id)
+        handled_id = int(self._current_id)
+        self._handled.add(handled_id)
         self._refresh_current_item()
-        self._show_document(self._current_id)
+        self._show_document(handled_id)
+        self.document_handled.emit(handled_id)
         self._update_header()
         self._step(1)
 
