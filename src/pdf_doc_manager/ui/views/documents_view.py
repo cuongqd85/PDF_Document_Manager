@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTableView,
     QTableWidget,
@@ -239,10 +240,22 @@ class DocumentsView(QWidget):
         self.btn_delete = QPushButton("Xóa khỏi CSDL")
         self.btn_delete.setProperty("danger", True)
 
+        self.cmb_rename_state = QComboBox()
+        self.cmb_rename_state.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.cmb_rename_state.addItem("Tên file: Tất cả", None)
+        self.cmb_rename_state.addItem("● Chưa đổi tên (Mới)", "UNRENAMED")
+        self.cmb_rename_state.addItem("✔ Đã đổi tên chuẩn", "RENAMED")
+        self.cmb_rename_state.setToolTip(
+            "Lọc nhanh văn bản mới chưa đổi tên (in đậm xanh) hoặc đã đổi tên chuẩn (chữ thường)"
+        )
+
         for b in (
             self.btn_summarize_ai,
             self.btn_requeue_ai,
             self.btn_rename_std,
+            self.cmb_rename_state,
             self.btn_export_excel,
             self.btn_duplicates,
             self.btn_delete,
@@ -412,6 +425,18 @@ class DocumentsView(QWidget):
             self.table.setColumnWidth(col, w)
 
         self._init_column_menu()
+        self.lbl_color_legend = QLabel(
+            "<span style='color:#1D4ED8;font-weight:700;'>● Đậm xanh</span>: Chưa đổi tên &nbsp;·&nbsp; "
+            "<span style='color:#9A3412;font-weight:700;'>⏳ Đậm cam</span>: Chưa trích xuất/Chờ AI &nbsp;·&nbsp; "
+            "<span style='color:#475569;'>Chữ thường</span>: Đã đổi tên chuẩn"
+        )
+        self.lbl_color_legend.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_color_legend.setWordWrap(True)
+        self.lbl_color_legend.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.lbl_color_legend.setStyleSheet("font-size: 8.5pt; color: #475569; padding: 1px 2px;")
+        left_v.addWidget(self.lbl_color_legend)
         left_v.addWidget(self.table, 1)
 
         self.content_splitter.addWidget(left_pane)
@@ -461,6 +486,7 @@ class DocumentsView(QWidget):
         self.btn_uncheck_all.clicked.connect(lambda: self.model.set_all_checked(False))
         self.model.checked_changed.connect(self._on_checked_count_changed)
         self.btn_rename_std.clicked.connect(self._on_rename_std_clicked)
+        self.cmb_rename_state.currentIndexChanged.connect(self._on_apply_filters)
         self.btn_export_excel.clicked.connect(self.export_excel_requested.emit)
         self.btn_duplicates.clicked.connect(self.open_duplicates_requested.emit)
         self.btn_delete.clicked.connect(self._on_delete_clicked)
@@ -691,6 +717,7 @@ class DocumentsView(QWidget):
                 file_sync_state=preset.get("file_sync_state"),  # type: ignore[arg-type]
                 urgency_level=preset.get("urgency_level"),  # type: ignore[arg-type]
                 reply_status=preset.get("reply_status"),  # type: ignore[arg-type]
+                rename_status=preset.get("rename_status"),  # type: ignore[arg-type]
                 date_from=self.txt_date_from.text().strip() or None,
                 date_to=self.txt_date_to.text().strip() or None,
                 quick_search=str(preset.get("quick_search") or "").strip() or None,
@@ -717,6 +744,7 @@ class DocumentsView(QWidget):
             folder_id=eff_folder_id,
             folder_ids=eff_folder_ids,
             file_sync_state=self.cmb_sync.currentData(),
+            rename_status=self.cmb_rename_state.currentData(),
             date_from=self.txt_date_from.text().strip() or None,
             date_to=self.txt_date_to.text().strip() or None,
             quick_search=self.txt_quick.text().strip() or None,
@@ -735,8 +763,11 @@ class DocumentsView(QWidget):
             self.cmb_ocr_state,
             self.cmb_folder,
             self.cmb_sync,
+            self.cmb_rename_state,
         ):
+            cmb.blockSignals(True)
             cmb.setCurrentIndex(0)
+            cmb.blockSignals(False)
         self.txt_date_from.clear()
         self.txt_date_to.clear()
         self.txt_quick.clear()
@@ -762,6 +793,7 @@ class DocumentsView(QWidget):
         _select(self.cmb_ocr_state, preset.get("ocr_state"))
         _select(self.cmb_folder, preset.get("folder_id"))
         _select(self.cmb_sync, preset.get("file_sync_state"))
+        _select(self.cmb_rename_state, preset.get("rename_status"))
 
     def apply_preset_filter(self, preset: dict[str, object]) -> None:
         for cmb in (
@@ -775,6 +807,7 @@ class DocumentsView(QWidget):
             self.cmb_ocr_state,
             self.cmb_folder,
             self.cmb_sync,
+            self.cmb_rename_state,
         ):
             cmb.blockSignals(True)
             cmb.setCurrentIndex(0)
@@ -807,6 +840,7 @@ class DocumentsView(QWidget):
             dict[int, str],
             int,
             tuple[int, int],
+            set[int],
         ]:
             opts = self.doc_service.get_filter_options() if need_opts else None
             rows, total, proj_map = self.doc_service.list_documents(
@@ -832,7 +866,10 @@ class DocumentsView(QWidget):
                 else ([req_filter.folder_id] if req_filter.folder_id is not None else None)
             )
             dup_counts = self.duplicate_service.count_redundant_duplicates(dup_scope)
-            return opts, rows, total, proj_map, final_page, dup_counts
+            renamed_ids = self.doc_service.list_renamed_document_ids(
+                [int(r.id) for r in rows if r.id is not None]
+            )
+            return opts, rows, total, proj_map, final_page, dup_counts, renamed_ids
 
         def _on_done(
             payload: tuple[
@@ -842,9 +879,10 @@ class DocumentsView(QWidget):
                 dict[int, str],
                 int,
                 tuple[int, int],
+                set[int],
             ],
         ) -> None:
-            opts, rows, total, proj_map, final_page, dup_counts = payload
+            opts, rows, total, proj_map, final_page, dup_counts, renamed_ids = payload
             with suspend_widget_updates(self.table):
                 if opts is not None:
                     self._apply_filter_options_dict(opts)
@@ -855,7 +893,12 @@ class DocumentsView(QWidget):
                 self._page = final_page
                 total_pages = max(1, (total + effective_page_size - 1) // effective_page_size)
                 offset = (final_page - 1) * effective_page_size
-                self.model.update_data(rows[: self.MAX_PAGE_SIZE], proj_map, row_offset=offset)
+                self.model.update_data(
+                    rows[: self.MAX_PAGE_SIZE],
+                    proj_map,
+                    row_offset=offset,
+                    renamed_doc_ids=renamed_ids,
+                )
                 self.lbl_count.setText(f"Tổng: {total} văn bản")
                 self.lbl_page.setText(f"Trang {final_page} / {total_pages}")
                 self.btn_prev_page.setEnabled(final_page > 1)

@@ -1570,6 +1570,50 @@ class DocumentRepository:
         "updated_at": "d.updated_at",
     }
 
+    _ACTIVE_RENAMED_EXISTS_SQL = (
+        "EXISTS ("
+        "SELECT 1 FROM document_audit_logs l "
+        "WHERE l.document_id = d.id "
+        "AND l.id = (SELECT MAX(l2.id) FROM document_audit_logs l2 "
+        "WHERE l2.document_id = d.id AND l2.field_name = 'file_name') "
+        "AND LOWER(COALESCE(l.new_value, '')) = LOWER(COALESCE(d.file_name, '')) "
+        "AND COALESCE(l.reason, '') NOT LIKE 'Hoàn tác đổi tên%'"
+        ")"
+    )
+
+    def list_renamed_document_ids(
+        self, doc_ids: list[int] | None = None
+    ) -> set[int]:
+        """Return document IDs whose current `file_name` matches their latest non-undo rename log."""
+        if doc_ids is not None and not doc_ids:
+            return set()
+        params: list[Any] = []
+        id_clause = ""
+        if doc_ids is not None:
+            clean_ids = [int(i) for i in dict.fromkeys(doc_ids) if i is not None]
+            if not clean_ids:
+                return set()
+            placeholders = ", ".join("?" for _ in clean_ids)
+            id_clause = f"AND d.id IN ({placeholders})"
+            params.extend(clean_ids)
+        sql = f"""
+            SELECT l.document_id
+            FROM document_audit_logs l
+            JOIN (
+                SELECT document_id, MAX(id) AS max_id
+                FROM document_audit_logs
+                WHERE field_name = 'file_name'
+                GROUP BY document_id
+            ) latest ON latest.document_id = l.document_id AND latest.max_id = l.id
+            JOIN documents d ON d.id = l.document_id
+            WHERE LOWER(COALESCE(l.new_value, '')) = LOWER(COALESCE(d.file_name, ''))
+              AND COALESCE(l.reason, '') NOT LIKE 'Hoàn tác đổi tên%'
+              {id_clause}
+        """
+        with self.db.read_connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return {int(r["document_id"]) for r in rows}
+
     def query_documents(
         self,
         filters: dict[str, Any] | None = None,
@@ -1659,6 +1703,16 @@ class DocumentRepository:
         if f.get("hide_duplicates"):
             clauses.append("d.is_duplicate_content = 0")
 
+        rename_status = str(f.get("rename_status") or "").strip().upper()
+        if rename_status == "RENAMED":
+            clauses.append(
+                f"(is_std_filename(d.file_name) = 1 OR {self._ACTIVE_RENAMED_EXISTS_SQL})"
+            )
+        elif rename_status == "UNRENAMED":
+            clauses.append(
+                f"(is_std_filename(d.file_name) = 0 AND NOT {self._ACTIVE_RENAMED_EXISTS_SQL})"
+            )
+
         quick = str(f.get("quick_search") or "").strip()
         fts_param_idx: int | None = None
         if quick:
@@ -1701,6 +1755,15 @@ class DocumentRepository:
 
         base_from = "FROM documents d LEFT JOIN projects p ON p.id = d.project_id"
         with self.db.read_connection() as conn:
+            if rename_status in ("RENAMED", "UNRENAMED"):
+                from pdf_doc_manager.application.file_renamer import is_standardized_filename
+
+                conn.create_function(
+                    "is_std_filename",
+                    1,
+                    lambda name: 1 if (name and is_standardized_filename(str(name))) else 0,
+                    deterministic=True,
+                )
             try:
                 total = int(
                     conn.execute(

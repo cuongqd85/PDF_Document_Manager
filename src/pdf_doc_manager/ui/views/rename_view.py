@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -37,6 +38,7 @@ from pdf_doc_manager.application.file_renamer import (
     build_standardized_filename,
     execute_file_operation,
     fit_filename_to_path_limit,
+    is_document_renamed,
     is_standardized_filename,
     resolve_ban_qlda_archive_subfolder,
 )
@@ -414,6 +416,10 @@ class RenameFullScreenDialog(QDialog):
             src_orig = source_table.item(r, 1)
             it_orig = QTableWidgetItem(src_orig.text() if src_orig else "")
             it_orig.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            if src_orig is not None:
+                it_orig.setFont(src_orig.font())
+                it_orig.setForeground(src_orig.foreground())
+                it_orig.setBackground(src_orig.background())
             self.tbl_full.setItem(r, 1, it_orig)
 
             src_tgt = source_table.item(r, 2)
@@ -423,6 +429,10 @@ class RenameFullScreenDialog(QDialog):
                 | Qt.ItemFlag.ItemIsSelectable
                 | Qt.ItemFlag.ItemIsEditable
             )
+            if src_tgt is not None:
+                it_tgt.setFont(src_tgt.font())
+                it_tgt.setForeground(src_tgt.foreground())
+                it_tgt.setBackground(src_tgt.background())
             self.tbl_full.setItem(r, 2, it_tgt)
 
             src_cmb = source_table.cellWidget(r, 3)
@@ -434,6 +444,10 @@ class RenameFullScreenDialog(QDialog):
             src_st = source_table.item(r, 4)
             it_st = QTableWidgetItem(src_st.text() if src_st else "")
             it_st.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            if src_st is not None:
+                it_st.setFont(src_st.font())
+                it_st.setForeground(src_st.foreground())
+                it_st.setBackground(src_st.background())
             self.tbl_full.setItem(r, 4, it_st)
 
         root.addWidget(self.tbl_full, 1)
@@ -522,6 +536,7 @@ class RenameView(QWidget):
         self._check_state: dict[int, bool] = {}
         self._archive_choice: dict[int, str] = {}
         self._custom_targets: dict[int, str] = {}
+        self._renamed_ids: set[int] = set()
         self.history_service = RenameHistoryService(doc_service.db)
 
         root = QVBoxLayout(self)
@@ -534,9 +549,16 @@ class RenameView(QWidget):
         lbl_title.setStyleSheet("font-size: 13.5pt; font-weight: 700; color: #1B3A5C;")
         hdr.addWidget(lbl_title)
         hdr.addStretch(1)
-        self.chk_only_unstandardized = QCheckBox("Chỉ hiện file chưa đúng chuẩn")
+        self.cmb_rename_filter = QComboBox()
+        self.cmb_rename_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.cmb_rename_filter.addItem("Tất cả (mới chưa đổi tên lên đầu)", "ALL")
+        self.cmb_rename_filter.addItem("● Chỉ file chưa đổi tên", "UNRENAMED")
+        self.cmb_rename_filter.addItem("✔ Chỉ file đã đổi tên chuẩn", "RENAMED")
+        self.cmb_rename_filter.setToolTip(
+            "File mới chưa đổi tên được in đậm màu xanh dương và đưa lên đầu bảng; file đã đổi tên hiển thị chữ thường dịu."
+        )
         self.btn_refresh = QPushButton("Làm mới danh sách")
-        hdr.addWidget(self.chk_only_unstandardized)
+        hdr.addWidget(self.cmb_rename_filter)
         hdr.addWidget(self.btn_refresh)
         root.addLayout(hdr)
 
@@ -773,7 +795,7 @@ class RenameView(QWidget):
         self.btn_undo_rename.clicked.connect(self.open_undo_dialog)
         self.btn_open_fullscreen.clicked.connect(self.open_fullscreen_dialog)
         self.btn_refresh.clicked.connect(self.reload)
-        self.chk_only_unstandardized.toggled.connect(self.reload)
+        self.cmb_rename_filter.currentIndexChanged.connect(self.reload)
         self.btn_smart_file_selected.clicked.connect(self.smart_file_selected)
         self.btn_execute.clicked.connect(self.execute_selected)
         self.tbl_files.itemChanged.connect(self._on_table_item_changed)
@@ -1091,12 +1113,12 @@ class RenameView(QWidget):
     # Data loading & pagination (v1.4.6: no more hard 100-file cap)
     # ------------------------------------------------------------------
     def reload(self) -> None:
-        """Load ALL matching indexed documents asynchronously, then show them page by page."""
-        only_unstd = self.chk_only_unstandardized.isChecked()
+        """Load ALL matching indexed documents asynchronously, putting pending/unrenamed files first."""
+        filter_mode = str(self.cmb_rename_filter.currentData() or "ALL")
         scope_fid = self._scope_folder_id
         scope_fids = list(self._scope_folder_ids)
 
-        def _work() -> list[DocumentRecord]:
+        def _work() -> tuple[list[DocumentRecord], set[int]]:
             collected: list[DocumentRecord] = []
             page = 1
             batch = 1000
@@ -1116,12 +1138,34 @@ class RenameView(QWidget):
                 if not rows or len(collected) >= int(total) or len(rows) < batch:
                     break
                 page += 1
-            if only_unstd:
-                collected = [r for r in collected if not is_standardized_filename(r.file_name)]
-            return collected
+            renamed_ids = self.doc_service.list_renamed_document_ids(
+                [int(r.id) for r in collected if r.id is not None]
+            )
+            if filter_mode == "UNRENAMED":
+                collected = [
+                    r
+                    for r in collected
+                    if not is_document_renamed(r.file_name, doc_id=r.id, renamed_doc_ids=renamed_ids)
+                ]
+            elif filter_mode == "RENAMED":
+                collected = [
+                    r
+                    for r in collected
+                    if is_document_renamed(r.file_name, doc_id=r.id, renamed_doc_ids=renamed_ids)
+                ]
+            else:
+                # Stable sort: new / not-yet-renamed documents appear first, already-renamed below
+                collected.sort(
+                    key=lambda r: 1
+                    if is_document_renamed(r.file_name, doc_id=r.id, renamed_doc_ids=renamed_ids)
+                    else 0
+                )
+            return collected, renamed_ids
 
-        def _on_done(rows: list[DocumentRecord]) -> None:
+        def _on_done(payload: tuple[list[DocumentRecord], set[int]]) -> None:
+            rows, renamed_ids = payload
             self._all_documents = list(rows)
+            self._renamed_ids = set(renamed_ids)
             valid_ids = {int(d.id) for d in self._all_documents if d.id is not None}
             for store in (self._check_state, self._archive_choice, self._custom_targets):
                 for stale in [k for k in store if k not in valid_ids]:
@@ -1159,8 +1203,13 @@ class RenameView(QWidget):
     # ------------------------------------------------------------------
     # Per-document selection state (persists across pages)
     # ------------------------------------------------------------------
+    def _is_already_renamed(self, doc: DocumentRecord) -> bool:
+        return is_document_renamed(
+            doc.file_name, doc_id=doc.id, renamed_doc_ids=self._renamed_ids
+        )
+
     def _default_checked(self, doc: DocumentRecord) -> bool:
-        if self.current_save_mode() == SAVE_MODE_IN_PLACE and is_standardized_filename(doc.file_name):
+        if self.current_save_mode() == SAVE_MODE_IN_PLACE and self._is_already_renamed(doc):
             return False
         return True
 
@@ -1200,21 +1249,36 @@ class RenameView(QWidget):
         )
 
     def _is_protected(self, doc: DocumentRecord) -> bool:
-        """Already-standardized files are protected from re-renaming in In-place mode by default."""
+        """Already-renamed/standardized files are protected from re-renaming in In-place mode by default."""
         return (
             self.current_save_mode() == SAVE_MODE_IN_PLACE
             and not self.chk_allow_restandardize.isChecked()
-            and is_standardized_filename(doc.file_name)
+            and self._is_already_renamed(doc)
         )
 
     def _populate_table(self) -> None:
         rcfg = self._active_rename_config()
+        bold_font = QFont()
+        bold_font.setBold(True)
+        pending_bg = QBrush(QColor("#EFF6FF"))
+        pending_orig_fg = QBrush(QColor("#1D4ED8"))
+        pending_tgt_fg = QBrush(QColor("#0F766E"))
+        unextracted_bg = QBrush(QColor("#FFF7ED"))
+        unextracted_fg = QBrush(QColor("#9A3412"))
+        done_muted_fg = QBrush(QColor("#64748B"))
+        done_status_bg = QBrush(QColor("#F0FDF4"))
+        done_status_fg = QBrush(QColor("#15803D"))
+
         self.tbl_files.blockSignals(True)
         with suspend_widget_updates(self.tbl_files):
             self.tbl_files.setRowCount(len(self._documents))
             for r, doc in enumerate(self._documents):
                 doc_id = int(doc.id or 0)
-                already_std = is_standardized_filename(doc.file_name)
+                already_renamed = self._is_already_renamed(doc)
+                unextracted = (
+                    getattr(doc, "ai_status", "COMPLETED") == "PENDING_AI"
+                    or doc.content_extracted_at is None
+                )
                 target_name = self._target_for(doc, rcfg)
 
                 # Col 0: checkbox
@@ -1228,12 +1292,20 @@ class RenameView(QWidget):
                 chk_item.setCheckState(
                     Qt.CheckState.Checked if self._is_checked(doc) else Qt.CheckState.Unchecked
                 )
+                if not already_renamed:
+                    chk_item.setBackground(unextracted_bg if unextracted else pending_bg)
                 self.tbl_files.setItem(r, self.COL_CHECK, chk_item)
 
                 # Col 1: original filename (read-only)
                 orig_item = QTableWidgetItem(doc.file_name)
                 orig_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 orig_item.setToolTip(doc.file_path)
+                if not already_renamed:
+                    orig_item.setFont(bold_font)
+                    orig_item.setBackground(unextracted_bg if unextracted else pending_bg)
+                    orig_item.setForeground(unextracted_fg if unextracted else pending_orig_fg)
+                else:
+                    orig_item.setForeground(done_muted_fg)
                 self.tbl_files.setItem(r, self.COL_ORIGINAL, orig_item)
 
                 # Col 2: editable target filename
@@ -1244,6 +1316,12 @@ class RenameView(QWidget):
                     | Qt.ItemFlag.ItemIsEditable
                 )
                 tgt_item.setToolTip("Nhấp đúp để chỉnh sửa tên file đích theo ý muốn")
+                if not already_renamed:
+                    tgt_item.setFont(bold_font)
+                    tgt_item.setBackground(unextracted_bg if unextracted else pending_bg)
+                    tgt_item.setForeground(unextracted_fg if unextracted else pending_tgt_fg)
+                else:
+                    tgt_item.setForeground(done_muted_fg)
                 self.tbl_files.setItem(r, self.COL_TARGET, tgt_item)
 
                 # Col 3: Ban QLDA archive subfolder selector
@@ -1260,8 +1338,23 @@ class RenameView(QWidget):
                 self.tbl_files.setCellWidget(r, self.COL_ARCHIVE_DIR, cmb_sub)
 
                 # Col 4: status
-                status_txt = "Đã đúng chuẩn (được bảo vệ)" if already_std else "Sẵn sàng"
-                st_item = QTableWidgetItem(status_txt)
+                if already_renamed:
+                    status_txt = "✔ Đã đổi tên (được bảo vệ)"
+                    st_item = QTableWidgetItem(status_txt)
+                    st_item.setForeground(done_status_fg)
+                    st_item.setBackground(done_status_bg)
+                elif unextracted:
+                    status_txt = "⏳ Chưa trích xuất xong"
+                    st_item = QTableWidgetItem(status_txt)
+                    st_item.setFont(bold_font)
+                    st_item.setForeground(unextracted_fg)
+                    st_item.setBackground(unextracted_bg)
+                else:
+                    status_txt = "● Mới — chưa đổi tên"
+                    st_item = QTableWidgetItem(status_txt)
+                    st_item.setFont(bold_font)
+                    st_item.setForeground(pending_orig_fg)
+                    st_item.setBackground(pending_bg)
                 st_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 self.tbl_files.setItem(r, self.COL_STATUS, st_item)
 
@@ -1315,9 +1408,11 @@ class RenameView(QWidget):
         protected = sum(1 for d in selected if self._is_protected(d))
         actionable = len(selected) - protected
         total = len(self._all_documents)
-        prot_txt = f" · {protected} tệp đúng chuẩn được bảo vệ" if protected else ""
+        unrenamed_total = sum(1 for d in self._all_documents if not self._is_already_renamed(d))
+        renamed_total = total - unrenamed_total
+        prot_txt = f" · {protected} đã chuẩn được bảo vệ" if protected else ""
         self.lbl_summary.setText(
-            f"Đã chọn {len(selected)} / {total} tệp (mọi trang){prot_txt}"
+            f"Đã chọn {len(selected)} / {total} tệp (● {unrenamed_total} chưa đổi tên · ✔ {renamed_total} đã chuẩn{prot_txt})"
         )
         self.btn_select_all.setText(f"Chọn tất cả [✓] ({total})")
         self.btn_execute.setText(f"Thực thi Đổi tên && Lưu trữ ({actionable} tệp)")

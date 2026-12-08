@@ -72,28 +72,59 @@ def is_standardized_filename(file_name: str | Path) -> bool:
     return bool(_STANDARD_FILENAME_RE.match(name))
 
 
+def is_document_renamed(
+    file_name: str | Path,
+    *,
+    doc_id: int | None = None,
+    renamed_doc_ids: set[int] | frozenset[int] | None = None,
+) -> bool:
+    """Return True if a document is already renamed/standardized (by filename pattern or active rename history)."""
+    if is_standardized_filename(file_name):
+        return True
+    if doc_id is not None and renamed_doc_ids and int(doc_id) in renamed_doc_ids:
+        return True
+    return False
+
+
 _LEADING_STD_DATE_RE = re.compile(rf"^{_STANDARD_DATE_PREFIX}[_ ]+")
 
 
-def _strip_standard_prefix(stem: str) -> str:
-    """Strip a previously-generated `DATE_TYPE_NUMBER_` prefix from a filename stem.
+def _strip_standard_prefix(stem: str, *, doc_type_code: str | None = None) -> str:
+    """Strip a previously-generated `DATE_TYPE_NUMBER_` or repeated `TYPE_` prefix from a filename stem.
 
-    Used only as the summary fallback so re-standardizing `2026-11-20_VB_KhongSo_BC_Nguon_tien`
-    yields `BC-Nguon-tien` instead of embedding the stale date/type/number twice.
+    Used only as the summary fallback so re-standardizing `2026-11-20_VB_KhongSo_BC_Nguon_tien`,
+    `BC_PL10`, or legacy `VB_VB-VB-885-GN-dot-3` never embeds the stale date/type/number repeatedly.
     """
     raw = (stem or "").strip()
-    m = _LEADING_STD_DATE_RE.match(raw)
-    if not m:
+    if not raw:
         return raw
-    rest = raw[m.end():]
-    parts = [p for p in re.split(r"[_ ]+", rest) if p]
     known_codes = {c.upper() for c in _DOC_TYPE_CODE_MAP.values()} | {"VB"}
-    if parts and parts[0].upper() in known_codes:
-        parts = parts[1:]
-    if parts and (parts[0].upper() == "KHONGSO" or re.fullmatch(r"\d{1,6}-[A-Za-z0-9\-\.]+", parts[0])):
-        parts = parts[1:]
-    cleaned = "_".join(parts).strip("_- ")
-    return cleaned or raw
+    target_code = (doc_type_code or "").strip().upper()
+
+    m = _LEADING_STD_DATE_RE.match(raw)
+    if m:
+        rest = raw[m.end():]
+        parts = [p for p in re.split(r"[_ ]+", rest) if p]
+        code_set = known_codes | ({target_code} if target_code else set())
+        if len(parts) > 1 and parts[0].upper() in code_set:
+            first_code = parts[0].upper()
+            while len(parts) > 1 and parts[0].upper() == first_code:
+                parts = parts[1:]
+        if len(parts) > 1 and (
+            parts[0].upper() == "KHONGSO"
+            or re.fullmatch(r"\d{1,6}-[A-Za-z0-9\-\.]+", parts[0])
+        ):
+            parts = parts[1:]
+        cleaned = "_".join(parts).strip("_- ")
+        return cleaned or raw
+
+    # No date prefix: strip consecutive leading `TYPE_` / `TYPE-` tokens matching this doc's own type code.
+    if target_code:
+        pat = re.compile(rf"^(?:{re.escape(target_code)}[_\-\s]+)+", re.IGNORECASE)
+        stripped = pat.sub("", raw).strip("_- ")
+        if stripped:
+            return stripped
+    return raw
 
 
 _DOC_TYPE_CODE_MAP: dict[str, str] = {
@@ -392,7 +423,6 @@ def build_standardized_filename(
     """
     orig_path = Path(str(original_name))
     ext = orig_path.suffix.lower() or ".pdf"
-    stem_fallback = _strip_standard_prefix(orig_path.stem)
 
     eff_tokens = (
         tokens
@@ -452,6 +482,7 @@ def build_standardized_filename(
         issue_date, date_format=eff_date_fmt, omit_empty=eff_omit_empty
     )
     doc_type_slug = _slug_doc_type(doc_type)
+    stem_fallback = _strip_standard_prefix(orig_path.stem, doc_type_code=doc_type_slug)
     doc_num_slug = _slug_doc_number(doc_number, omit_empty=eff_omit_empty)
     issuer_slug = _slug_issuer(issuer_name, omit_empty=eff_omit_empty)
     summary_slug = _slug_summary(

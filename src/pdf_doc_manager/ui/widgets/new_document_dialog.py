@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -227,6 +228,7 @@ class NewDocumentArrivalDialog(QDialog):
             item = QListWidgetItem(self._list_label(doc))
             item.setData(Qt.ItemDataRole.UserRole, int(did))
             item.setToolTip(doc.file_path)
+            self._style_list_item(item, doc)
             self.list_docs.addItem(item)
             added += 1
         self._update_header()
@@ -239,8 +241,25 @@ class NewDocumentArrivalDialog(QDialog):
 
     def _list_label(self, doc: DocumentRecord) -> str:
         headline, proposal = describe_document_for_notification(doc, self.rename_config)
-        mark = "✏ " if proposal else "✔ "
+        is_handled = doc.id is not None and int(doc.id) in self._handled
+        mark = "✏ " if (proposal and not is_handled) else "✔ "
         return f"{mark}{headline}\n{doc.file_name}"
+
+    def _style_list_item(self, item: QListWidgetItem, doc: DocumentRecord) -> None:
+        """Bold + royal blue highlight for pending/unrenamed items; calm regular style once handled or standard."""
+        _, proposal = describe_document_for_notification(doc, self.rename_config)
+        is_handled = doc.id is not None and int(doc.id) in self._handled
+        already_std = is_standardized_filename(doc.file_name)
+        is_pending = (not is_handled) and (not already_std)
+        font = QFont(item.font())
+        font.setBold(is_pending)
+        item.setFont(font)
+        if is_pending:
+            item.setForeground(QBrush(QColor("#1D4ED8" if proposal else "#9A3412")))
+            item.setBackground(QBrush(QColor("#EFF6FF" if proposal else "#FFF7ED")))
+        else:
+            item.setForeground(QBrush(QColor("#15803D" if already_std else "#64748B")))
+            item.setBackground(QBrush())
 
     def _update_header(self) -> None:
         n = len(self._doc_ids)
@@ -345,6 +364,7 @@ class NewDocumentArrivalDialog(QDialog):
         if self._current_id is None:
             return
         self._handled.add(self._current_id)
+        self._refresh_current_item()
         self._show_document(self._current_id)
         self._update_header()
         self._step(1)
@@ -358,6 +378,7 @@ class NewDocumentArrivalDialog(QDialog):
         if doc is not None:
             item.setText(self._list_label(doc))
             item.setToolTip(doc.file_path)
+            self._style_list_item(item, doc)
 
     def _open_file(self) -> None:
         doc = self.doc_service.doc_repo.get_by_id(self._current_id) if self._current_id else None

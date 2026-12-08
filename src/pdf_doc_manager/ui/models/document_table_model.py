@@ -5,10 +5,19 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QFont
 
+from pdf_doc_manager.application.file_renamer import is_document_renamed
 from pdf_doc_manager.domain.models import DocumentRecord
 from pdf_doc_manager.ui.labels_vi import REVIEW_STATUS_COLORS, label_review_status
+
+# Visual distinction between already-renamed documents and new/pending documents (v1.4.10)
+ROW_PENDING_BG = "#EFF6FF"
+ROW_PENDING_FG_STRONG = "#1D4ED8"
+ROW_PENDING_FG = "#1E3A8A"
+ROW_UNEXTRACTED_BG = "#FFF7ED"
+ROW_UNEXTRACTED_FG = "#9A3412"
+ROW_RENAMED_FG_MUTED = "#475569"
 
 URGENCY_COLORS: dict[str, tuple[str, str]] = {
     "Hỏa tốc": ("#FEE2E2", "#991B1B"),
@@ -84,6 +93,9 @@ class DocumentTableModel(QAbstractTableModel):
         self._project_names: dict[int, str] = {}
         self._row_offset: int = 0
         self._checked_ids: set[int] = set()
+        self._renamed_ids: set[int] = set()
+        self._bold_font = QFont()
+        self._bold_font.setBold(True)
 
     def update_data(
         self,
@@ -91,15 +103,27 @@ class DocumentTableModel(QAbstractTableModel):
         project_names: dict[int, str],
         *,
         row_offset: int = 0,
+        renamed_doc_ids: set[int] | frozenset[int] | None = None,
     ) -> None:
         self.beginResetModel()
         self._rows = list(rows)
         self._project_names = dict(project_names)
         self._row_offset = max(0, row_offset)
+        self._renamed_ids = set(renamed_doc_ids or ())
         valid_ids = {int(r.id) for r in self._rows if r.id is not None}
         self._checked_ids &= valid_ids
         self.endResetModel()
         self.checked_changed.emit(len(self._checked_ids))
+
+    def row_processing_state(self, doc: DocumentRecord) -> str:
+        """Classify a document for visual emphasis: 'UNEXTRACTED' | 'PENDING_RENAME' | 'RENAMED'."""
+        if getattr(doc, "ai_status", "COMPLETED") == "PENDING_AI" or doc.content_extracted_at is None:
+            return "UNEXTRACTED"
+        if is_document_renamed(
+            doc.file_name, doc_id=doc.id, renamed_doc_ids=self._renamed_ids
+        ):
+            return "RENAMED"
+        return "PENDING_RENAME"
 
     def checked_document_ids(self) -> list[int]:
         """Return document IDs explicitly ticked via the [✓] checkbox column in display order."""
@@ -205,6 +229,19 @@ class DocumentTableModel(QAbstractTableModel):
                 return Qt.CheckState.Checked if is_chk else Qt.CheckState.Unchecked
             if role == Qt.ItemDataRole.TextAlignmentRole:
                 return int(Qt.AlignmentFlag.AlignCenter)
+            if role == Qt.ItemDataRole.BackgroundRole:
+                state = self.row_processing_state(doc)
+                if state == "UNEXTRACTED":
+                    return QBrush(QColor(ROW_UNEXTRACTED_BG))
+                if state == "PENDING_RENAME":
+                    return QBrush(QColor(ROW_PENDING_BG))
+            return None
+
+        state = self.row_processing_state(doc)
+
+        if role == Qt.ItemDataRole.FontRole:
+            if state in ("PENDING_RENAME", "UNEXTRACTED"):
+                return self._bold_font
             return None
 
         if role == Qt.ItemDataRole.DisplayRole:
@@ -243,6 +280,12 @@ class DocumentTableModel(QAbstractTableModel):
                 return f"{label_review_status(doc.review_status.value)} ({pct}%)"
             if col == self.COL_FILE_NAME:
                 return doc.file_name
+            if col == self.COL_FILE_NAME:
+                if state == "UNEXTRACTED":
+                    return f"{doc.file_name}\n⏳ Văn bản mới chưa trích xuất xong / chờ AI"
+                if state == "PENDING_RENAME":
+                    return f"{doc.file_name}\n● Văn bản mới — chưa đổi tên chuẩn"
+                return f"{doc.file_name}\n✔ Đã quét và đã đổi tên chuẩn"
             if col == self.COL_FILE_PATH:
                 return doc.file_path
 
@@ -255,6 +298,12 @@ class DocumentTableModel(QAbstractTableModel):
                 return doc.executive_summary
             if col == self.COL_REVIEW_STATUS and doc.review_reasons:
                 return ", ".join(doc.review_reasons)
+            if col == self.COL_FILE_NAME:
+                if state == "UNEXTRACTED":
+                    return f"{doc.file_name}\n⏳ Văn bản mới chưa trích xuất xong / chờ AI"
+                if state == "PENDING_RENAME":
+                    return f"{doc.file_name}\n● Văn bản mới — chưa đổi tên chuẩn"
+                return f"{doc.file_name}\n✔ Đã quét và đã đổi tên chuẩn"
             if col == self.COL_FILE_PATH:
                 return doc.file_path
 
@@ -280,5 +329,26 @@ class DocumentTableModel(QAbstractTableModel):
                 return QBrush(QColor(bg_hex))
             if role == Qt.ItemDataRole.ForegroundRole:
                 return QBrush(QColor(fg_hex))
+
+        if role == Qt.ItemDataRole.BackgroundRole:
+            if state == "UNEXTRACTED":
+                return QBrush(QColor(ROW_UNEXTRACTED_BG))
+            if state == "PENDING_RENAME":
+                return QBrush(QColor(ROW_PENDING_BG))
+            return None
+
+        if role == Qt.ItemDataRole.ForegroundRole:
+            if state == "UNEXTRACTED":
+                return QBrush(QColor(ROW_UNEXTRACTED_FG))
+            if state == "PENDING_RENAME":
+                fg = (
+                    ROW_PENDING_FG_STRONG
+                    if col in (self.COL_DOC_NUMBER, self.COL_SUMMARY, self.COL_FILE_NAME)
+                    else ROW_PENDING_FG
+                )
+                return QBrush(QColor(fg))
+            if col in (self.COL_FILE_NAME, self.COL_FILE_PATH):
+                return QBrush(QColor(ROW_RENAMED_FG_MUTED))
+            return None
 
         return None

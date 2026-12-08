@@ -66,6 +66,7 @@ class DocumentFilter:
     direction: str | None = None
     reply_status: str | None = None
     ai_status: str | None = None
+    rename_status: str | None = None  # "RENAMED" | "UNRENAMED" | None
 
     def to_repo_dict(self) -> dict[str, Any]:
         return {
@@ -91,6 +92,7 @@ class DocumentFilter:
             "direction": self.direction,
             "reply_status": self.reply_status,
             "ai_status": self.ai_status,
+            "rename_status": self.rename_status,
         }
 
 
@@ -168,6 +170,10 @@ class DocumentService:
             p.id: p.name for p in self.project_repo.list_projects() if p.id is not None
         }
         return records, total, proj_map
+
+    def list_renamed_document_ids(self, doc_ids: list[int] | None = None) -> set[int]:
+        """Return document IDs whose current filename was actively renamed by the app."""
+        return self.doc_repo.list_renamed_document_ids(doc_ids)
 
     def get_filter_options(self) -> dict[str, Any]:
         """Return distinct metadata values, projects, and watched folders for filter UI."""

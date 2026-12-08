@@ -126,10 +126,10 @@ def _ok_gemini_json(obj: dict[str, Any]) -> tuple[int, str]:
 # 0. Version 1.3.1 consistency
 # ---------------------------------------------------------------------------
 def test_v110_version_metadata() -> None:
-    assert APP_VERSION == "1.4.9"
+    assert APP_VERSION == "1.4.10"
     repo_root = Path(__file__).resolve().parents[1]
     parsed = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert parsed["project"]["version"] == "1.4.9"
+    assert parsed["project"]["version"] == "1.4.10"
 
 
 # ---------------------------------------------------------------------------

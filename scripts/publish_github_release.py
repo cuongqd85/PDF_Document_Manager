@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.9.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.10.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.9"
-RELEASE_TITLE = "PDF Document Manager v1.4.9 (New-document popup: info + PDF preview + rename proposal)"
+TAG_NAME = "v1.4.10"
+RELEASE_TITLE = "PDF Document Manager v1.4.10 (Highlight pending vs renamed docs + no-date prefix fix)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -247,7 +247,13 @@ def build_release_notes(
     )
     return (
         "## PDF Document Manager v1.4.9 (New-document popup: info + PDF preview + rename proposal)\n\n"
-        "**Mới trong v1.4.9:** Khi có file mới trong thư mục giám sát, phần mềm tự bật **cửa sổ Văn bản mới** gồm: danh sách văn bản mới, "
+        "**Mới trong v1.4.10:**\n"
+        "- **Phân biệt trực quan văn bản mới / chưa đổi tên vs đã đổi tên chuẩn:**\n"
+        "  - Trong **Danh mục văn bản** và **Đổi tên & Lưu trữ**: tệp mới chưa đổi tên hiển thị **chữ in đậm màu xanh dương** trên nền xanh nhạt (`● Mới — chưa đổi tên`); tệp chưa trích xuất / chờ AI hiển thị **chữ in đậm màu cam** trên nền cam nhạt; tệp đã quét & đã đổi tên chuẩn hiển thị chữ thường màu dịu (`✔ Đã đổi tên`).\n"
+        "  - **Đưa tệp mới chưa đổi tên lên đầu bảng** ở tab Đổi tên & Lưu trữ kèm bộ đếm & bộ lọc nhanh (`Tất cả` / `● Chỉ file chưa đổi tên` / `✔ Chỉ file đã đổi tên chuẩn`) ở cả 2 tab.\n"
+        "  - **Cửa sổ Văn bản mới (`NewDocumentArrivalDialog`)**: mục chưa xử lý in đậm xanh dương và tự chuyển sang chữ thường màu xanh lá/xám ngay sau khi đổi tên hoặc giữ tên gốc.\n"
+        "- **Vá lỗi lặp tiền tố với văn bản không có ngày ban hành:** Tệp đã đổi tên không có ngày (VD `BC_PL10.pdf`, `VB_...pdf`) nay được nhận diện chính xác theo nhật ký đổi tên (tự hoàn trạng thái khi bấm Hoàn tác) và không còn bị lặp tiền tố (`BC_BC-...`, `VB_VB-VB-...`).\n\n"
+        "**Từ v1.4.9:** Khi có file mới trong thư mục giám sát, phần mềm tự bật **cửa sổ Văn bản mới** gồm: danh sách văn bản mới, "
         "**xem trước PDF**, thông tin trích xuất (Loại, Số hiệu, Ngày, Cơ quan, Người ký, Trích yếu, Dự án) và **đề xuất tên chuẩn** (sửa được) "
         "với nút *Đổi tên theo đề xuất* / *Giữ tên gốc* (có Hoàn tác). Nay giám sát luôn các thư mục đang bật theo dõi trong tab Thư mục quét; "
         "Hộp thư đến trùng thư mục dự án chỉ xử lý 1 lần. Bật/tắt trong Cài đặt → Tự động Giám sát Thư mục.\n\n"
@@ -414,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Safe Rename (Confirm, Undo, Full-List Pagination, Visible Auto-Rename Mode)",
+            "message": f"Release {TAG_NAME}: Highlight pending vs renamed docs + no-date prefix duplication fix",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:
