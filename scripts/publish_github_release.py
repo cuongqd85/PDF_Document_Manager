@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.13.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.14.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.13"
-RELEASE_TITLE = "PDF Document Manager v1.4.13 (Fix watcher bogus subfolder creation + smart subfolder merge)"
+TAG_NAME = "v1.4.14"
+RELEASE_TITLE = "PDF Document Manager v1.4.14 (Full-page high-DPI AI scan for Contracts/PLHD/Minutes + batch rescan & smart naming)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -246,8 +246,19 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.9 (New-document popup: info + PDF preview + rename proposal)\n\n"
-        "**Mới trong v1.4.13:**\n"
+        "## PDF Document Manager v1.4.14 (Quét nét nguyên trang cho Hợp đồng / PLHĐ / Biên bản & Quét lại hàng loạt)\n\n"
+        "**Mới trong v1.4.14:**\n"
+        "- **Quét nét nguyên Trang 1 (220 DPI) bằng AI cho Hợp đồng, Phụ lục HĐ, Biên bản & tài liệu phi hành chính:**\n"
+        "  - Thêm nút **`🔬 Scan nét Tr.1`** trong tab **Review & Liên kết** kèm gợi ý trực quan ngay trên thanh cảnh báo khi văn bản bị thiếu ngày/tóm tắt, thuộc nhóm Hợp đồng / Phụ lục HĐ / Biên bản hoặc tài liệu không theo mẫu văn bản NĐ 30.\n"
+        "  - Tự động gửi nguyên Trang 1 độ phân giải cao (thay vì cắt 35% đầu trang) để AI đọc đầy đủ ngày lập biên bản / ngày ký (`Hôm nay, ngày ...`, `Vào hồi ... ngày ...`), tên 2 bên ký kết (`Bên A - Bên B`) và tiêu đề/trích yếu trọn vẹn.\n"
+        "- **Đặt tên chuẩn riêng cho Phụ lục Hợp đồng (`PLHD`) & Hợp đồng (`HD`), trích xuất thêm ngày cho Biên bản (`BB` / `BBNT`):**\n"
+        "  - Phụ lục Hợp đồng & Hợp đồng mặc định không chèn tiền tố ngày mà đặt tên rõ ràng: **`PLHD` / `HD` + Số hiệu + Bên A - Bên B + Về việc gì** (VD `PLHD_1508-SH-MP_XDSongHong-MinhPhat_Dieu-chinh-noi-dung-Hop-dong.pdf`), đồng thời vẫn lưu đúng ngày ký vào cột `Ngày ban hành`.\n"
+        "  - Biên bản làm việc & Biên bản nghiệm thu tự trích xuất chính xác **ngày lập biên bản** (loại trừ ngày văn bản *Căn cứ*) và đặt tên kèm ngày (`260822_BB_...`).\n"
+        "  - File mang tiền tố lỗi cũ `0000-00-00_...` không còn bị coi là đã chuẩn để dễ dàng lọc và đổi tên lại.\n"
+        "- **Quét lại & đổi tên hàng loạt toàn bộ Hợp đồng / PLHĐ / Biên bản chỉ với 1 chạm:**\n"
+        "  - Thêm nút **`🔬 Quét lại HĐ / PLHĐ / Biên bản (N)`** trong tab **Review & Liên kết** (tự gom toàn bộ Hợp đồng, Phụ lục HĐ, Biên bản trong phạm vi dự án đang chọn để quét nét nguyên Trang 1 bằng AI, hỗ trợ cả Free Proxy / đa nhà cung cấp AI và giữ nguyên các trường đã Khóa LOCK).\n"
+        "  - Bổ sung mục **`📋 Chọn HĐ / PLHĐ / Biên bản`** trong menu **`Chọn nhanh [✓] ▾`** ở cả **Danh mục văn bản** và **Đổi tên & Lưu trữ** giúp xem trước và điều chỉnh lại tên tệp đồng loạt sau khi quét.\n\n"
+        "**Từ v1.4.13:**\n"
         "- **Vá lỗi bộ giám sát tự tạo dòng thư mục con rác:** Khi có văn bản PDF mới rơi vào thư mục con sâu bên trong thư mục dự án đang theo dõi, `FolderWatcherService` nay tự tìm đúng **thư mục gốc đang sở hữu** và chỉ nạp đúng **1 file mới đó** (`ScanService.index_single_file`), không bao giờ tự đẻ thêm dòng thư mục con mới hay kéo file ra khỏi dự án chính.\n"
         "- **Nút `🔗 Gộp thư mục con` thông minh trong tab Thư mục quét:**\n"
         "  - Khi **đã có thư mục mẹ đang bật**, phát hiện và gộp gọn các thư mục con dư thừa (cả thư mục rỗng 0 tệp lẫn thư mục con bị tách nhầm trước đây) về thư mục mẹ chỉ trong 1 cú bấm — **không quét lại, không mất dữ liệu hay chỉnh sửa**, đồng thời tự gợi ý gộp khi thêm thư mục mẹ bao trùm thư mục con cũ.\n"
@@ -434,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Fix watcher bogus subfolder creation + smart parent-child subfolder merge",
+            "message": f"Release {TAG_NAME}: Full-page high-DPI AI scan for Contracts/PLHD/Minutes, smart PLHD/HD party naming & batch rescan",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

@@ -39,6 +39,7 @@ from pdf_doc_manager.application.file_renamer import (
     build_standardized_filename,
     execute_file_operation,
     fit_filename_to_path_limit,
+    is_contract_or_minutes_doc,
     is_document_renamed,
     is_document_unextracted,
     is_standardized_filename,
@@ -708,6 +709,9 @@ class RenameView(QWidget):
         self.act_select_unextracted = self.quick_select_menu.addAction(
             "⏳ Chọn các VB chưa trích xuất / chờ AI (mọi trang)"
         )
+        self.act_select_contracts_minutes = self.quick_select_menu.addAction(
+            "📋 Chọn HĐ / PLHĐ / Biên bản (mọi trang)"
+        )
         self.quick_select_menu.addSeparator()
         self.act_select_all_pages = self.quick_select_menu.addAction(
             "✓ Chọn tất cả (mọi trang)"
@@ -808,6 +812,9 @@ class RenameView(QWidget):
         self.btn_browse_target.clicked.connect(self._browse_target_dir)
         self.act_select_unrenamed.triggered.connect(self.select_unrenamed_all_pages)
         self.act_select_unextracted.triggered.connect(self.select_unextracted_all_pages)
+        self.act_select_contracts_minutes.triggered.connect(
+            self.select_contracts_and_minutes_all_pages
+        )
         self.act_select_all_pages.triggered.connect(lambda: self._set_all_checked(True))
         self.act_select_none_pages.triggered.connect(lambda: self._set_all_checked(False))
         self.btn_select_none.clicked.connect(lambda: self._set_all_checked(False))
@@ -1452,6 +1459,25 @@ class RenameView(QWidget):
             if doc.id is None:
                 continue
             want = is_document_unextracted(doc)
+            self._check_state[int(doc.id)] = want
+            if want:
+                count += 1
+        self._sync_visible_checkboxes()
+        self._update_selected_counter()
+        return count
+
+    def select_contracts_and_minutes_all_pages(self) -> int:
+        """Select ALL Hợp đồng, Phụ lục hợp đồng, and Biên bản across ALL pages for easy rename review."""
+        count = 0
+        for doc in self._all_documents:
+            if doc.id is None:
+                continue
+            want = is_contract_or_minutes_doc(
+                doc.doc_type,
+                doc.file_name,
+                include_non_admin=False,
+                review_status=doc.review_status,
+            )
             self._check_state[int(doc.id)] = want
             if want:
                 count += 1

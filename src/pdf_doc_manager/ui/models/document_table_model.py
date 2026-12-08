@@ -8,6 +8,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 
 from pdf_doc_manager.application.file_renamer import (
+    is_contract_or_minutes_doc,
     is_document_renamed,
     is_document_unextracted,
 )
@@ -153,6 +154,28 @@ class DocumentTableModel(QAbstractTableModel):
             int(r.id)
             for r in self._rows
             if r.id is not None and is_document_unextracted(r)
+        }
+        if self._rows:
+            self.dataChanged.emit(
+                self.index(0, self.COL_CHECK),
+                self.index(len(self._rows) - 1, self.COL_CHECK),
+                [Qt.ItemDataRole.CheckStateRole],
+            )
+        self.checked_changed.emit(len(self._checked_ids))
+        return len(self._checked_ids)
+
+    def select_contracts_and_minutes(self) -> int:
+        """Check every row on the current page matching Hợp đồng / Phụ lục HĐ / Biên bản."""
+        self._checked_ids = {
+            int(r.id)
+            for r in self._rows
+            if r.id is not None
+            and is_contract_or_minutes_doc(
+                r.doc_type,
+                r.file_name,
+                include_non_admin=False,
+                review_status=r.review_status,
+            )
         }
         if self._rows:
             self.dataChanged.emit(

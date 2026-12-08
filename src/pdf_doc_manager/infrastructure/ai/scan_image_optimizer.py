@@ -180,6 +180,32 @@ def build_stage2_header_zoom_jpeg(
     )
 
 
+def build_full_page1_high_dpi_jpeg(
+    pdf_engine: IPdfEngine,
+    file_path: Path,
+    *,
+    dpi: int = 220,
+    max_width_px: int = 1360,
+    jpeg_quality: int = 80,
+    max_bytes: int = 220_000,
+) -> bytes:
+    """Render 100% of Page 1 at high DPI (auto-trimmed & red-stamp enhanced) for Vision AI.
+
+    Ideal for Contracts (Hợp đồng), Addenda (Phụ lục hợp đồng), Minutes (Biên bản làm việc /
+    Biên bản nghiệm thu), and non-ND30 documents where signing date ('Hôm nay, ngày ...'),
+    signing parties ('BÊN A / BÊN B'), and full subject sit in the middle or lower half of Page 1.
+    """
+    p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
+    trimmed = _auto_trim_scan_margins(p1_bgr, pad_px=10)
+    enhanced = _enhance_red_stamp_readability(trimmed)
+    return encode_bounded_jpeg(
+        enhanced,
+        max_width_px=max_width_px,
+        jpeg_quality=jpeg_quality,
+        max_bytes=max_bytes,
+    )
+
+
 def render_vision_canary_png(code: str, *, width: int = 160, height: int = 48) -> bytes:
     """Render a tiny ~1 KB crisp PNG containing `code` to verify true multimodal Vision support (A7)."""
     img = Image.new("RGB", (width, height), color=(255, 255, 255))

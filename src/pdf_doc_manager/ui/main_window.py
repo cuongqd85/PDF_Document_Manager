@@ -565,6 +565,9 @@ class MainWindow(QMainWindow):
             view.review_updated.connect(self._on_data_mutated)
             view.extract_requested.connect(lambda did: self._enqueue_extract_batch([did]))
             view.ai_extract_requested.connect(self._enqueue_ai_extract_batch)
+            view.high_dpi_ai_extract_requested.connect(
+                lambda ids: self._enqueue_ai_extract_batch(ids, high_dpi_full_page=True)
+            )
             view.summarize_requested.connect(self._enqueue_summarize_batch)
             view.set_scope_folder_ids(scope_fids)
             self._replace_stack_placeholder(index, view)
@@ -1460,19 +1463,33 @@ class MainWindow(QMainWindow):
             )
         )
 
-    def _enqueue_ai_extract_batch(self, doc_ids: list[int]) -> None:
+    def _enqueue_ai_extract_batch(
+        self,
+        doc_ids: list[int],
+        *,
+        high_dpi_full_page: bool = False,
+    ) -> None:
         unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
         if not unique_ids:
             return
-        if not self.config.ai.api_keys:
-            self.show_multi_key_onboarding_dialog(force=True)
-            return
+        if not self.config.ai.has_personal_or_local_provider():
+            if not self.ensure_proxy_consent_if_needed():
+                return
+            if not self.config.ai.has_any_active_provider():
+                self.show_multi_key_onboarding_dialog(force=True)
+                return
+        title = (
+            f"Quét nét nguyên Trang 1 AI ({len(unique_ids)} hồ sơ)"
+            if high_dpi_full_page
+            else f"Trích xuất bằng Gemini Vision AI ({len(unique_ids)} văn bản)"
+        )
         self.job_manager.enqueue(
             JobRequest(
                 job_type=JobType.AI_EXTRACT_BATCH,
-                title=f"Trích xuất bằng Gemini Vision AI ({len(unique_ids)} văn bản)",
+                title=title,
                 document_ids=unique_ids,
                 auto_ocr_main=False,
+                high_dpi_full_page=high_dpi_full_page,
             )
         )
 

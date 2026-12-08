@@ -34,6 +34,7 @@ from pdf_doc_manager.application.document_service import (
     DocumentFilter,
     DocumentService,
 )
+from pdf_doc_manager.application.file_renamer import is_contract_or_minutes_doc
 from pdf_doc_manager.application.review_service import ReviewService
 from pdf_doc_manager.application.summary_service import format_list_for_display
 from pdf_doc_manager.constants import (
@@ -90,6 +91,7 @@ class ReviewView(QWidget):
     review_updated = Signal()
     extract_requested = Signal(int)
     ai_extract_requested = Signal(list)
+    high_dpi_ai_extract_requested = Signal(list)
     summarize_requested = Signal(list)
     data_loaded = Signal()
 
@@ -116,6 +118,7 @@ class ReviewView(QWidget):
         self._page_size = self.MAX_QUEUE_BATCH
         self._total = 0
         self._queue: list[DocumentRecord] = []
+        self._contract_minutes_ids: list[int] = []
         self._cached_projects: list[Project] = []
         self._current_doc: DocumentRecord | None = None
         self._current_chain: ReferenceChainSummary | None = None
@@ -189,6 +192,11 @@ class ReviewView(QWidget):
             "Dùng Gemini Vision AI trích xuất lại toàn bộ hồ sơ đang gắn cờ REVIEW_REQUIRED"
         )
         self.btn_ai_reextract_batch.setEnabled(False)
+        self.btn_ai_rescan_contracts_minutes = QPushButton("🔬 Quét lại HĐ / PLHĐ / Biên bản")
+        self.btn_ai_rescan_contracts_minutes.setToolTip(
+            "Quét nét nguyên Trang 1 (220 DPI) bằng AI cho toàn bộ Hợp đồng, Phụ lục hợp đồng, Biên bản trong phạm vi hiện tại để cập nhật ngày ký/ngày biên bản, các bên A-B và trích yếu"
+        )
+        self.btn_ai_rescan_contracts_minutes.setEnabled(False)
 
         left_l.addWidget(self.txt_queue_search)
         left_l.addWidget(self.cmb_status_filter)
@@ -215,6 +223,7 @@ class ReviewView(QWidget):
         left_l.addLayout(qpag)
 
         left_l.addWidget(self.btn_ai_reextract_batch)
+        left_l.addWidget(self.btn_ai_rescan_contracts_minutes)
         splitter.addWidget(left_w)
 
         # ------------------------------------------------------------------
@@ -398,11 +407,16 @@ class ReviewView(QWidget):
         self.btn_ai_reextract.setToolTip(
             "Gửi vùng Header Trang 1 + Chữ ký Trang cuối tới Vision AI (giữ nguyên các trường đã khóa LOCK)"
         )
+        self.btn_ai_fullpage_reextract = QPushButton("🔬 Scan nét Tr.1")
+        self.btn_ai_fullpage_reextract.setToolTip(
+            "Quét nét nguyên Trang 1 (220 DPI) bằng Vision AI — phù hợp Hợp đồng, Phụ lục HĐ, Biên bản làm việc hoặc tài liệu không theo mẫu văn bản NĐ 30"
+        )
         act_bar.addWidget(self.btn_save, 0, 0)
         act_bar.addWidget(self.btn_verify, 0, 1)
         act_bar.addWidget(self.btn_needs_review, 0, 2)
         act_bar.addWidget(self.btn_reextract, 1, 0)
-        act_bar.addWidget(self.btn_ai_reextract, 1, 1, 1, 2)
+        act_bar.addWidget(self.btn_ai_reextract, 1, 1)
+        act_bar.addWidget(self.btn_ai_fullpage_reextract, 1, 2)
         right_l.addLayout(act_bar)
 
         splitter.addWidget(self.right_pane)
@@ -426,7 +440,9 @@ class ReviewView(QWidget):
         self.btn_needs_review.clicked.connect(self._mark_needs_review)
         self.btn_reextract.clicked.connect(self._reextract_current)
         self.btn_ai_reextract.clicked.connect(self._reextract_current_ai)
+        self.btn_ai_fullpage_reextract.clicked.connect(self._reextract_current_ai_fullpage)
         self.btn_ai_reextract_batch.clicked.connect(self._reextract_review_required_ai)
+        self.btn_ai_rescan_contracts_minutes.clicked.connect(self._rescan_contracts_and_minutes_ai)
         self.btn_summarize_current.clicked.connect(self._summarize_current)
         self.btn_save_reply_status.clicked.connect(self._save_reply_tracking)
         self.list_parent_refs.itemClicked.connect(self._on_reference_item_clicked)
@@ -587,6 +603,7 @@ class ReviewView(QWidget):
         self.btn_needs_review.setEnabled(enabled)
         self.btn_reextract.setEnabled(enabled)
         self.btn_ai_reextract.setEnabled(enabled)
+        self.btn_ai_fullpage_reextract.setEnabled(enabled)
         self.btn_summarize_current.setEnabled(enabled)
         self.cmb_reply_status.setEnabled(enabled)
         self.cmb_direction.setEnabled(enabled)
@@ -761,7 +778,21 @@ class ReviewView(QWidget):
                 target_id = int(docs[restore_row].id)
                 selected_bundle = self.doc_service.get_document_detail(target_id)
                 selected_chain = self.reference_linker.get_reference_chain(target_id)
-            return projects, docs, total, final_page, restore_row, selected_bundle, selected_chain
+            cm_ids = self.doc_service.doc_repo.list_contract_and_minutes_ids(
+                folder_id=scope_fid if not scope_fids else None,
+                folder_ids=scope_fids or None,
+                include_non_admin=False,
+            )
+            return (
+                projects,
+                docs,
+                total,
+                final_page,
+                restore_row,
+                selected_bundle,
+                selected_chain,
+                cm_ids,
+            )
 
         def _on_done(
             payload: tuple[
@@ -772,12 +803,23 @@ class ReviewView(QWidget):
                 int,
                 DocumentDetailBundle | None,
                 ReferenceChainSummary | None,
+                list[int],
             ],
         ) -> None:
-            projects, docs, total, final_page, restore_row, selected_bundle, selected_chain = payload
+            (
+                projects,
+                docs,
+                total,
+                final_page,
+                restore_row,
+                selected_bundle,
+                selected_chain,
+                cm_ids,
+            ) = payload
             with suspend_widget_updates(self.list_queue, self.center_editor_pane, self.right_pane):
                 self._apply_project_combo(projects)
                 self._queue = docs
+                self._contract_minutes_ids = list(cm_ids)
                 self._total = total
                 self._page = final_page
                 total_pages = max(1, (total + page_size - 1) // page_size)
@@ -800,6 +842,13 @@ class ReviewView(QWidget):
                     f"Trích xuất AI nhóm Bắt buộc kiểm tra ({req_count})"
                     if req_count > 0
                     else "Trích xuất AI nhóm Bắt buộc kiểm tra"
+                )
+                cm_count = len(cm_ids)
+                self.btn_ai_rescan_contracts_minutes.setEnabled(cm_count > 0)
+                self.btn_ai_rescan_contracts_minutes.setText(
+                    f"🔬 Quét lại HĐ / PLHĐ / Biên bản ({cm_count})"
+                    if cm_count > 0
+                    else "🔬 Quét lại HĐ / PLHĐ / Biên bản"
                 )
 
                 self.list_queue.blockSignals(True)
@@ -968,9 +1017,27 @@ class ReviewView(QWidget):
             self.lbl_doc_info.setText(
                 f"#{doc.id} | {doc.file_name} | {label_review_status(doc.review_status.value)} ({pct}%) | [{r_badge}]"
             )
+            suggest_fullpage = (
+                is_contract_or_minutes_doc(
+                    doc.doc_type,
+                    doc.file_name,
+                    include_non_admin=True,
+                    review_status=doc.review_status,
+                )
+                or not doc.issue_date
+                or not doc.summary
+                or str(doc.file_name or "").startswith("0000-00-00")
+            )
+            banner_parts: list[str] = []
             if doc.review_reasons:
                 warns = "; ".join(label_warning(w) for w in doc.review_reasons)
-                self.lbl_warnings.setText(f"⚠ Cảnh báo: {warns}")
+                banner_parts.append(f"⚠ Cảnh báo: {warns}")
+            if suggest_fullpage and doc.review_status != ReviewStatus.HUMAN_VERIFIED:
+                banner_parts.append(
+                    "💡 Gợi ý: Bấm '🔬 Scan nét Tr.1' để quét rõ nguyên trang 1 (trích xuất đủ ngày biên bản/ngày ký, các bên A-B và tiêu đề phù hợp)."
+                )
+            if banner_parts:
+                self.lbl_warnings.setText("\n".join(banner_parts))
                 self.lbl_warnings.show()
             else:
                 self.lbl_warnings.hide()
@@ -1271,6 +1338,10 @@ class ReviewView(QWidget):
         if self._current_doc is not None and self._current_doc.id is not None:
             self.ai_extract_requested.emit([self._current_doc.id])
 
+    def _reextract_current_ai_fullpage(self) -> None:
+        if self._current_doc is not None and self._current_doc.id is not None:
+            self.high_dpi_ai_extract_requested.emit([self._current_doc.id])
+
     def _reextract_review_required_ai(self) -> None:
         ids = [
             int(d.id)
@@ -1279,3 +1350,39 @@ class ReviewView(QWidget):
         ]
         if ids:
             self.ai_extract_requested.emit(ids)
+
+    def _rescan_contracts_and_minutes_ai(self, *, silent: bool = False) -> list[int]:
+        """Re-extract ALL Hợp đồng, Phụ lục hợp đồng, Biên bản in current scope with high-DPI full Page 1 AI."""
+        ids = list(self._contract_minutes_ids)
+        if not ids:
+            ids = self.doc_service.doc_repo.list_contract_and_minutes_ids(
+                folder_id=self._scope_folder_id if not self._scope_folder_ids else None,
+                folder_ids=self._scope_folder_ids or None,
+                include_non_admin=False,
+            )
+        if not ids:
+            if not silent:
+                QMessageBox.information(
+                    self,
+                    "Không có hồ sơ phù hợp",
+                    "Không tìm thấy Hợp đồng, Phụ lục hợp đồng hoặc Biên bản nào trong phạm vi hiện tại.",
+                )
+            return []
+        if not silent:
+            ans = QMessageBox.question(
+                self,
+                "Quét lại Hợp đồng / Phụ lục HĐ / Biên bản",
+                f"Tìm thấy {len(ids)} hồ sơ dạng Hợp đồng, Phụ lục hợp đồng hoặc Biên bản trong phạm vi hiện tại.\n\n"
+                "Hệ thống sẽ quét nét nguyên Trang 1 (220 DPI) bằng AI để:\n"
+                "• Hợp đồng / Phụ lục HĐ: trích xuất đủ Bên A - Bên B, nội dung và đặt tên dạng PLHD / HD rõ ràng.\n"
+                "• Biên bản làm việc / Nghiệm thu: trích xuất chính xác ngày lập biên bản và tóm tắt.\n"
+                "• Giữ nguyên các trường bạn đã bấm Khóa (LOCK).\n\n"
+                "Sau khi quét xong, bạn có thể sang mục 'Đổi tên & Lưu trữ' → 'Chọn nhanh [✓]' → 'HĐ / PLHĐ / Biên bản' để điều chỉnh lại tên tệp hàng loạt.\n\n"
+                "Bạn muốn bắt đầu quét ngay không?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return []
+        self.high_dpi_ai_extract_requested.emit(ids)
+        return ids

@@ -120,6 +120,24 @@ class AdminDocumentExtractionPipeline:
         if doc_type_conflict:
             warnings.append(WarningCode.DOC_TYPE_CONFLICT.value)
 
+        # 4b. For Biên bản / Hợp đồng / Phụ lục hợp đồng without a top-right ND30 dateline,
+        # extract signing / meeting date from Page 1 ("Hôm nay, ngày ...", "Vào hồi ... ngày ...").
+        if date_trace.current_value is None and (doc_type_trace.current_value or "") in (
+            "Biên bản",
+            "Biên bản nghiệm thu",
+            "Hợp đồng",
+            "Phụ lục hợp đồng",
+            "Minutes of Meeting",
+            "Contract",
+        ):
+            minutes_date = extract_issue_date(
+                layout,
+                scorer=self.scorer,
+                allow_contract_or_minutes_date=True,
+            )
+            if minutes_date.current_value is not None:
+                date_trace = minutes_date
+
         # 5. Issuing agency
         issuer_trace = extract_issuer(
             layout,

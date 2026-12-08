@@ -315,12 +315,38 @@ def merge_stage2_header_result(
                 traces1["issue_date"] = traces2["issue_date"]
 
     # 3. Fill other header-only gaps if Stage 1 left them empty (NEVER touch signer_name / signer_title / recipients_to)
+    #    For Contracts / Addenda / Minutes, also allow Stage 2 full-page scan to upgrade
+    #    single-party issuer_name to "Bên A - Bên B" or replace a short/fragment summary.
+    dtype_any = str(
+        getattr(stage2_result, "doc_type", None)
+        or getattr(stage1_result, "doc_type", None)
+        or ""
+    ).strip()
+    is_contract_or_minutes = dtype_any in (
+        "Hợp đồng",
+        "Phụ lục hợp đồng",
+        "Biên bản",
+        "Biên bản nghiệm thu",
+        "Contract",
+        "Minutes of Meeting",
+    )
     for fname in ("issuer_name", "doc_type", "summary"):
         if fname in locked_set:
             continue
         v1 = getattr(stage1_result, fname, None)
         v2 = getattr(stage2_result, fname, None)
-        if not v1 and v2:
+        if not v2:
+            continue
+        should_take = not v1
+        if not should_take and is_contract_or_minutes and fname == "issuer_name":
+            s1, s2 = str(v1).strip(), str(v2).strip()
+            if " - " in s2 and " - " not in s1:
+                should_take = True
+        elif not should_take and is_contract_or_minutes and fname == "summary":
+            s1, s2 = str(v1).strip(), str(v2).strip()
+            if len(s1) < 18 and len(s2) >= len(s1) + 10:
+                should_take = True
+        if should_take:
             setattr(stage1_result, fname, v2)
             if fname in traces2:
                 traces1[fname] = traces2[fname]

@@ -48,9 +48,17 @@ from pdf_doc_manager.infrastructure.extraction.normalizer import (
     to_matching_upper,
 )
 
-# Matches both legacy ISO (`2026-07-22_CV_...`) and compact Option A (`260722_CV_...`, `20260722_...`, `26.07.22_...`)
-# Strictly requires consistent field separator (`_` without spaces, OR clean space-delimited Option B) so raw files
-# like `260518-BDS-1704bqlda-da5 ho so thanh toan.pdf` are NOT falsely considered already standardized.
+# Matches both legacy ISO (`2026-07-22_CV_...`) and compact Option A (`260722_CV_...`, `20260722_...`, `26.07.22_...`).
+# Deliberately EXCLUDES placeholder `0000-00-00` from valid standardized filenames so legacy
+# `0000-00-00_PLHD_...` / `0000-00-00_BB_...` files stay flagged as needing rename/re-extraction.
+_STANDARD_DATE_PREFIX_VALID = (
+    r"(?:"
+    r"(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|"
+    r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|"
+    r"\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|"
+    r"\d{2}\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])"
+    r")"
+)
 _STANDARD_DATE_PREFIX = (
     r"(?:"
     r"(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|"
@@ -61,9 +69,57 @@ _STANDARD_DATE_PREFIX = (
     r")"
 )
 _STANDARD_FILENAME_RE = re.compile(
-    rf"^(?:{_STANDARD_DATE_PREFIX}_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?)|"
-    rf"{_STANDARD_DATE_PREFIX} (?:[A-Z]{{2,6}} )?\d{{1,6}}-[A-Z0-9\-\.]{{2,30}} [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?))$",
+    rf"^(?:{_STANDARD_DATE_PREFIX_VALID}_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?)|"
+    rf"{_STANDARD_DATE_PREFIX_VALID} (?:[A-Z]{{2,6}} )?\d{{1,6}}-[A-Z0-9\-\.]{{2,30}} [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?)|"
+    rf"(?:PLHD|HD)_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?))$",
 )
+
+_CONTRACT_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
+    {"HOP DONG", "PHU LUC HOP DONG", "CONTRACT"}
+)
+_MINUTES_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
+    {"BIEN BAN", "BIEN BAN NGHIEM THU", "MINUTES OF MEETING"}
+)
+_CONTRACT_MINUTES_FILENAME_RE = re.compile(
+    r"(?:^|[^A-Z0-9])(?:"
+    r"PLHD|PL[\-_ ]?HD|PHU\s*LUC\s*HOP\s*DONG|HOP\s*DONG|"
+    r"HDMB|HDTC|HDTV|HDXL|HDKT|"
+    r"BIEN\s*BAN|BBNT|BBLV|BBBG|BBH|BB|HD"
+    r")(?:[^A-Z0-9]|$)",
+    re.IGNORECASE,
+)
+
+
+def is_contract_or_minutes_doc(
+    doc_type: str | None = None,
+    file_name: str | Path | None = None,
+    *,
+    include_non_admin: bool = False,
+    review_status: object | None = None,
+) -> bool:
+    """Return True when a document is a Contract, Addendum (PLHĐ), Minutes (Biên bản), or optionally non-admin."""
+    up_type = to_matching_upper(doc_type or "")
+    if up_type in _CONTRACT_DOC_TYPE_UPPERS or up_type in _MINUTES_DOC_TYPE_UPPERS:
+        return True
+    if include_non_admin:
+        if up_type == "PHI VAN BAN":
+            return True
+        rev_val = (
+            review_status.value
+            if hasattr(review_status, "value")
+            else str(review_status or "")
+        )
+        if rev_val == "SKIPPED_NON_TEXT":
+            return True
+    if file_name:
+        stem_up = to_matching_upper(Path(str(file_name)).stem)
+        if _CONTRACT_MINUTES_FILENAME_RE.search(stem_up):
+            return True
+        if include_non_admin and (
+            stem_up.startswith("0000-00-00") or "_PVB_" in f"_{stem_up}_"
+        ):
+            return True
+    return False
 
 
 def is_standardized_filename(file_name: str | Path) -> bool:
@@ -261,6 +317,125 @@ def _doc_number_contains_type_code(doc_type_code: str, doc_number_slug: str) -> 
         return False
     segments = [seg.upper() for seg in re.split(r"[^A-Za-z0-9]+", doc_number_slug) if seg]
     return tc in segments
+
+
+_ORG_PREFIX_STRIP_RE = re.compile(
+    r"^(?:"
+    r"BEN\s+[AB]\s*(?:\([^\)]*\))?\s*[:\-]?\s*|"
+    r"CONG\s+TY\s+CO\s+PHAN\s+TAP\s+DOAN\s+|"
+    r"CONG\s+TY\s+CO\s+PHAN\s+|CONG\s+TY\s+CP\s+|CTY\s+CP\s+|CTCP\s+|"
+    r"CONG\s+TY\s+TRACH\s+NHIEM\s+HUU\s+HAN\s+MOT\s+THANH\s+VIEN\s+|"
+    r"CONG\s+TY\s+TRACH\s+NHIEM\s+HUU\s+HAN\s+|"
+    r"CONG\s+TY\s+TNHH\s+MOT\s+THANH\s+VIEN\s+|"
+    r"CONG\s+TY\s+TNHH\s+MTV\s+|CONG\s+TY\s+TNHH\s+|CTY\s+TNHH\s+|"
+    r"TONG\s+CONG\s+TY\s+|TAP\s+DOAN\s+|LIEN\s+DANH\s+|CONG\s+TY\s+"
+    r")+",
+    re.IGNORECASE,
+)
+_ORG_FILLER_LEAD_RE = re.compile(
+    r"^(?:DAU\s+TU\s+VA\s+|THUONG\s+MAI\s+VA\s+DICH\s+VU\s+|THUONG\s+MAI\s+|"
+    r"DICH\s+VU\s+|SAN\s+XUAT\s+|XUAT\s+NHAP\s+KHAU\s+|DAU\s+TU\s+|PHAT\s+TRIEN\s+|"
+    r"TU\s+VAN\s+THIET\s+KE\s+|TU\s+VAN\s+)+",
+    re.IGNORECASE,
+)
+_SUMMARY_PARTIES_CLAUSE_RE = re.compile(
+    r"\bgi[ữư]a\s+(?P<p1>[^.;\n]+?)\s+v[àa]\s+(?P<p2>[^.;\n]+)",
+    re.IGNORECASE,
+)
+
+
+def _shorten_contract_party(raw_party: str) -> str:
+    """Turn a verbose organization/company name into a crisp readable tag (e.g. 'MinhPhat', 'XDSongHong')."""
+    raw = strip_accents(raw_party or "").strip(" .,:;-–—")
+    if not raw:
+        return ""
+    # Check parenthesized uppercase acronym like '(TEDI)' or '(BQLDA)' (ignoring role labels)
+    for m_par in re.finditer(r"\(([A-Za-z0-9\-]{2,12})\)", raw):
+        token = m_par.group(1).strip()
+        if token.upper() not in ("BENA", "BENB", "MUA", "BAN", "CDT", "NT") and any(
+            ch.isupper() for ch in token
+        ):
+            return token
+    cleaned = re.sub(r"\([^\)]*\)", " ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,:;-–—")
+    up = to_matching_upper(cleaned)
+    for phrase, abbr in _ISSUER_SHORT_MAP:
+        if phrase in up:
+            return strip_accents(abbr)
+    stripped = _ORG_PREFIX_STRIP_RE.sub("", up).strip()
+    if stripped:
+        filler_trimmed = _ORG_FILLER_LEAD_RE.sub("", stripped).strip()
+        if len([w for w in re.split(r"[^A-Za-z0-9]+", filler_trimmed) if w]) >= 1:
+            stripped = filler_trimmed
+    core = stripped or up
+    core = re.sub(r"\bXAY\s+DUNG\b", "XD", core)
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", core) if w]
+    if not words:
+        return ""
+    # Keep up to 3 crisp words in PascalCase (preserving short uppercase acronyms like XD, MTV)
+    picked = words[:3]
+    parts: list[str] = []
+    for w in picked:
+        if len(w) <= 3 and w.isalpha() and w in ("XD", "TM", "DV", "DT", "TV", "KT", "VT", "GT", "BXD", "GTVT"):
+            parts.append(w.upper())
+        else:
+            parts.append(w[:1].upper() + w[1:].lower())
+    tag = "".join(parts)
+    return tag[:16]
+
+
+def _extract_contract_parties_slug(
+    issuer_name: str | None,
+    summary: str | None,
+) -> tuple[str, bool]:
+    """Extract compact 'PartyA-PartyB' slug for Contracts/PLHĐ. Returns `(slug, found_two_parties)`."""
+    raw_parties: list[str] = []
+    if issuer_name:
+        cleaned_iss = re.sub(r"\s+", " ", issuer_name).strip()
+        # Split on explicit two-party separators
+        split_parts = re.split(
+            r"\s+(?:[-–—&/]|v[àa])\s+|\s*[-–—]\s*(?=(?:C[ôo]ng\s+ty|Cty|Ban\s+|UBND|T[ậa]p\s+đo[àa]n|T[ổo]ng\s+c[ôo]ng|B[êe]n\s+))",
+            cleaned_iss,
+            flags=re.IGNORECASE,
+        )
+        split_parts = [p.strip(" .,:;-–—") for p in split_parts if p and p.strip(" .,:;-–—")]
+        if len(split_parts) >= 2:
+            raw_parties = split_parts[:2]
+
+    if len(raw_parties) < 2 and summary:
+        m = _SUMMARY_PARTIES_CLAUSE_RE.search(summary)
+        if m:
+            p1 = m.group("p1").strip(" .,:;-–—")
+            p2 = m.group("p2").strip(" .,:;-–—")
+            if p1 and p2:
+                raw_parties = [p1, p2]
+
+    if len(raw_parties) >= 2:
+        t1 = _shorten_contract_party(raw_parties[0])
+        t2 = _shorten_contract_party(raw_parties[1])
+        if t1 and t2 and t1.lower() != t2.lower():
+            return f"{t1}-{t2}"[:34], True
+        if t1 or t2:
+            return (t1 or t2)[:24], False
+
+    if issuer_name:
+        t_single = _shorten_contract_party(issuer_name)
+        if t_single:
+            return t_single[:24], False
+    return "", False
+
+
+def _strip_doc_type_from_contract_number(type_code: str, doc_num_slug: str) -> str:
+    """Remove redundant embedded `PLHD`/`HD` segment from contract number when leading type is already printed."""
+    if not doc_num_slug:
+        return ""
+    segs = [s for s in doc_num_slug.split("-") if s]
+    tc = type_code.upper()
+    drop_set = {tc}
+    if tc == "HD":
+        drop_set.update({"HDMB", "HDTC", "HDTV", "HDXL", "HDKT"})
+    filtered = [s for s in segs if s.upper() not in drop_set]
+    return "-".join(filtered) if filtered else doc_num_slug
 
 
 def _slug_issuer(issuer_name: str | None, *, omit_empty: bool = True) -> str:
@@ -522,6 +697,53 @@ def build_standardized_filename(
         doc_type_slug = ""
 
     cap = max(45, int(eff_max_len or 120))
+
+    # Smart Contract / Addendum (PLHĐ / HĐ) naming when using default tokens (no custom template):
+    # Omit date prefix and highlight `PLHD` / `HD` + number + `Bên A - Bên B` + clean subject ("về việc gì").
+    up_doc_type = to_matching_upper(doc_type or "")
+    if not eff_template and up_doc_type in _CONTRACT_DOC_TYPE_UPPERS:
+        parties_slug, has_two_parties = _extract_contract_parties_slug(issuer_name, summary)
+        use_contract_layout = (
+            up_doc_type == "PHU LUC HOP DONG"
+            or has_two_parties
+            or not date_slug
+        )
+        if use_contract_layout:
+            lead_code = "PLHD" if up_doc_type == "PHU LUC HOP DONG" else "HD"
+            clean_num = _strip_doc_type_from_contract_number(lead_code, doc_num_slug)
+            clean_sum_src = summary or ""
+            if parties_slug and clean_sum_src:
+                # Strip verbose "giữa Công ty A và Công ty B" from summary so parties aren't duplicated
+                trimmed_sum = _SUMMARY_PARTIES_CLAUSE_RE.sub("", clean_sum_src).strip(" ,;:-–—.")
+                # Also strip trailing "ký ngày DD tháng MM năm YYYY" inside referenced parent contract phrase
+                trimmed_sum = re.sub(
+                    r"\s+k[ýy]\s+ng[àa]y\s+\d{1,2}.*$",
+                    "",
+                    trimmed_sum,
+                    flags=re.IGNORECASE,
+                ).strip(" ,;:-–—.")
+                if len(trimmed_sum) >= 10:
+                    clean_sum_src = trimmed_sum
+            contract_summary_slug = _slug_summary(
+                clean_sum_src,
+                stem_fallback,
+                max_words=eff_max_words,
+                word_separator=eff_summary_sep,
+            )
+            fixed_parts = [p for p in (lead_code, clean_num, parties_slug) if p]
+            if contract_summary_slug:
+                fixed_len = sum(len(p) for p in fixed_parts) + len(fixed_parts) + len(ext)
+                avail_summary = max(12, cap - fixed_len)
+                if len(contract_summary_slug) > avail_summary:
+                    contract_summary_slug = (
+                        contract_summary_slug[:avail_summary].rstrip(" _-.") or "HD"
+                    )
+                fixed_parts.append(contract_summary_slug)
+            joined = eff_field_sep.join(fixed_parts) if fixed_parts else lead_code
+            if len(joined) + len(ext) > cap:
+                joined = joined[: max(12, cap - len(ext))].rstrip(" _-.")
+            candidate = f"{joined}{ext}"
+            return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
 
     if eff_template:
         parsed_dt = _parse_iso_date_obj(issue_date)

@@ -76,7 +76,9 @@ from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
     MultiProviderAiClient,
 )
 from pdf_doc_manager.infrastructure.ai.proxy_vision_client import ProxyQuotaError
+from pdf_doc_manager.application.file_renamer import is_contract_or_minutes_doc
 from pdf_doc_manager.infrastructure.ai.scan_image_optimizer import (
+    build_full_page1_high_dpi_jpeg,
     build_optimized_scan_jpeg,
     build_stage2_header_zoom_jpeg,
 )
@@ -914,9 +916,10 @@ class ExtractionService:
         cancellation_token: CancellationToken | None,
         audit_reason: str,
         auto_link_references: bool = False,
+        high_dpi_full_page: bool = False,
         _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
     ) -> ExtractionResult:
-        """Execute Gemini Vision Header+Footer extraction and persist respecting LOCKED fields."""
+        """Execute Gemini Vision Header+Footer (or Full-Page High-DPI) extraction respecting LOCKED fields."""
         assert doc.id is not None
         started = time.perf_counter()
         file_path = Path(doc.file_path)
@@ -928,18 +931,35 @@ class ExtractionService:
             page_count,
             pages=existing_pages,
         )
-        jpeg_bytes = build_optimized_scan_jpeg(
-            pdf_engine,
-            file_path,
-            page_count,
-            dpi=ai_config.render_dpi,
-            header_ratio=max(0.45, float(getattr(ai_config, "header_crop_ratio", 0.35))),
-            footer_ratio=ai_config.footer_crop_ratio,
-            max_width_px=min(1024, int(ai_config.max_width_px or 1024)),
-            footer_page_number=footer_page_num,
-            pages=existing_pages,
-            jpeg_quality=int(getattr(ai_config, "jpeg_quality", 78) or 78),
+        auto_full_page_hint = is_contract_or_minutes_doc(
+            doc.doc_type,
+            doc.file_name,
+            include_non_admin=False,
+            review_status=doc.review_status,
         )
+        use_full_page_stage1 = bool(high_dpi_full_page or (page_count > 1 and auto_full_page_hint))
+        if use_full_page_stage1:
+            jpeg_bytes = build_full_page1_high_dpi_jpeg(
+                pdf_engine,
+                file_path,
+                dpi=220 if high_dpi_full_page else 200,
+                max_width_px=1360 if high_dpi_full_page else 1280,
+                jpeg_quality=int(getattr(ai_config, "jpeg_quality", 80) or 80),
+                max_bytes=220_000 if high_dpi_full_page else 195_000,
+            )
+        else:
+            jpeg_bytes = build_optimized_scan_jpeg(
+                pdf_engine,
+                file_path,
+                page_count,
+                dpi=ai_config.render_dpi,
+                header_ratio=max(0.45, float(getattr(ai_config, "header_crop_ratio", 0.35))),
+                footer_ratio=ai_config.footer_crop_ratio,
+                max_width_px=min(1024, int(ai_config.max_width_px or 1024)),
+                footer_page_number=footer_page_num,
+                pages=existing_pages,
+                jpeg_quality=int(getattr(ai_config, "jpeg_quality", 78) or 78),
+            )
         try:
             payload = client.extract_metadata_from_image(
                 jpeg_bytes,
@@ -982,14 +1002,17 @@ class ExtractionService:
             folder_context=folder,
             locked_project_id=locked_project_id,
             locked_fields=locked_set,
+            allow_non_admin_metadata=high_dpi_full_page,
         )
 
-        # Stage 2: 240-DPI Header Zoom (max_escalations=1, A9) when Stage 1 fails header gate
+        # Stage 2: 240-DPI Header Zoom (or Full-Page 1 220-DPI for Contracts/PLHĐ/Minutes)
+        # Skip Stage 2 if Stage 1 already sent full Page 1 at high DPI.
         stage2_applied = False
         proxy_client = getattr(client, "proxy_client", None)
         proxy_rem = getattr(proxy_client, "last_daily_remaining", None)
         allow_stage2 = (
-            bool(getattr(ai_config, "stage2_header_zoom_enabled", True))
+            not use_full_page_stage1
+            and bool(getattr(ai_config, "stage2_header_zoom_enabled", True))
             and not (str(actual_provider).startswith("proxy") and proxy_rem is not None and proxy_rem <= 3)
             and not (
                 cancellation_token is not None
@@ -1001,14 +1024,34 @@ class ExtractionService:
         )
         if allow_stage2:
             needs_zoom, zoom_reasons = evaluate_stage1_needs_header_zoom(result)
+            stage1_is_contract_or_minutes = is_contract_or_minutes_doc(
+                result.doc_type,
+                doc.file_name,
+                include_non_admin=False,
+                review_status=result.review_status,
+            )
+            if not needs_zoom and stage1_is_contract_or_minutes and page_count > 1:
+                if not result.issue_date or not (result.issuer_name and " - " in result.issuer_name):
+                    needs_zoom = True
+                    zoom_reasons = ("STAGE1_CONTRACT_OR_MINUTES_FULL_PAGE1",)
             if needs_zoom:
                 try:
-                    zoom_bytes = build_stage2_header_zoom_jpeg(
-                        pdf_engine,
-                        file_path,
-                        dpi=240,
-                        header_ratio=max(0.52, float(getattr(ai_config, "header_crop_ratio", 0.35))),
-                    )
+                    if stage1_is_contract_or_minutes:
+                        zoom_bytes = build_full_page1_high_dpi_jpeg(
+                            pdf_engine,
+                            file_path,
+                            dpi=220,
+                            max_width_px=1360,
+                            jpeg_quality=80,
+                            max_bytes=220_000,
+                        )
+                    else:
+                        zoom_bytes = build_stage2_header_zoom_jpeg(
+                            pdf_engine,
+                            file_path,
+                            dpi=240,
+                            header_ratio=max(0.52, float(getattr(ai_config, "header_crop_ratio", 0.35))),
+                        )
                     stage2_budget = AttemptBudget(
                         max_attempts=2,
                         deadline=time.monotonic() + 30.0,
@@ -1142,7 +1185,10 @@ class ExtractionService:
         self._apply_result_to_document(doc, result, locked_set)
         doc.needs_ocr = False
         doc.ai_status = AI_STATUS_COMPLETED
-        doc.ocr_engine = f"{actual_provider}:{actual_model}" + ("+zoom" if stage2_applied else "")
+        doc.ocr_engine = (
+            f"{actual_provider}:{actual_model}"
+            + ("+fullp1" if use_full_page_stage1 else ("+zoom" if stage2_applied else ""))
+        )
         doc.processing_ms = int((time.perf_counter() - started) * 1000)
         doc.content_extracted_at = doc.content_extracted_at or _utc_now_iso()
         doc.pdf_metadata[META_EXTRACTED_SHA256_KEY] = doc.sha256
@@ -1191,6 +1237,7 @@ class ExtractionService:
         ocr_engine: IOcrEngine | None = None,
         cancellation_token: CancellationToken | None = None,
         auto_link_references: bool = False,
+        high_dpi_full_page: bool = False,
         _preloaded_context: tuple[Any, list[Any], dict[int, list[ProjectAlias]]] | None = None,
     ) -> ExtractionResult:
         """Tier 3: Explicitly re-extract a document using Gemini Vision AI while honoring Field Locking."""
@@ -1208,13 +1255,14 @@ class ExtractionService:
         if not Path(doc.file_path).is_file():
             raise FileNotFoundError(f"Không tìm thấy tệp PDF gốc: {doc.file_path}")
 
-        inherited = self._try_inherit_from_sha256_donor(
-            doc,
-            ai_requested=True,
-            auto_link_references=auto_link_references,
-        )
-        if inherited is not None:
-            return inherited
+        if not high_dpi_full_page:
+            inherited = self._try_inherit_from_sha256_donor(
+                doc,
+                ai_requested=True,
+                auto_link_references=auto_link_references,
+            )
+            if inherited is not None:
+                return inherited
 
         client = ai_client or MultiProviderAiClient(ai_config)
         if not client.is_configured():
@@ -1230,8 +1278,13 @@ class ExtractionService:
             ocr_config=ocr_config,
             ocr_engine=ocr_engine,
             cancellation_token=cancellation_token,
-            audit_reason=f"Tier 3 manual Gemini Vision AI extraction ({ai_config.model})",
+            audit_reason=(
+                f"Tier 3 full-page high-DPI Vision AI extraction ({ai_config.model})"
+                if high_dpi_full_page
+                else f"Tier 3 manual Gemini Vision AI extraction ({ai_config.model})"
+            ),
             auto_link_references=auto_link_references,
+            high_dpi_full_page=high_dpi_full_page,
             _preloaded_context=_preloaded_context,
         )
 

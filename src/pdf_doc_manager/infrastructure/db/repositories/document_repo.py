@@ -2357,3 +2357,44 @@ class DocumentRepository:
                 "by_month": by_month,
                 "recent_documents": [self._row_to_document(r) for r in recent_rows],
             }
+
+    def list_contract_and_minutes_ids(
+        self,
+        *,
+        folder_id: int | None = None,
+        folder_ids: list[int] | tuple[int, ...] | None = None,
+        include_non_admin: bool = False,
+    ) -> list[int]:
+        """Return IDs of READY documents matching Hợp đồng / Phụ lục hợp đồng / Biên bản (or non-admin) in scope."""
+        from pdf_doc_manager.application.file_renamer import is_contract_or_minutes_doc
+
+        clauses = [
+            "file_sync_state = 'READY'",
+            "pdf_type NOT IN ('ENCRYPTED', 'CORRUPTED')",
+        ]
+        params: list[object] = []
+        clean_fids = [int(f) for f in dict.fromkeys(folder_ids or []) if f is not None]
+        if clean_fids:
+            ph = ",".join("?" for _ in clean_fids)
+            clauses.append(f"folder_id IN ({ph})")
+            params.extend(clean_fids)
+        elif folder_id is not None:
+            clauses.append("folder_id = ?")
+            params.append(int(folder_id))
+
+        sql = (
+            "SELECT id, doc_type, file_name, review_status "
+            f"FROM documents WHERE {' AND '.join(clauses)} "
+            "ORDER BY COALESCE(issue_date, '') DESC, id DESC"
+        )
+        matched: list[int] = []
+        with self.db.read_connection() as conn:
+            for row in conn.execute(sql, params).fetchall():
+                if is_contract_or_minutes_doc(
+                    row["doc_type"],
+                    row["file_name"],
+                    include_non_admin=include_non_admin,
+                    review_status=row["review_status"],
+                ):
+                    matched.append(int(row["id"]))
+        return matched

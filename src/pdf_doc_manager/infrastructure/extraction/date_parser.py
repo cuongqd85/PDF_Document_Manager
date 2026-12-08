@@ -129,6 +129,25 @@ _BODY_STOP_LINE_PREFIXES: tuple[str, ...] = (
     "VAO LUC",
 )
 
+# Explicit signing / minutes date openings used ONLY for Biên bản / Hợp đồng / Phụ lục hợp đồng
+_CONTRACT_MINUTES_DATE_LINE_RE = re.compile(
+    r"(?:\bHOM\s+NAY\b|\bVAO\s+HOI\b|\bVAO\s+LUC\b|\bNGAY\s+LAP\s+BIEN\s+BAN\b|"
+    r"\bNGAY\s+HOP\b|\bTHOI\s+GIAN\s*[:\-]|\bNGAY\s+KY\b|\bDUOC\s+LAP\s+VA\s+KY\b|"
+    r"\bMEETING\s+DATE\b|\bDATE\s+OF\s+MEETING\b|\bSIGNED\s+ON\b|\bDATED\s+THIS\b)",
+    re.IGNORECASE,
+)
+
+# Citations that MUST stay excluded even inside Biên bản / Hợp đồng / Phụ lục hợp đồng
+_STRICT_CITATION_DATE_LINE_RE = re.compile(
+    r"(?:CAN CU|THUC HIEN|THEO CONG VAN|TAI CONG VAN|THEO QUYET DINH|TAI QUYET DINH|"
+    r"THEO BIEN BAN|TAI BIEN BAN|THEO THONG BAO|TAI THONG BAO|"
+    r"CONG VAN SO|QUYET DINH SO|TO TRINH SO|THONG BAO SO|BIEN BAN SO|HOP DONG SO|"
+    r"NGHI DINH SO|THONG TU SO|NGHI QUYET SO|LUAT SO|VAN BAN SO|KY NGAY|"
+    r"CUA CHU TICH|CUA UBND|CUA UY BAN|CUA BO|CUA THU TUONG|CUA CHINH PHU|"
+    r"\bYOUR\s+REF\b|\bWITH\s+REFERENCE\s+TO\b)",
+    re.IGNORECASE,
+)
+
 
 def format_date_ddmmyyyy(iso_date: str | None) -> str | None:
     """Format ISO 'YYYY-MM-DD' into standard Vietnamese display 'dd/mm/yyyy'."""
@@ -322,8 +341,15 @@ def _collect_issue_date_candidates(layout: DocumentLayout) -> list[tuple[LineSpa
 def extract_issue_date(
     layout: DocumentLayout,
     scorer: ConfidenceScorer | None = None,
+    *,
+    allow_contract_or_minutes_date: bool = False,
 ) -> FieldTrace:
-    """Extract issue date prioritizing Page 1 top-right zone (`x >= 45%, y <= 38%`) and excluding body/meeting dates."""
+    """Extract issue date prioritizing Page 1 top-right zone (`x >= 45%, y <= 38%`) and excluding body/meeting dates.
+
+    When `allow_contract_or_minutes_date=True` (used for Biên bản / Hợp đồng / Phụ lục hợp đồng),
+    falls back to explicit signing/minutes date lines on Page 1 ('Hôm nay, ngày ...', 'Vào hồi ... ngày ...',
+    'Ngày lập biên bản: ...', 'Ngày ký: ...') while still strictly excluding 'Căn cứ ...' and cited contract dates.
+    """
     scorer = scorer or ConfidenceScorer()
     zoned_candidates = _collect_issue_date_candidates(layout)
 
@@ -439,6 +465,45 @@ def extract_issue_date(
                 rule_name = "regex_vn_date_slash_top_right" if is_top_right else "regex_vn_date_slash"
                 structure_conf = 0.95 if is_top_right else (0.92 if has_place else 0.88)
                 rule_conf = 0.92 if (is_top_right or has_place) else 0.86
+
+    # 3. Fallback ONLY for Biên bản / Hợp đồng / Phụ lục hợp đồng:
+    #    extract explicit signing/minutes date ("Hôm nay, ngày ...", "Vào hồi ... ngày ...", "Ngày lập biên bản: ...")
+    if iso_val is None and allow_contract_or_minutes_date:
+        p1_lines = [ln for ln in layout.lines if ln.page_number == 1][:60]
+        for ln in p1_lines:
+            up = ln.ascii_upper
+            if is_signature_metadata_line(up) or is_incoming_stamp_line(up):
+                continue
+            if not _CONTRACT_MINUTES_DATE_LINE_RE.search(up):
+                continue
+            if _STRICT_CITATION_DATE_LINE_RE.search(up):
+                continue
+            norm_ln_text = normalize_ocr_date_artifacts(ln.text)
+            for rx, kind in ((_VN_DATE_FULL_RE, "vn_full"), (_VN_DATE_SLASH_RE, "vn_slash")):
+                m = rx.search(norm_ln_text)
+                if not m:
+                    continue
+                prefix_up = to_matching_upper(norm_ln_text[: m.start(1)])
+                if _STRICT_CITATION_DATE_LINE_RE.search(prefix_up):
+                    continue
+                raw_phrase, d_str, m_str, y_str = m.groups()
+                try:
+                    parsed = date(int(y_str), int(m_str), int(d_str))
+                except ValueError:
+                    continue
+                raw_val = clean_issue_date_raw(raw_phrase) or raw_phrase.strip()
+                iso_val = parsed.isoformat()
+                matched_line = ln
+                rule_name = (
+                    "regex_vn_minutes_or_contract_date"
+                    if kind == "vn_full"
+                    else "regex_vn_minutes_or_contract_date_slash"
+                )
+                structure_conf = 0.94 if kind == "vn_full" else 0.90
+                rule_conf = 0.94 if kind == "vn_full" else 0.90
+                break
+            if iso_val is not None:
+                break
 
     if iso_val is None or matched_line is None:
         default_src = layout.page_sources.get(1, TextSource.UNKNOWN)

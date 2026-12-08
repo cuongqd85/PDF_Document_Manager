@@ -61,6 +61,7 @@ class JobRequest:
     force_rescan: bool = False
     auto_ocr_main: bool = True
     ocr_mode: OcrMode | None = None
+    high_dpi_full_page: bool = False
 
 
 @dataclass(slots=True)
@@ -346,6 +347,7 @@ class BackgroundJobWorker(QThread):
                                 auto_link_references=bool(
                                     getattr(self.config, "auto_link_references_on_scan", False)
                                 ),
+                                high_dpi_full_page=bool(req.high_dpi_full_page),
                             )
                             return target_id, fname, True, None
                         except Exception as exc:
@@ -430,6 +432,7 @@ class BackgroundJobWorker(QThread):
                                 auto_link_references=bool(
                                     getattr(self.config, "auto_link_references_on_scan", False)
                                 ),
+                                high_dpi_full_page=bool(req.high_dpi_full_page),
                             )
                         elif req.job_type == JobType.OCR_BATCH:
                             ocr_svc.process_document_by_id(

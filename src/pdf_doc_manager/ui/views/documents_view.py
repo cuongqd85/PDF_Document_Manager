@@ -473,6 +473,9 @@ class DocumentsView(QWidget):
         self.act_check_unextracted = self.quick_select_menu.addAction(
             "⏳ Chọn VB chưa trích xuất / chờ AI (trang này)"
         )
+        self.act_check_contracts_minutes = self.quick_select_menu.addAction(
+            "📋 Chọn HĐ / PLHĐ / Biên bản (trang này)"
+        )
         self.quick_select_menu.addSeparator()
         self.act_check_all_page = self.quick_select_menu.addAction(
             "✓ Chọn tất cả (trang này)"
@@ -507,6 +510,9 @@ class DocumentsView(QWidget):
         self.btn_requeue_ai.clicked.connect(self._on_requeue_ai_clicked)
         self.act_check_unrenamed.triggered.connect(self.model.select_unrenamed)
         self.act_check_unextracted.triggered.connect(self.model.select_unextracted)
+        self.act_check_contracts_minutes.triggered.connect(
+            self.model.select_contracts_and_minutes
+        )
         self.act_check_all_page.triggered.connect(lambda: self.model.set_all_checked(True))
         self.act_uncheck_all_page.triggered.connect(lambda: self.model.set_all_checked(False))
         self.btn_uncheck_all.clicked.connect(lambda: self.model.set_all_checked(False))
