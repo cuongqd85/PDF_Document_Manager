@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.16.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.17.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.16"
-RELEASE_TITLE = "PDF Document Manager v1.4.16 (Fix Smart Filing display + Rename PDF preview + BBLV/stakeholder smart naming)"
+TAG_NAME = "v1.4.17"
+RELEASE_TITLE = "PDF Document Manager v1.4.17 (Pin post-scan Review result + left-queue batch AI checkboxes + rescan metadata self-heal)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -246,8 +246,17 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.16 (Sửa hiển thị Cây Thư mục + Xem trước PDF trong Đổi tên + Đặt tên BBLV & vai trò Ban-VPB-Nhà thầu)\n\n"
-        "**Mới trong v1.4.16:**\n"
+        "## PDF Document Manager v1.4.17 (Giữ nguyên hồ sơ xem kết quả sau Scan nét Tr.1 + Tích chọn AI cột trái + Khôi phục dữ liệu sau quét lại)\n\n"
+        "**Mới trong v1.4.17:**\n"
+        "- **Giữ nguyên hồ sơ và hiển thị thẻ kết quả ngay sau khi bấm `🔬 Scan nét Tr.1` / `Trích xuất AI`:**\n"
+        "  - Không còn tự nhảy sang văn bản khác khi hồ sơ vừa quét xong đạt mức `Tự động đạt` (`AUTO_VERIFIED`) — màn hình **Review & Liên kết** nay ghim đúng hồ sơ vừa quét kèm **thẻ xác nhận màu xanh** hiển thị đầy đủ Số VB, Ngày, Loại, Cơ quan/Các bên và Trích yếu để bạn đối chiếu đảm bảo trước khi bấm **`✓ Duyệt đạt`** hoặc **`➡ Sang hồ sơ tiếp theo`**.\n"
+        "- **Tích chọn `[✓]` hàng loạt để Trích xuất AI / Scan nét Tr.1 ngay tại cột trái Review & Liên kết:**\n"
+        "  - Thêm menu **`Chọn [✓]`** gọn ngay đầu danh sách trái (*Chọn tất cả trang này*, *Chọn nhóm Bắt buộc kiểm tra*, *Chọn nhóm Cần rà soát / 0%*, *Chọn HĐ / PLHĐ / Biên bản*, *Bỏ chọn*).\n"
+        "  - Khi đã tích `[✓]` N văn bản, 2 nút bên dưới tự động chuyển thành **`✨ Trích xuất AI đã chọn (N)`** và **`🔬 Scan nét Tr.1 đã chọn (N)`** để chỉ chạy đúng các hồ sơ bạn chọn; khi chưa tích gì thì vẫn tự gom nhóm *Bắt buộc kiểm tra / trang này* (có hỏi xác nhận) hoặc *HĐ / PLHĐ / Biên bản*.\n"
+        "- **Vá lỗi nghiêm trọng mất cột metadata khi bấm `Quét lại toàn bộ` & tự động khôi phục 0 tốn AI:**\n"
+        "  - Sửa `ScanService.scan_folder(force_rescan=True)` luôn **giữ nguyên toàn bộ metadata AI/OCR đã trích xuất** với các file không đổi nội dung (`SHA-256` giữ nguyên).\n"
+        "  - Bổ sung cơ chế tự chữa lành (`repair_orphaned_metadata_from_traces`) chạy tức thì lúc mở ứng dụng: tự động khôi phục lại toàn bộ Số VB, Ngày, Loại, Cơ quan, Trích yếu & độ tin cậy cho các văn bản từng bị trắng cột `0%` do quét lại trước đó mà vẫn còn nhật ký `Gemini Vision AI` trong CSDL (**không tốn 1 lượt AI nào**).\n\n"
+        "**Từ v1.4.16:**\n"
         "- **Sửa dứt điểm lỗi bẹp/cắt hình mục Cây Thư mục Dự án (Smart Project Filing) & thêm Xem trước PDF trong tab Đổi tên & Lưu trữ:**\n"
         "  - Bọc tab **Đổi tên & Lưu trữ** trong khung cuộn dọc mượt (`QScrollArea`) và tự cuộn xuống khi mở rộng **Cây Thư mục Dự án Chuẩn**, đảm bảo toàn bộ nút và bảng 9 thư mục luôn hiển thị trọn vẹn `>= 340px`, không còn bị cắt đôi trên màn hình laptop (`1280×720` / `1366×768`).\n"
         "  - Bổ sung khung **Xem trước PDF trực tiếp (`👁 Xem trước PDF`)** ngay bên phải bảng Đổi tên: bấm chọn hoặc tích `[✓]` vào văn bản nào là hiện ngay trang PDF bên cạnh để kiểm tra và sửa tên đích trực tiếp (có nút bật/tắt gọn gàng).\n"
@@ -466,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Fix Smart Filing vertical clipping, add RenameView PDF preview, BBLV/stakeholder smart naming & word-boundary trim",
+            "message": f"Release {TAG_NAME}: Pin freshly scanned doc with result card in ReviewView, batch [✓] AI selection & force-rescan metadata preservation/self-heal",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

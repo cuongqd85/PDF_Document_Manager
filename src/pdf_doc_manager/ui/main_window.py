@@ -494,6 +494,15 @@ class MainWindow(QMainWindow):
         self._init_system_tray()
         self._wire_signals()
         install_wheel_guard(self)
+        try:
+            repaired_cnt = self.doc_service.doc_repo.repair_orphaned_metadata_from_traces()
+            if repaired_cnt > 0:
+                self.statusBar().showMessage(
+                    f"✅ Đã tự động khôi phục dữ liệu trích xuất cho {repaired_cnt} văn bản từ nhật ký AI.",
+                    8000,
+                )
+        except Exception:
+            pass
         self.refresh_project_scope_options()
         self._load_persisted_notifications()
         self.apply_ai_queue_status(self.network_watcher.get_status_snapshot())

@@ -886,6 +886,25 @@ class ScanService:
         if quality.needs_ocr:
             review_reasons.append(WarningCode.LOW_OCR_QUALITY.value)
 
+        # Preserve already-extracted AI/OCR metadata when force-rescanning an unchanged file (same SHA-256)
+        same_content_existing = (
+            existing is not None
+            and bool(existing.sha256)
+            and existing.sha256 == sha256
+            and (
+                existing.overall_confidence > 0.0
+                or any(
+                    bool(getattr(existing, attr, None))
+                    for attr in ("doc_number", "issue_date", "doc_type", "summary", "issuer_name")
+                )
+            )
+        )
+        merged_pdf_meta = dict(pdf_info.metadata or {})
+        if same_content_existing and existing is not None:
+            for k, v in (existing.pdf_metadata or {}).items():
+                if str(k).startswith("_") or k not in merged_pdf_meta:
+                    merged_pdf_meta[k] = v
+
         record = DocumentRecord(
             folder_id=folder.id,
             file_path=path_str,
@@ -899,15 +918,41 @@ class ScanService:
             page_count=pdf_info.page_count,
             pdf_type=pdf_info.pdf_type,
             pdf_engine=pdf_info.engine_name,
-            pdf_metadata=pdf_info.metadata,
+            pdf_metadata=merged_pdf_meta,
             text_quality_status=quality.status,
-            needs_ocr=quality.needs_ocr,
+            needs_ocr=existing.needs_ocr if (same_content_existing and existing is not None) else quality.needs_ocr,
             char_count=quality.char_count,
             word_count=quality.word_count,
             abnormal_char_ratio=quality.abnormal_char_ratio,
-            review_status=ReviewStatus.NEEDS_REVIEW,
-            review_reasons=review_reasons,
-            content_extracted_at=now,
+            ocr_engine=existing.ocr_engine if (same_content_existing and existing is not None) else None,
+            ocr_pages_count=existing.ocr_pages_count if (same_content_existing and existing is not None) else 0,
+            doc_number=existing.doc_number if (same_content_existing and existing is not None) else None,
+            doc_number_normalized=existing.doc_number_normalized if (same_content_existing and existing is not None) else None,
+            issue_date=existing.issue_date if (same_content_existing and existing is not None) else None,
+            issue_date_raw=existing.issue_date_raw if (same_content_existing and existing is not None) else None,
+            doc_type=existing.doc_type if (same_content_existing and existing is not None) else None,
+            issuer_name=existing.issuer_name if (same_content_existing and existing is not None) else None,
+            issuer_id=existing.issuer_id if (same_content_existing and existing is not None) else None,
+            signer_name=existing.signer_name if (same_content_existing and existing is not None) else None,
+            signer_title=existing.signer_title if (same_content_existing and existing is not None) else None,
+            summary=existing.summary if (same_content_existing and existing is not None) else None,
+            recipients_to=existing.recipients_to if (same_content_existing and existing is not None) else None,
+            project_id=existing.project_id if (same_content_existing and existing is not None) else None,
+            project_match_source=existing.project_match_source if (same_content_existing and existing is not None) else None,
+            document_group=existing.document_group if (same_content_existing and existing is not None) else None,
+            keywords=existing.keywords if (same_content_existing and existing is not None) else None,
+            ai_status=existing.ai_status if (same_content_existing and existing is not None) else "COMPLETED",
+            overall_confidence=existing.overall_confidence if (same_content_existing and existing is not None) else 0.0,
+            field_confidences=dict(existing.field_confidences) if (same_content_existing and existing is not None) else {},
+            locked_fields=list(existing.locked_fields) if (same_content_existing and existing is not None) else [],
+            review_status=existing.review_status if (same_content_existing and existing is not None) else ReviewStatus.NEEDS_REVIEW,
+            review_reasons=list(existing.review_reasons) if (same_content_existing and existing is not None) else review_reasons,
+            notes=existing.notes if (same_content_existing and existing is not None) else None,
+            content_extracted_at=(
+                existing.content_extracted_at
+                if (same_content_existing and existing is not None and existing.content_extracted_at)
+                else now
+            ),
         )
         if pending_upserts is not None:
             pending_upserts.append((record, pages))

@@ -128,6 +128,8 @@ class ReviewView(QWidget):
         self._total = 0
         self._queue: list[DocumentRecord] = []
         self._contract_minutes_ids: list[int] = []
+        self._pinned_review_doc_id: int | None = None
+        self._pinned_review_from_scan: bool = False
         self._cached_projects: list[Project] = []
         self._current_doc: DocumentRecord | None = None
         self._current_chain: ReferenceChainSummary | None = None
@@ -229,15 +231,36 @@ class ReviewView(QWidget):
 
         self.lbl_queue_count = QLabel("0 hồ sơ cần rà soát")
         self.lbl_queue_count.setStyleSheet("font-weight: 600; color: #B06000;")
+        self.btn_queue_quick_select = QPushButton("Chọn [✓]")
+        self.btn_queue_quick_select.setStyleSheet("QPushButton { padding: 2px 8px; font-size: 8.5pt; }")
+        self.btn_queue_quick_select.setToolTip(
+            "Tích chọn nhanh nhiều văn bản ở danh sách bên trái để Trích xuất AI hoặc Scan nét Tr.1 hàng loạt"
+        )
+        self.queue_select_menu = QMenu(self.btn_queue_quick_select)
+        self.act_qsel_all = self.queue_select_menu.addAction("✓ Chọn tất cả (trang này)")
+        self.act_qsel_review_req = self.queue_select_menu.addAction("⚠ Chọn nhóm Bắt buộc kiểm tra")
+        self.act_qsel_needs_rev = self.queue_select_menu.addAction("⏳ Chọn nhóm Cần rà soát / 0%")
+        self.act_qsel_contracts = self.queue_select_menu.addAction("📋 Chọn HĐ / PLHĐ / Biên bản")
+        self.queue_select_menu.addSeparator()
+        self.act_qsel_none = self.queue_select_menu.addAction("✗ Bỏ chọn tất cả")
+        self.btn_queue_quick_select.setMenu(self.queue_select_menu)
+
+        qcnt_row = QHBoxLayout()
+        qcnt_row.setContentsMargins(0, 0, 0, 0)
+        qcnt_row.setSpacing(6)
+        qcnt_row.addWidget(self.lbl_queue_count, 1)
+        qcnt_row.addWidget(self.btn_queue_quick_select)
+
         self.list_queue = QListWidget()
         self.btn_ai_reextract_batch = QPushButton("Trích xuất AI nhóm Bắt buộc kiểm tra")
         self.btn_ai_reextract_batch.setToolTip(
-            "Dùng Gemini Vision AI trích xuất lại toàn bộ hồ sơ đang gắn cờ REVIEW_REQUIRED"
+            "Khi đã tích [✓]: chạy AI trên các văn bản đã chọn. Khi chưa tích: tự chạy nhóm Bắt buộc kiểm tra / Cần rà soát trang này."
         )
         self.btn_ai_reextract_batch.setEnabled(False)
         self.btn_ai_rescan_contracts_minutes = QPushButton("🔬 Quét lại HĐ / PLHĐ / Biên bản")
         self.btn_ai_rescan_contracts_minutes.setToolTip(
-            "Quét nét nguyên Trang 1 (220 DPI) bằng AI cho toàn bộ Hợp đồng, Phụ lục hợp đồng, Biên bản trong phạm vi hiện tại để cập nhật ngày ký/ngày biên bản, các bên A-B và trích yếu"
+            "Khi đã tích [✓]: quét nét nguyên Trang 1 (220 DPI) cho các văn bản đã chọn.\n"
+            "Khi chưa tích: tự quét toàn bộ Hợp đồng, Phụ lục HĐ, Biên bản trong phạm vi hiện tại."
         )
         self.btn_ai_rescan_contracts_minutes.setEnabled(False)
 
@@ -245,7 +268,7 @@ class ReviewView(QWidget):
         left_l.addWidget(self.cmb_status_filter)
         left_l.addWidget(self.cmb_reply_filter)
         left_l.addWidget(self.cmb_warning_filter)
-        left_l.addWidget(self.lbl_queue_count)
+        left_l.addLayout(qcnt_row)
         left_l.addWidget(self.list_queue, 1)
 
         # Fast 100 items/page pagination bar for Review queue
@@ -291,6 +314,28 @@ class ReviewView(QWidget):
         self.lbl_doc_info.setWordWrap(True)
         self.lbl_doc_info.setStyleSheet("font-weight: 600; color: #1B3A5C; padding: 3px 4px;")
         right_l.addWidget(self.lbl_doc_info)
+
+        # Post-scan verification card (keeps freshly scanned document pinned so user can inspect results first!)
+        self.scan_result_card = QFrame()
+        self.scan_result_card.setStyleSheet(
+            "QFrame { background-color: #ECFDF5; border: 1px solid #6EE7B7; border-radius: 5px; }"
+        )
+        src_l = QVBoxLayout(self.scan_result_card)
+        src_l.setContentsMargins(8, 6, 8, 6)
+        src_l.setSpacing(4)
+        self.lbl_scan_result = QLabel("")
+        self.lbl_scan_result.setWordWrap(True)
+        self.lbl_scan_result.setStyleSheet("color: #065F46; font-size: 8.8pt; border: none;")
+        src_btn_row = QHBoxLayout()
+        src_btn_row.setContentsMargins(0, 0, 0, 0)
+        src_btn_row.addStretch(1)
+        self.btn_next_after_scan = QPushButton("➡ Sang hồ sơ tiếp theo")
+        self.btn_next_after_scan.setStyleSheet("QPushButton { padding: 3px 8px; font-size: 8.5pt; }")
+        src_btn_row.addWidget(self.btn_next_after_scan)
+        src_l.addWidget(self.lbl_scan_result)
+        src_l.addLayout(src_btn_row)
+        self.scan_result_card.hide()
+        right_l.addWidget(self.scan_result_card)
 
         self.lbl_warnings = QLabel("")
         self.lbl_warnings.setWordWrap(True)
@@ -486,6 +531,13 @@ class ReviewView(QWidget):
         self.cmb_reply_filter.currentIndexChanged.connect(self._reset_page_and_reload)
         self.cmb_warning_filter.currentIndexChanged.connect(self._reset_page_and_reload)
         self.list_queue.currentRowChanged.connect(self._on_queue_row_changed)
+        self.list_queue.itemChanged.connect(lambda _it: self._update_left_batch_buttons())
+        self.act_qsel_all.triggered.connect(lambda: self._check_queue_items("ALL"))
+        self.act_qsel_review_req.triggered.connect(lambda: self._check_queue_items("REVIEW_REQUIRED"))
+        self.act_qsel_needs_rev.triggered.connect(lambda: self._check_queue_items("NEEDS_REVIEW"))
+        self.act_qsel_contracts.triggered.connect(lambda: self._check_queue_items("CONTRACTS_MINUTES"))
+        self.act_qsel_none.triggered.connect(lambda: self._check_queue_items("NONE"))
+        self.btn_next_after_scan.clicked.connect(self._advance_to_next_queue_doc)
         self.btn_save.clicked.connect(self._save_edits)
         self.btn_verify.clicked.connect(self._mark_verified)
         self.btn_needs_review.clicked.connect(self._mark_needs_review)
@@ -758,6 +810,7 @@ class ReviewView(QWidget):
         scope_fids = list(self._scope_folder_ids)
         req_page = max(1, int(self._page))
         page_size = max(1, min(self.MAX_QUEUE_BATCH, int(self._page_size or self.MAX_QUEUE_BATCH)))
+        pinned_id = self._pinned_review_doc_id
         self._detail_slot.cancel_pending()
 
         def _work() -> tuple[
@@ -818,14 +871,23 @@ class ReviewView(QWidget):
                     )
             docs = docs[:page_size]
             restore_row = 0 if docs else -1
-            if prev_doc_id is not None:
+            preferred_id = pinned_id if pinned_id is not None else prev_doc_id
+            found_in_queue = False
+            if preferred_id is not None:
                 for idx, d in enumerate(docs):
-                    if d.id == prev_doc_id:
+                    if d.id == preferred_id:
                         restore_row = idx
+                        found_in_queue = True
                         break
             selected_bundle: DocumentDetailBundle | None = None
             selected_chain: ReferenceChainSummary | None = None
-            if restore_row >= 0 and docs[restore_row].id is not None:
+            if pinned_id is not None:
+                # Keep freshly re-extracted doc visible so user can inspect results even if status became AUTO_VERIFIED!
+                selected_bundle = self.doc_service.get_document_detail(int(pinned_id))
+                selected_chain = self.reference_linker.get_reference_chain(int(pinned_id))
+                if not found_in_queue:
+                    restore_row = -1
+            elif restore_row >= 0 and docs[restore_row].id is not None:
                 target_id = int(docs[restore_row].id)
                 selected_bundle = self.doc_service.get_document_detail(target_id)
                 selected_chain = self.reference_linker.get_reference_chain(target_id)
@@ -883,24 +945,6 @@ class ReviewView(QWidget):
                     )
                 else:
                     self.lbl_queue_count.setText(f"{total} hồ sơ")
-                req_count = sum(
-                    1
-                    for d in docs
-                    if d.review_status == ReviewStatus.REVIEW_REQUIRED and d.id is not None
-                )
-                self.btn_ai_reextract_batch.setEnabled(req_count > 0)
-                self.btn_ai_reextract_batch.setText(
-                    f"Trích xuất AI nhóm Bắt buộc kiểm tra ({req_count})"
-                    if req_count > 0
-                    else "Trích xuất AI nhóm Bắt buộc kiểm tra"
-                )
-                cm_count = len(cm_ids)
-                self.btn_ai_rescan_contracts_minutes.setEnabled(cm_count > 0)
-                self.btn_ai_rescan_contracts_minutes.setText(
-                    f"🔬 Quét lại HĐ / PLHĐ / Biên bản ({cm_count})"
-                    if cm_count > 0
-                    else "🔬 Quét lại HĐ / PLHĐ / Biên bản"
-                )
 
                 self.list_queue.blockSignals(True)
                 self.list_queue.clear()
@@ -930,17 +974,23 @@ class ReviewView(QWidget):
                 if restore_row >= 0:
                     self.list_queue.setCurrentRow(restore_row)
                 self.list_queue.blockSignals(False)
+                self._update_left_batch_buttons()
 
-                if restore_row >= 0 and selected_bundle is not None:
+                if selected_bundle is not None:
                     self._load_document(
                         selected_bundle.document,
                         chain=selected_chain,
                         refresh_projects=False,
+                        show_post_scan_card=(
+                            self._pinned_review_from_scan
+                            and self._pinned_review_doc_id == selected_bundle.document.id
+                        ),
                     )
                 else:
                     self._current_doc = None
                     self._current_chain = None
                     self.lbl_doc_info.setText("Không có văn bản nào khớp bộ lọc.")
+                    self.scan_result_card.hide()
                     self.lbl_warnings.hide()
                     self.pdf_viewer.clear_view("Không có văn bản để hiển thị.")
                     self._render_reference_chain(None)
@@ -971,6 +1021,11 @@ class ReviewView(QWidget):
         doc_id = self._queue[row].id
         if doc_id is None:
             return
+        # User explicitly selected another row -> release single-scan pin
+        if self._pinned_review_doc_id is not None and int(doc_id) != self._pinned_review_doc_id:
+            self._pinned_review_doc_id = None
+            self._pinned_review_from_scan = False
+            self.scan_result_card.hide()
 
         def _work() -> tuple[DocumentDetailBundle | None, ReferenceChainSummary]:
             return (
@@ -1055,6 +1110,7 @@ class ReviewView(QWidget):
         *,
         chain: ReferenceChainSummary | None = None,
         refresh_projects: bool = True,
+        show_post_scan_card: bool = False,
     ) -> None:
         with suspend_widget_updates(self.center_editor_pane, self.form_container, self.right_pane):
             self._current_doc = doc
@@ -1068,6 +1124,21 @@ class ReviewView(QWidget):
             self.lbl_doc_info.setText(
                 f"#{doc.id} | {doc.file_name} | {label_review_status(doc.review_status.value)} ({pct}%) | [{r_badge}]"
             )
+            if show_post_scan_card:
+                dt_disp = format_date_ddmmyyyy(doc.issue_date) or "(Chưa có ngày)"
+                sum_short = (doc.summary or "(Chưa có trích yếu)").strip()
+                if len(sum_short) > 120:
+                    sum_short = sum_short[:117] + "..."
+                self.lbl_scan_result.setText(
+                    f"<b>✅ Đã quét xong #{doc.id} ({label_review_status(doc.review_status.value)} • {pct}%)</b><br>"
+                    f"• <b>Số VB:</b> {doc.doc_number or '—'} &nbsp;|&nbsp; <b>Ngày:</b> {dt_disp} &nbsp;|&nbsp; <b>Loại:</b> {doc.doc_type or '—'}<br>"
+                    f"• <b>Cơ quan / Các bên:</b> {doc.issuer_name or '—'}<br>"
+                    f"• <b>Trích yếu:</b> {sum_short}<br>"
+                    f"<i>Kiểm tra lại thông tin bên dưới, rồi bấm '✓ Duyệt đạt' hoặc '➡ Sang hồ sơ tiếp theo'.</i>"
+                )
+                self.scan_result_card.show()
+            else:
+                self.scan_result_card.hide()
             suggest_fullpage = (
                 is_contract_or_minutes_doc(
                     doc.doc_type,
@@ -1370,6 +1441,9 @@ class ReviewView(QWidget):
             self._current_doc.id,
             lock_fields=["doc_number", "issue_date", "doc_type", "summary", "recipients_to"],
         )
+        self._pinned_review_doc_id = None
+        self._pinned_review_from_scan = False
+        self.scan_result_card.hide()
         self.review_updated.emit()
         self.reload()
 
@@ -1378,6 +1452,9 @@ class ReviewView(QWidget):
             return
         self._save_edits()
         self.review_service.mark_needs_review(self._current_doc.id)
+        self._pinned_review_doc_id = None
+        self._pinned_review_from_scan = False
+        self.scan_result_card.hide()
         self.review_updated.emit()
         self.reload()
 
@@ -1448,29 +1525,161 @@ class ReviewView(QWidget):
         ok, msg = self.doc_service.open_containing_folder(docs[0].file_path)
         self.status_message.emit(f"📂 Đã mở tại nguồn: {docs[0].file_name}" if ok else msg)
 
+    def _advance_to_next_queue_doc(self) -> None:
+        """Release post-scan pin and jump to the next item waiting in the Review queue."""
+        self._pinned_review_doc_id = None
+        self._pinned_review_from_scan = False
+        self.scan_result_card.hide()
+        if self._queue:
+            cur = self.list_queue.currentRow()
+            nxt = cur + 1 if (0 <= cur < len(self._queue) - 1) else 0
+            self.list_queue.setCurrentRow(nxt)
+        else:
+            self.reload()
+
+    def _check_queue_items(self, mode: str) -> int:
+        """Batch-check/uncheck items on the current left Review queue page."""
+        self.list_queue.blockSignals(True)
+        checked_n = 0
+        for i in range(self.list_queue.count()):
+            it = self.list_queue.item(i)
+            if it is None or i >= len(self._queue):
+                continue
+            d = self._queue[i]
+            if mode == "NONE":
+                want = False
+            elif mode == "ALL":
+                want = True
+            elif mode == "REVIEW_REQUIRED":
+                want = d.review_status == ReviewStatus.REVIEW_REQUIRED
+            elif mode == "NEEDS_REVIEW":
+                want = d.review_status in (
+                    ReviewStatus.NEEDS_REVIEW,
+                    ReviewStatus.REVIEW_REQUIRED,
+                ) or float(d.overall_confidence or 0.0) <= 0.01
+            elif mode == "CONTRACTS_MINUTES":
+                want = is_contract_or_minutes_doc(
+                    d.doc_type,
+                    d.file_name,
+                    include_non_admin=False,
+                    review_status=d.review_status,
+                )
+            else:
+                want = False
+            it.setCheckState(Qt.CheckState.Checked if want else Qt.CheckState.Unchecked)
+            if want:
+                checked_n += 1
+        self.list_queue.blockSignals(False)
+        self._update_left_batch_buttons()
+        return checked_n
+
+    def _update_left_batch_buttons(self) -> None:
+        """Sync bottom-left AI batch buttons with checked `[✓]` selection vs automatic group counts."""
+        checked = self.checked_document_ids()
+        n_checked = len(checked)
+        if n_checked > 0:
+            self.btn_ai_reextract_batch.setEnabled(True)
+            self.btn_ai_reextract_batch.setText(f"✨ Trích xuất AI đã chọn ({n_checked})")
+            self.btn_ai_rescan_contracts_minutes.setEnabled(True)
+            self.btn_ai_rescan_contracts_minutes.setText(
+                f"🔬 Scan nét Tr.1 đã chọn ({n_checked})"
+            )
+            return
+
+        req_count = sum(
+            1
+            for d in self._queue
+            if d.review_status == ReviewStatus.REVIEW_REQUIRED and d.id is not None
+        )
+        page_review_count = sum(
+            1
+            for d in self._queue
+            if d.id is not None
+            and d.review_status in (ReviewStatus.REVIEW_REQUIRED, ReviewStatus.NEEDS_REVIEW, ReviewStatus.ERROR)
+        )
+        if req_count > 0:
+            self.btn_ai_reextract_batch.setEnabled(True)
+            self.btn_ai_reextract_batch.setText(
+                f"Trích xuất AI nhóm Bắt buộc kiểm tra ({req_count})"
+            )
+        elif page_review_count > 0:
+            self.btn_ai_reextract_batch.setEnabled(True)
+            self.btn_ai_reextract_batch.setText(
+                f"Trích xuất AI trang này ({page_review_count})"
+            )
+        else:
+            self.btn_ai_reextract_batch.setEnabled(False)
+            self.btn_ai_reextract_batch.setText("Trích xuất AI nhóm Bắt buộc kiểm tra")
+
+        cm_count = len(self._contract_minutes_ids)
+        self.btn_ai_rescan_contracts_minutes.setEnabled(cm_count > 0)
+        self.btn_ai_rescan_contracts_minutes.setText(
+            f"🔬 Quét lại HĐ / PLHĐ / Biên bản ({cm_count})"
+            if cm_count > 0
+            else "🔬 Quét lại HĐ / PLHĐ / Biên bản"
+        )
+
     def _reextract_current(self) -> None:
         if self._current_doc is not None and self._current_doc.id is not None:
+            self._pinned_review_doc_id = int(self._current_doc.id)
+            self._pinned_review_from_scan = True
             self.extract_requested.emit(self._current_doc.id)
 
     def _reextract_current_ai(self) -> None:
         if self._current_doc is not None and self._current_doc.id is not None:
+            self._pinned_review_doc_id = int(self._current_doc.id)
+            self._pinned_review_from_scan = True
             self.ai_extract_requested.emit([self._current_doc.id])
 
     def _reextract_current_ai_fullpage(self) -> None:
         if self._current_doc is not None and self._current_doc.id is not None:
+            self._pinned_review_doc_id = int(self._current_doc.id)
+            self._pinned_review_from_scan = True
             self.high_dpi_ai_extract_requested.emit([self._current_doc.id])
 
-    def _reextract_review_required_ai(self) -> None:
+    def _reextract_review_required_ai(self, *, silent: bool = False) -> list[int]:
+        checked = self.checked_document_ids()
+        if checked:
+            self._pinned_review_doc_id = checked[0] if len(checked) == 1 else None
+            self._pinned_review_from_scan = len(checked) == 1
+            self.ai_extract_requested.emit(checked)
+            return checked
         ids = [
             int(d.id)
             for d in self._queue
             if d.id is not None and d.review_status == ReviewStatus.REVIEW_REQUIRED
         ]
+        if not ids:
+            ids = [
+                int(d.id)
+                for d in self._queue
+                if d.id is not None
+                and d.review_status in (ReviewStatus.NEEDS_REVIEW, ReviewStatus.ERROR)
+            ]
+            if ids and not silent:
+                ans = QMessageBox.question(
+                    self,
+                    "Trích xuất AI hàng loạt",
+                    f"Bạn chưa tích chọn [✓] hồ sơ cụ thể nào.\n"
+                    f"Bạn muốn chạy Trích xuất AI cho toàn bộ {len(ids)} hồ sơ cần rà soát trên trang này không?\n\n"
+                    "(Mẹo: Bấm 'Chọn [✓]' hoặc tích trực tiếp vào ô vuông ở danh sách bên trái để chỉ chạy các hồ sơ mong muốn.)",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    return []
         if ids:
             self.ai_extract_requested.emit(ids)
+        return ids
 
     def _rescan_contracts_and_minutes_ai(self, *, silent: bool = False) -> list[int]:
-        """Re-extract ALL Hợp đồng, Phụ lục hợp đồng, Biên bản in current scope with high-DPI full Page 1 AI."""
+        """When docs are checked [✓], high-DPI scan ONLY checked docs; otherwise scan ALL HĐ/PLHĐ/Biên bản in scope."""
+        checked = self.checked_document_ids()
+        if checked:
+            self._pinned_review_doc_id = checked[0] if len(checked) == 1 else None
+            self._pinned_review_from_scan = len(checked) == 1
+            self.high_dpi_ai_extract_requested.emit(checked)
+            return checked
         ids = list(self._contract_minutes_ids)
         if not ids:
             ids = self.doc_service.doc_repo.list_contract_and_minutes_ids(
@@ -1493,7 +1702,7 @@ class ReviewView(QWidget):
                 f"Tìm thấy {len(ids)} hồ sơ dạng Hợp đồng, Phụ lục hợp đồng hoặc Biên bản trong phạm vi hiện tại.\n\n"
                 "Hệ thống sẽ quét nét nguyên Trang 1 (220 DPI) bằng AI để:\n"
                 "• Hợp đồng / Phụ lục HĐ: trích xuất đủ Bên A - Bên B, nội dung và đặt tên dạng PLHD / HD rõ ràng.\n"
-                "• Biên bản làm việc / Nghiệm thu: trích xuất chính xác ngày lập biên bản và tóm tắt.\n"
+                "• Biên bản làm việc / Nghiệm thu: trích xuất chính xác ngày lập biên bản, các bên (Ban - VPB - Nhà thầu...) và tóm tắt.\n"
                 "• Giữ nguyên các trường bạn đã bấm Khóa (LOCK).\n\n"
                 "Sau khi quét xong, bạn có thể sang mục 'Đổi tên & Lưu trữ' → 'Chọn nhanh [✓]' → 'HĐ / PLHĐ / Biên bản' để điều chỉnh lại tên tệp hàng loạt.\n\n"
                 "Bạn muốn bắt đầu quét ngay không?",

@@ -2440,3 +2440,145 @@ class DocumentRepository:
                 ):
                     matched.append(int(row["id"]))
         return matched
+
+    def repair_orphaned_metadata_from_traces(self) -> int:
+        """Self-heal documents whose scalar metadata columns were cleared by a legacy force-rescan
+        while their extracted `document_field_traces` (e.g. Gemini Vision AI 95%) remain intact.
+
+        Returns the number of repaired documents. Safe & idempotent (0-cost when no orphans exist).
+        """
+        from pdf_doc_manager.infrastructure.extraction.doc_number_parser import normalize_doc_number
+
+        repaired = 0
+        now = _utc_now_iso()
+        with self.db.transaction() as conn:
+            orphan_rows = conn.execute(
+                """
+                SELECT d.id
+                FROM documents d
+                WHERE COALESCE(d.overall_confidence, 0.0) <= 0.01
+                  AND TRIM(COALESCE(d.doc_number, '')) = ''
+                  AND TRIM(COALESCE(d.issue_date, '')) = ''
+                  AND TRIM(COALESCE(d.doc_type, '')) = ''
+                  AND TRIM(COALESCE(d.summary, '')) = ''
+                  AND TRIM(COALESCE(d.issuer_name, '')) = ''
+                  AND EXISTS (
+                      SELECT 1 FROM document_field_traces t
+                      WHERE t.document_id = d.id
+                        AND t.field_name IN ('doc_number', 'issue_date', 'doc_type', 'summary', 'issuer_name')
+                        AND TRIM(COALESCE(t.current_value, t.normalized_value, t.raw_extracted_value, '')) != ''
+                  )
+                """
+            ).fetchall()
+            if not orphan_rows:
+                return 0
+
+            for orow in orphan_rows:
+                did = int(orow["id"])
+                traces = conn.execute(
+                    "SELECT * FROM document_field_traces WHERE document_id = ?",
+                    (did,),
+                ).fetchall()
+                tmap: dict[str, sqlite3.Row] = {str(t["field_name"]): t for t in traces}
+
+                def _val(fname: str) -> str | None:
+                    tr = tmap.get(fname)
+                    if tr is None:
+                        return None
+                    v = (
+                        tr["user_edited_value"]
+                        or tr["current_value"]
+                        or tr["normalized_value"]
+                        or tr["raw_extracted_value"]
+                    )
+                    s = str(v).strip() if v is not None else ""
+                    return s or None
+
+                doc_num = _val("doc_number")
+                doc_num_norm = normalize_doc_number(doc_num) if doc_num else None
+                issue_dt_tr = tmap.get("issue_date")
+                issue_dt = (
+                    (issue_dt_tr["normalized_value"] or issue_dt_tr["current_value"])
+                    if issue_dt_tr is not None
+                    else None
+                )
+                issue_dt_raw = (
+                    issue_dt_tr["raw_extracted_value"]
+                    if issue_dt_tr is not None
+                    else None
+                )
+                doc_type = _val("doc_type")
+                issuer_name = _val("issuer_name")
+                signer_name = _val("signer_name")
+                signer_title = _val("signer_title")
+                summary = _val("summary")
+                recipients_to = _val("recipients_to")
+                document_group = _val("document_group")
+
+                if not any((doc_num, issue_dt, doc_type, issuer_name, summary)):
+                    continue
+
+                fconfs: dict[str, float] = {}
+                key_scores: list[float] = []
+                had_ai = False
+                for fn in ("doc_number", "issue_date", "doc_type", "issuer_name", "signer_name", "summary", "recipients_to", "document_group"):
+                    tr = tmap.get(fn)
+                    if tr is None:
+                        continue
+                    sc = float(tr["confidence_score"] or 0.0)
+                    fconfs[fn] = sc
+                    if str(tr["text_source"] or "") == "AI_VISION":
+                        had_ai = True
+                    if fn in ("doc_number", "issue_date", "doc_type", "issuer_name", "summary") and sc > 0.0:
+                        key_scores.append(sc)
+
+                overall_conf = round(sum(key_scores) / len(key_scores), 4) if key_scores else 0.85
+                has_core = bool(doc_type and (doc_num or summary))
+                new_status = (
+                    ReviewStatus.AUTO_VERIFIED.value
+                    if (overall_conf >= 0.85 and has_core and issue_dt)
+                    else ReviewStatus.NEEDS_REVIEW.value
+                )
+                conn.execute(
+                    """
+                    UPDATE documents
+                    SET doc_number = ?, doc_number_normalized = ?,
+                        issue_date = ?, issue_date_raw = ?,
+                        doc_type = ?, issuer_name = ?,
+                        signer_name = ?, signer_title = ?,
+                        summary = ?, recipients_to = ?,
+                        document_group = ?,
+                        overall_confidence = ?,
+                        field_confidences_json = ?,
+                        review_status = ?,
+                        review_reasons_json = CASE WHEN ? = 'AUTO_VERIFIED' THEN '[]' ELSE review_reasons_json END,
+                        needs_ocr = CASE WHEN ? = 1 THEN 0 ELSE needs_ocr END,
+                        ocr_engine = COALESCE(NULLIF(ocr_engine, ''), CASE WHEN ? = 1 THEN 'gemini:recovered' ELSE ocr_engine END),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        doc_num,
+                        doc_num_norm,
+                        str(issue_dt).strip() if issue_dt else None,
+                        str(issue_dt_raw).strip() if issue_dt_raw else None,
+                        doc_type,
+                        issuer_name,
+                        signer_name,
+                        signer_title,
+                        summary,
+                        recipients_to,
+                        document_group,
+                        overall_conf,
+                        json.dumps(fconfs, ensure_ascii=False),
+                        new_status,
+                        new_status,
+                        1 if had_ai else 0,
+                        1 if had_ai else 0,
+                        now,
+                        did,
+                    ),
+                )
+                self._sync_fts_in_tx(conn, did)
+                repaired += 1
+        return repaired
