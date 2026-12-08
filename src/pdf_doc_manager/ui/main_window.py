@@ -1088,6 +1088,56 @@ class MainWindow(QMainWindow):
         dlg.delete_requested.connect(lambda did: self._delete_documents([did]))
         dlg.exec()
 
+    # ------------------------------------------------------------------
+    # v1.4.9: New-document arrival window (info + PDF preview + rename proposal)
+    # ------------------------------------------------------------------
+    def show_new_documents_dialog(self, doc_ids: list[int], *, activate: bool = True) -> object | None:
+        """Open (or append to) the non-modal arrival window for newly detected documents."""
+        from pdf_doc_manager.ui.widgets.new_document_dialog import NewDocumentArrivalDialog
+
+        ids = [int(d) for d in dict.fromkeys(doc_ids or []) if d is not None]
+        if not ids:
+            return None
+        dlg = getattr(self, "_new_docs_dialog", None)
+        try:
+            import shiboken6
+
+            if dlg is not None and (not shiboken6.isValid(dlg) or not dlg.isVisible()):
+                dlg = None
+        except Exception:
+            dlg = None
+        if dlg is None:
+            dlg = NewDocumentArrivalDialog(
+                self.doc_service,
+                rename_config=self.config.auto_rename,
+                suppress_cb=self.folder_watcher._suppress_path,
+                on_disable_popup=self._disable_new_docs_popup,
+                parent=self,
+            )
+            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            dlg.open_in_catalog_requested.connect(self._open_new_doc_in_catalog)
+            dlg.document_renamed.connect(lambda _did: self.refresh_all_data())
+            self._new_docs_dialog = dlg
+        dlg.add_documents(ids)
+        dlg.show()
+        if activate:
+            dlg.raise_()
+            dlg.activateWindow()
+        return dlg
+
+    def _disable_new_docs_popup(self) -> None:
+        self.config.watcher.popup_on_new_docs = False
+        self.settings_service.save_config()
+
+    def _open_new_doc_in_catalog(self, doc_id: int) -> None:
+        self.restore_from_tray()
+        doc = self.doc_service.doc_repo.get_by_id(int(doc_id))
+        preset: dict[str, object] = {}
+        if doc is not None:
+            preset["folder_id"] = doc.folder_id
+            preset["quick_search"] = doc.doc_number or doc.file_name.rsplit(".", 1)[0]
+        self._open_catalog_with_preset(preset)
+
     def _open_export_excel_dialog(self) -> None:
         from pdf_doc_manager.ui.views.export_excel_dialog import ExcelExportDialog
 
@@ -1758,7 +1808,13 @@ class MainWindow(QMainWindow):
         ):
             alert = self._last_tray_project_alert
             self._last_tray_alert_kind = "completion"
+            if alert.new_docs_count > 0 and alert.document_ids:
+                self.show_new_documents_dialog(list(alert.document_ids))
+                return
             self.open_project_notification(alert)
+            return
+        if getattr(self, "_last_new_doc_ids", None):
+            self.show_new_documents_dialog(list(self._last_new_doc_ids))
             return
         if self._pending_rename_recommendations:
             self.open_rename_recommendation_dialog()
@@ -1861,6 +1917,13 @@ class MainWindow(QMainWindow):
 
         if new_recs and self.auto_popup_rename_on_new:
             QTimer.singleShot(0, self.open_rename_recommendation_dialog)
+
+        self._last_new_doc_ids = list(unique_ids)
+        if bool(getattr(self.config.watcher, "popup_on_new_docs", True)):
+            ids_snapshot = list(unique_ids)
+            QTimer.singleShot(
+                0, lambda: self.show_new_documents_dialog(ids_snapshot, activate=False)
+            )
 
     def _on_ollama_vision_discovered(self, model_name: str) -> None:
         """Apply discovered local Ollama Vision model safely on UI thread (D5)."""
@@ -1971,6 +2034,17 @@ class MainWindow(QMainWindow):
         if self._bg_shutdown_done:
             return
         self._bg_shutdown_done = True
+
+        try:
+            nd = getattr(self, "_new_docs_dialog", None)
+            if nd is not None:
+                import shiboken6
+
+                if shiboken6.isValid(nd):
+                    nd.close()
+            self._new_docs_dialog = None
+        except Exception:
+            pass
 
         self._progress_timer.stop()
         self._ollama_probe_timer.stop()

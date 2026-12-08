@@ -427,6 +427,76 @@ class DocumentService:
         )
         return [item for item in previews if item.will_rename]
 
+    def rename_document_to(
+        self,
+        document_id: int,
+        new_filename: str,
+        *,
+        suppress_cb: Callable[[Path], None] | None = None,
+        reason: str = "Đổi tên theo đề xuất khi có văn bản mới",
+    ) -> tuple[bool, str, Path | None]:
+        """Rename ONE document in place to `new_filename` (user-confirmed), updating DB + FTS + audit.
+
+        Returns `(ok, message, new_path)`. Never overwrites; respects the Windows path limit.
+        """
+        from pdf_doc_manager.application.file_renamer import (
+            FileOperationPlanItem,
+            execute_file_operation,
+        )
+        from pdf_doc_manager.constants import SAVE_MODE_IN_PLACE
+
+        doc = self.doc_repo.get_by_id(int(document_id))
+        if doc is None:
+            return False, "Không tìm thấy văn bản trong CSDL.", None
+        src = Path(doc.file_path)
+        if doc.file_sync_state in (FileSyncState.ONLINE_ONLY, FileSyncState.LOCKED):
+            return False, "Tệp đang ở trạng thái Cloud/Khóa — chưa thể đổi tên.", None
+        if not src.is_file():
+            return False, f"Không tìm thấy tệp trên ổ đĩa: {src}", None
+        if is_file_locked_for_rename(src):
+            return False, "Tệp đang được mở bởi chương trình khác — hãy đóng tệp rồi thử lại.", None
+        if suppress_cb is not None:
+            suppress_cb(src)
+        outcome = execute_file_operation(
+            FileOperationPlanItem(doc_id=int(document_id), source_path=src, target_filename=new_filename),
+            save_mode=SAVE_MODE_IN_PLACE,
+        )
+        if outcome.action == "SKIPPED":
+            return False, outcome.message or "Tên tệp không đổi.", src
+        if outcome.action != "RENAMED" or outcome.dest_path is None:
+            return False, outcome.message or "Không đổi tên được tệp.", None
+        dest = outcome.dest_path
+        if suppress_cb is not None:
+            suppress_cb(dest)
+        st = dest.stat()
+        try:
+            rel_path = dest.relative_to(Path(doc.folder_path)).as_posix()
+        except ValueError:
+            rel_path = dest.name
+        self.doc_repo.mark_moved(
+            int(document_id),
+            new_folder_id=doc.folder_id,
+            new_file_path=str(dest),
+            new_folder_path=doc.folder_path,
+            new_relative_path=rel_path,
+            new_file_name=dest.name,
+            file_size=int(st.st_size),
+            mtime_ns=int(st.st_mtime_ns),
+        )
+        self.doc_repo.sync_fts_document(int(document_id))
+        self.audit_repo.record(
+            AuditLogEntry(
+                document_id=int(document_id),
+                field_name="file_name",
+                action_type=AuditActionType.EDIT,
+                old_value=src.name,
+                new_value=dest.name,
+                changed_by="USER",
+                reason=tag_reason_with_batch(reason, new_rename_batch_id()),
+            )
+        )
+        return True, f"{src.name} → {dest.name}", dest
+
     def apply_standardized_renames(
         self,
         document_ids: list[int],

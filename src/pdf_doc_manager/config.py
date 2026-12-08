@@ -274,6 +274,10 @@ class WatcherConfig:
     readiness_delay_seconds: float = DEFAULT_READINESS_DELAY_SECONDS
     skip_online_only_files: bool = True
     suggest_rename_on_new: bool = True
+    # v1.4.9: open a preview window (info + PDF preview + rename proposal) when new files arrive
+    popup_on_new_docs: bool = True
+    # v1.4.9: also watch active folders from "Thư mục quét" (not only Settings project dirs)
+    watch_scan_folders: bool = True
 
 
 @dataclass(slots=True)
@@ -942,6 +946,12 @@ class AppConfig:
                     w_raw.get(
                         "suggest_rename_on_new", self.watcher.suggest_rename_on_new
                     )
+                ),
+                popup_on_new_docs=bool(
+                    w_raw.get("popup_on_new_docs", self.watcher.popup_on_new_docs)
+                ),
+                watch_scan_folders=bool(
+                    w_raw.get("watch_scan_folders", self.watcher.watch_scan_folders)
                 ),
             )
         if isinstance(raw.get("pdf_engine"), dict):

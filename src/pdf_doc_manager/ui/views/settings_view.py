@@ -1097,6 +1097,15 @@ class SettingsView(QWidget):
         self.chk_minimize_to_tray = QCheckBox(
             "Thu nhỏ xuống khay hệ thống (System Tray) khi đóng cửa sổ"
         )
+        self.chk_watch_scan_folders = QCheckBox(
+            "Giám sát luôn các thư mục đang bật theo dõi trong tab Thư mục quét"
+        )
+        self.chk_watch_scan_folders.setToolTip(
+            "Ngoài Hộp thư đến & Thư mục dự án ở trên, tự động phát hiện file mới trong mọi thư mục đang 'Theo dõi: Đang bật'."
+        )
+        self.chk_popup_new_docs = QCheckBox(
+            "Tự hiện cửa sổ xem trước văn bản mới (thông tin + PDF + đề xuất đổi tên)"
+        )
         self.chk_tray_notify = QCheckBox(
             "Hiện thông báo góc màn hình khi có văn bản mới / hết quota"
         )
@@ -1107,6 +1116,8 @@ class SettingsView(QWidget):
         fw.addRow("Chu kỳ quét dự phòng:", self.spin_watch_poll_seconds)
         fw.addRow("Hộp thư đến (Downloads):", inbox_row)
         fw.addRow("Thư mục dự án giám sát:", self.txt_project_dirs)
+        fw.addRow(self.chk_watch_scan_folders)
+        fw.addRow(self.chk_popup_new_docs)
         fw.addRow("Đổi tên & Lưu trữ:", rename_note_row)
         fw.addRow(self.chk_minimize_to_tray)
         fw.addRow(self.chk_tray_notify)
@@ -1387,6 +1398,8 @@ class SettingsView(QWidget):
         self._refresh_key_quota_table()
 
         self.chk_watch_enabled.setChecked(cfg.automation.watch_enabled)
+        self.chk_watch_scan_folders.setChecked(bool(cfg.watcher.watch_scan_folders))
+        self.chk_popup_new_docs.setChecked(bool(cfg.watcher.popup_on_new_docs))
         self.spin_watch_poll_seconds.setValue(
             max(15, int(round(float(cfg.automation.polling_interval_seconds or DEFAULT_POLLING_FALLBACK_SECONDS))))
         )
@@ -2365,6 +2378,8 @@ class SettingsView(QWidget):
         cfg.ai.api_keys = parse_api_keys(self.txt_ai_keys.toPlainText())
         cfg.ai.set_provider_entries(self._provider_entries)
         cfg.automation.watch_enabled = self.chk_watch_enabled.isChecked()
+        cfg.watcher.watch_scan_folders = self.chk_watch_scan_folders.isChecked()
+        cfg.watcher.popup_on_new_docs = self.chk_popup_new_docs.isChecked()
         cfg.automation.polling_interval_seconds = float(self.spin_watch_poll_seconds.value())
         cfg.automation.inbox_dir = self.txt_inbox_dir.text().strip() or None
         cfg.automation.project_dirs = [

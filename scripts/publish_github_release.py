@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.8.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.9.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.8"
-RELEASE_TITLE = "PDF Document Manager v1.4.8 (Detailed new-document alerts + rename proposals)"
+TAG_NAME = "v1.4.9"
+RELEASE_TITLE = "PDF Document Manager v1.4.9 (New-document popup: info + PDF preview + rename proposal)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -80,7 +80,7 @@ class GitHubApiClient:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PDF-Document-Manager-Publisher/1.4.8",
+            "User-Agent": "PDF-Document-Manager-Publisher/1.4.9",
             "Content-Type": content_type,
         }
 
@@ -144,7 +144,7 @@ class GitHubApiClient:
             conn.putheader("Authorization", f"Bearer {self._token}")
             conn.putheader("Accept", "application/vnd.github+json")
             conn.putheader("X-GitHub-Api-Version", "2022-11-28")
-            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.8")
+            conn.putheader("User-Agent", "PDF-Document-Manager-Publisher/1.4.9")
             conn.putheader("Content-Type", content_type)
             conn.putheader("Content-Length", str(file_size))
             conn.endheaders()
@@ -246,12 +246,17 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.8 (Detailed new-document alerts + rename proposals)\n\n"
-        "**Mới trong v1.4.8:** Thông báo văn bản mới (khay hệ thống, Trung tâm Thông báo, banner) hiển thị luôn **văn bản đó là gì** "
+        "## PDF Document Manager v1.4.9 (New-document popup: info + PDF preview + rename proposal)\n\n"
+        "**Mới trong v1.4.9:** Khi có file mới trong thư mục giám sát, phần mềm tự bật **cửa sổ Văn bản mới** gồm: danh sách văn bản mới, "
+        "**xem trước PDF**, thông tin trích xuất (Loại, Số hiệu, Ngày, Cơ quan, Người ký, Trích yếu, Dự án) và **đề xuất tên chuẩn** (sửa được) "
+        "với nút *Đổi tên theo đề xuất* / *Giữ tên gốc* (có Hoàn tác). Nay giám sát luôn các thư mục đang bật theo dõi trong tab Thư mục quét; "
+        "Hộp thư đến trùng thư mục dự án chỉ xử lý 1 lần. Bật/tắt trong Cài đặt → Tự động Giám sát Thư mục.\n\n"
+        "**Từ v1.4.8:** "
+        "**Mới trong v1.4.9:** Thông báo văn bản mới (khay hệ thống, Trung tâm Thông báo, banner) hiển thị luôn **văn bản đó là gì** "
         "(Loại + Số hiệu + Ngày + Trích yếu) kèm **tên file đề xuất đổi** (`✏ Đề xuất tên: 260518_CV_128-BQLDA-KT_...pdf`); "
         "banner Kiến nghị đổi tên liệt kê 3 tệp đầu dạng Tên cũ → Tên mới.\n\n"
         "**Từ v1.4.7:** "
-        "**Mới trong v1.4.8:** Sửa lỗi `[WinError 3] The system cannot find the path specified` khi đổi tên file nằm trong thư mục rất sâu "
+        "**Mới trong v1.4.9:** Sửa lỗi `[WinError 3] The system cannot find the path specified` khi đổi tên file nằm trong thư mục rất sâu "
         "(đường dẫn vượt 260 ký tự của Windows): tên mới tự rút gọn vừa giới hạn, xem trước hiển thị đúng tên sẽ đổi, và báo lỗi tiếng Việt rõ ràng nếu thư mục quá dài.\n\n"
         "Bản nâng cấp an toàn cho tab **Đổi tên & Lưu trữ**: không còn giới hạn 100 tệp, luôn hỏi xác nhận trước khi đổi tên, "
         "bảo vệ file đã đúng chuẩn và có nút **↶ Hoàn tác đổi tên** để khôi phục tên cũ theo từng lô.\n\n"

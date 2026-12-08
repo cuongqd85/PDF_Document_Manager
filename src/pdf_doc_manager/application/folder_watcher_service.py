@@ -1253,15 +1253,45 @@ class FolderWatcherService:
     def _resolve_watch_targets(self) -> list[tuple[Path, str, bool]]:
         inbox = (self.config.automation.inbox_dir or "").strip()
         proj_dirs = [p.strip() for p in self.config.automation.project_dirs if p.strip()]
+        # v1.4.9: also watch active "Thư mục quét" folders (Theo dõi: Đang bật)
+        if bool(getattr(self.config.watcher, "watch_scan_folders", True)):
+            try:
+                from pdf_doc_manager.infrastructure.db.repositories import FolderRepository
+
+                for fld in FolderRepository(self.db).list_active_folders():
+                    if fld.watch_realtime and fld.path:
+                        proj_dirs.append(fld.path)
+            except Exception as exc:
+                logger.debug("Không đọc được danh sách Thư mục quét để giám sát: %s", exc)
+
+        def _key(p: Path) -> str:
+            return os.path.normcase(os.path.abspath(str(p))).rstrip("\\/")
+
         targets: list[tuple[Path, str, bool]] = []
+        project_keys: list[str] = []
+        for pd in proj_dirs:
+            pp = Path(pd)
+            if not (pp.is_dir() or (resolve_subst_target(pp) or pp).is_dir()):
+                continue
+            k = _key(pp)
+            # Skip duplicates and sub-folders already covered by a recursive parent watch
+            if any(k == pk or k.startswith(pk + os.sep) for pk in project_keys):
+                continue
+            # A newly added parent supersedes previously added child folders
+            kept = [
+                (t, pk) for t, pk in zip(targets, project_keys) if not pk.startswith(k + os.sep)
+            ]
+            targets = [t for t, _ in kept]
+            project_keys = [pk for _, pk in kept]
+            targets.append((pp, "project", True))
+            project_keys.append(k)
         if inbox:
             ip = Path(inbox)
             if ip.is_dir() or (resolve_subst_target(ip) or ip).is_dir():
-                targets.append((ip, "inbox", False))
-        for pd in proj_dirs:
-            pp = Path(pd)
-            if pp.is_dir() or (resolve_subst_target(pp) or pp).is_dir():
-                targets.append((pp, "project", True))
+                ik = _key(ip)
+                # Inbox identical to / inside a project folder → handled once in project mode (no double processing)
+                if not any(ik == pk or ik.startswith(pk + os.sep) for pk in project_keys):
+                    targets.insert(0, (ip, "inbox", False))
         return targets
 
     def start(self) -> bool:

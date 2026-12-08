@@ -6,7 +6,7 @@ from contextlib import contextmanager
 import threading
 from typing import Any, Callable, Iterator
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import QWidget
 from shiboken6 import isValid as is_qobject_valid
 
@@ -43,7 +43,10 @@ class UiQueryRunnable(QRunnable):
         is_cancelled: Callable[[int], bool] | None = None,
     ) -> None:
         super().__init__()
-        self.setAutoDelete(True)
+        # Python keeps ownership (see _LIVE_RUNNABLES): with autoDelete=True Qt could free the C++
+        # runnable (and its signal carrier) while a queued `completed` signal is still pending,
+        # which intermittently crashed with an access violation.
+        self.setAutoDelete(False)
         self.seq = seq
         self._fn = fn
         self._is_cancelled = is_cancelled
@@ -72,6 +75,24 @@ class UiQueryRunnable(QRunnable):
 
 _SHARED_UI_POOL_LOCK = threading.Lock()
 _SHARED_UI_POOL: QThreadPool | None = None
+
+# Strong references to in-flight runnables, released one event-loop turn AFTER their completion
+# slot ran. Kept module-level so a view destroyed mid-load cannot free a running runnable.
+_LIVE_RUNNABLES_LOCK = threading.Lock()
+_LIVE_RUNNABLES: set[UiQueryRunnable] = set()
+
+
+def _retain_runnable(runnable: UiQueryRunnable) -> None:
+    with _LIVE_RUNNABLES_LOCK:
+        _LIVE_RUNNABLES.add(runnable)
+
+
+def _release_runnable_later(runnable: UiQueryRunnable) -> None:
+    def _drop() -> None:
+        with _LIVE_RUNNABLES_LOCK:
+            _LIVE_RUNNABLES.discard(runnable)
+
+    QTimer.singleShot(0, _drop)
 
 
 def get_ui_thread_pool() -> QThreadPool:
@@ -153,6 +174,7 @@ class UiTaskSlot(QObject):
         runnable = UiQueryRunnable(seq, work_fn, is_cancelled=self._is_stale)
         with self._lock:
             self._active_runnables[seq] = runnable
+        _retain_runnable(runnable)
 
         def _handle_completed(
             done_seq: int,
@@ -161,10 +183,11 @@ class UiTaskSlot(QObject):
             err_msg: str,
         ) -> None:
             with self._lock:
-                self._active_runnables.pop(done_seq, None)
+                done_runnable = self._active_runnables.pop(done_seq, None)
                 stale = self._closed or done_seq != self._seq
                 if done_seq == self._active_seq:
                     self._active_seq = None
+            _release_runnable_later(done_runnable or runnable)
             if stale or not is_qobject_valid(self._owner):
                 return
             if ok:
