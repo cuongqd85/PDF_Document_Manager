@@ -224,7 +224,11 @@ class DocumentsView(QWidget):
         self.btn_summarize_ai.setToolTip(
             "Tổng hợp ý chính, yêu cầu/quyết định, thời hạn, độ khẩn và chiều văn bản cho các hồ sơ đã tích chọn [✓]"
         )
-        self.btn_requeue_ai = QPushButton("🔄 Đẩy vào hàng đợi chạy lại AI")
+        self.btn_extract_selected = QPushButton("🔍 Trích xuất")
+        self.btn_extract_selected.setToolTip(
+            "Trích xuất lại thông tin (Số VB, Ngày, Loại, Cơ quan, Trích yếu) cho các văn bản đã tích chọn [✓]"
+        )
+        self.btn_requeue_ai = QPushButton("🔄 Chạy lại AI")
         self.btn_requeue_ai.setToolTip(
             "Đưa các văn bản chỉ mới OCR Offline hoặc bị lỗi API đã tích chọn [✓] vào hàng đợi Chờ AI xử lý lại khi có mạng"
         )
@@ -244,15 +248,17 @@ class DocumentsView(QWidget):
         self.cmb_rename_state.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToContents
         )
-        self.cmb_rename_state.addItem("Tên file: Tất cả", None)
+        self.cmb_rename_state.addItem("Trạng thái: Tất cả", None)
         self.cmb_rename_state.addItem("● Chưa đổi tên (Mới)", "UNRENAMED")
+        self.cmb_rename_state.addItem("⏳ Chưa trích xuất / Chờ AI", "UNEXTRACTED")
         self.cmb_rename_state.addItem("✔ Đã đổi tên chuẩn", "RENAMED")
         self.cmb_rename_state.setToolTip(
-            "Lọc nhanh văn bản mới chưa đổi tên (in đậm xanh) hoặc đã đổi tên chuẩn (chữ thường)"
+            "Lọc nhanh văn bản mới chưa đổi tên (đậm xanh), chưa trích xuất/chờ AI (đậm cam), hoặc đã đổi tên chuẩn"
         )
 
         for b in (
             self.btn_summarize_ai,
+            self.btn_extract_selected,
             self.btn_requeue_ai,
             self.btn_rename_std,
             self.cmb_rename_state,
@@ -456,7 +462,23 @@ class DocumentsView(QWidget):
         pag = QHBoxLayout(pag_wrap)
         pag.setContentsMargins(0, 2, 0, 0)
         pag.setSpacing(6)
-        self.btn_check_all = QPushButton("Chọn tất cả [✓]")
+        self.btn_check_all = QPushButton("Chọn nhanh [✓]")
+        self.btn_check_all.setToolTip(
+            "Tích chọn nhanh văn bản chưa đổi tên, chưa trích xuất / chờ AI, hoặc toàn bộ trang hiện tại"
+        )
+        self.quick_select_menu = QMenu(self.btn_check_all)
+        self.act_check_unrenamed = self.quick_select_menu.addAction(
+            "● Chọn VB chưa đổi tên (trang này)"
+        )
+        self.act_check_unextracted = self.quick_select_menu.addAction(
+            "⏳ Chọn VB chưa trích xuất / chờ AI (trang này)"
+        )
+        self.quick_select_menu.addSeparator()
+        self.act_check_all_page = self.quick_select_menu.addAction(
+            "✓ Chọn tất cả (trang này)"
+        )
+        self.act_uncheck_all_page = self.quick_select_menu.addAction("✗ Bỏ chọn tất cả")
+        self.btn_check_all.setMenu(self.quick_select_menu)
         self.btn_uncheck_all = QPushButton("Bỏ chọn")
         self.lbl_count = QLabel("Tổng: 0 văn bản")
         self.cmb_page_size = QComboBox()
@@ -481,8 +503,12 @@ class DocumentsView(QWidget):
         # Connect signals
         self.btn_search_fts.clicked.connect(self._on_apply_filters)
         self.btn_summarize_ai.clicked.connect(self._on_summarize_ai_clicked)
+        self.btn_extract_selected.clicked.connect(self._on_extract_selected_clicked)
         self.btn_requeue_ai.clicked.connect(self._on_requeue_ai_clicked)
-        self.btn_check_all.clicked.connect(lambda: self.model.set_all_checked(True))
+        self.act_check_unrenamed.triggered.connect(self.model.select_unrenamed)
+        self.act_check_unextracted.triggered.connect(self.model.select_unextracted)
+        self.act_check_all_page.triggered.connect(lambda: self.model.set_all_checked(True))
+        self.act_uncheck_all_page.triggered.connect(lambda: self.model.set_all_checked(False))
         self.btn_uncheck_all.clicked.connect(lambda: self.model.set_all_checked(False))
         self.model.checked_changed.connect(self._on_checked_count_changed)
         self.btn_rename_std.clicked.connect(self._on_rename_std_clicked)
@@ -968,10 +994,25 @@ class DocumentsView(QWidget):
     def _on_checked_count_changed(self, count: int) -> None:
         if count > 0:
             self.btn_summarize_ai.setText(f"✨ Tổng hợp ý chính (AI) ({count})")
-            self.btn_requeue_ai.setText(f"🔄 Đẩy vào hàng đợi chạy lại AI ({count})")
+            self.btn_extract_selected.setText(f"🔍 Trích xuất ({count})")
+            self.btn_requeue_ai.setText(f"🔄 Chạy lại AI ({count})")
+            self.btn_rename_std.setText(f"Đổi tên file chuẩn ({count})")
         else:
             self.btn_summarize_ai.setText("✨ Tổng hợp ý chính (AI)")
-            self.btn_requeue_ai.setText("🔄 Đẩy vào hàng đợi chạy lại AI")
+            self.btn_extract_selected.setText("🔍 Trích xuất")
+            self.btn_requeue_ai.setText("🔄 Chạy lại AI")
+            self.btn_rename_std.setText("Đổi tên file chuẩn")
+
+    def _on_extract_selected_clicked(self) -> None:
+        target_ids = self.selected_documents()
+        if not target_ids:
+            QMessageBox.information(
+                self,
+                "Chưa chọn văn bản",
+                "Vui lòng tích chọn [✓] (hoặc dùng 'Chọn nhanh [✓]' → 'Chọn VB chưa trích xuất') trước khi trích xuất.",
+            )
+            return
+        self.extract_requested.emit(target_ids)
 
     def _on_requeue_ai_clicked(self) -> None:
         target_ids = self.selected_documents()

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QProgressDialog,
     QPushButton,
@@ -39,6 +40,7 @@ from pdf_doc_manager.application.file_renamer import (
     execute_file_operation,
     fit_filename_to_path_limit,
     is_document_renamed,
+    is_document_unextracted,
     is_standardized_filename,
     resolve_ban_qlda_archive_subfolder,
 )
@@ -553,6 +555,7 @@ class RenameView(QWidget):
         self.cmb_rename_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.cmb_rename_filter.addItem("Tất cả (mới chưa đổi tên lên đầu)", "ALL")
         self.cmb_rename_filter.addItem("● Chỉ file chưa đổi tên", "UNRENAMED")
+        self.cmb_rename_filter.addItem("⏳ Chỉ file chưa trích xuất / chờ AI", "UNEXTRACTED")
         self.cmb_rename_filter.addItem("✔ Chỉ file đã đổi tên chuẩn", "RENAMED")
         self.cmb_rename_filter.setToolTip(
             "File mới chưa đổi tên được in đậm màu xanh dương và đưa lên đầu bảng; file đã đổi tên hiển thị chữ thường dịu."
@@ -694,8 +697,25 @@ class RenameView(QWidget):
         # 3. Editable Preview Table with responsive FlowLayout action toolbar + Fullscreen pop-out
         bar_wrap = QWidget()
         self.bar_sel_layout = FlowLayout(bar_wrap, margin=0, h_spacing=8, v_spacing=6)
-        self.btn_select_all = QPushButton("Chọn tất cả [✓]")
-        self.btn_select_all.setToolTip("Chọn tất cả tệp ở MỌI trang của danh sách hiện tại")
+        self.btn_select_all = QPushButton("Chọn nhanh [✓]")
+        self.btn_select_all.setToolTip(
+            "Tích chọn nhanh trên MỌI trang: chưa đổi tên, chưa trích xuất / chờ AI, hoặc tất cả tệp"
+        )
+        self.quick_select_menu = QMenu(self.btn_select_all)
+        self.act_select_unrenamed = self.quick_select_menu.addAction(
+            "● Chọn tất cả VB chưa đổi tên (mọi trang)"
+        )
+        self.act_select_unextracted = self.quick_select_menu.addAction(
+            "⏳ Chọn các VB chưa trích xuất / chờ AI (mọi trang)"
+        )
+        self.quick_select_menu.addSeparator()
+        self.act_select_all_pages = self.quick_select_menu.addAction(
+            "✓ Chọn tất cả (mọi trang)"
+        )
+        self.act_select_none_pages = self.quick_select_menu.addAction(
+            "✗ Bỏ chọn tất cả"
+        )
+        self.btn_select_all.setMenu(self.quick_select_menu)
         self.btn_select_none = QPushButton("Bỏ chọn tất cả")
         self.lbl_summary = QLabel("0 tệp sẵn sàng")
         self.lbl_summary.setStyleSheet("font-weight: 600; color: #1B3A5C; padding: 0 6px;")
@@ -786,7 +806,10 @@ class RenameView(QWidget):
         self.rad_copy_folder.toggled.connect(self._sync_mode_controls)
         self.rad_archive_qlda.toggled.connect(self._sync_mode_controls)
         self.btn_browse_target.clicked.connect(self._browse_target_dir)
-        self.btn_select_all.clicked.connect(lambda: self._set_all_checked(True))
+        self.act_select_unrenamed.triggered.connect(self.select_unrenamed_all_pages)
+        self.act_select_unextracted.triggered.connect(self.select_unextracted_all_pages)
+        self.act_select_all_pages.triggered.connect(lambda: self._set_all_checked(True))
+        self.act_select_none_pages.triggered.connect(lambda: self._set_all_checked(False))
         self.btn_select_none.clicked.connect(lambda: self._set_all_checked(False))
         self.btn_prev_page.clicked.connect(lambda: self.go_to_page(self._page_index - 1))
         self.btn_next_page.clicked.connect(lambda: self.go_to_page(self._page_index + 1))
@@ -1147,6 +1170,8 @@ class RenameView(QWidget):
                     for r in collected
                     if not is_document_renamed(r.file_name, doc_id=r.id, renamed_doc_ids=renamed_ids)
                 ]
+            elif filter_mode == "UNEXTRACTED":
+                collected = [r for r in collected if is_document_unextracted(r)]
             elif filter_mode == "RENAMED":
                 collected = [
                     r
@@ -1275,10 +1300,7 @@ class RenameView(QWidget):
             for r, doc in enumerate(self._documents):
                 doc_id = int(doc.id or 0)
                 already_renamed = self._is_already_renamed(doc)
-                unextracted = (
-                    getattr(doc, "ai_status", "COMPLETED") == "PENDING_AI"
-                    or doc.content_extracted_at is None
-                )
+                unextracted = is_document_unextracted(doc)
                 target_name = self._target_for(doc, rcfg)
 
                 # Col 0: checkbox
@@ -1391,14 +1413,51 @@ class RenameView(QWidget):
         for doc in self._all_documents:
             if doc.id is not None:
                 self._check_state[int(doc.id)] = checked
-        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self._sync_visible_checkboxes()
+        self._update_selected_counter()
+
+    def _sync_visible_checkboxes(self) -> None:
         self.tbl_files.blockSignals(True)
         for r in range(self.tbl_files.rowCount()):
             it = self.tbl_files.item(r, self.COL_CHECK)
-            if it is not None:
-                it.setCheckState(state)
+            if it is None:
+                continue
+            doc_id = it.data(Qt.ItemDataRole.UserRole)
+            if isinstance(doc_id, int):
+                it.setCheckState(
+                    Qt.CheckState.Checked
+                    if self._check_state.get(doc_id, False)
+                    else Qt.CheckState.Unchecked
+                )
         self.tbl_files.blockSignals(False)
+
+    def select_unrenamed_all_pages(self) -> int:
+        """Select ONLY documents not yet renamed/standardized across ALL pages."""
+        count = 0
+        for doc in self._all_documents:
+            if doc.id is None:
+                continue
+            want = not self._is_already_renamed(doc)
+            self._check_state[int(doc.id)] = want
+            if want:
+                count += 1
+        self._sync_visible_checkboxes()
         self._update_selected_counter()
+        return count
+
+    def select_unextracted_all_pages(self) -> int:
+        """Select ONLY documents not yet extracted / awaiting AI across ALL pages."""
+        count = 0
+        for doc in self._all_documents:
+            if doc.id is None:
+                continue
+            want = is_document_unextracted(doc)
+            self._check_state[int(doc.id)] = want
+            if want:
+                count += 1
+        self._sync_visible_checkboxes()
+        self._update_selected_counter()
+        return count
 
     def selected_documents_all_pages(self) -> list[DocumentRecord]:
         return [d for d in self._all_documents if d.id is not None and self._is_checked(d)]
@@ -1414,7 +1473,7 @@ class RenameView(QWidget):
         self.lbl_summary.setText(
             f"Đã chọn {len(selected)} / {total} tệp (● {unrenamed_total} chưa đổi tên · ✔ {renamed_total} đã chuẩn{prot_txt})"
         )
-        self.btn_select_all.setText(f"Chọn tất cả [✓] ({total})")
+        self.btn_select_all.setText(f"Chọn nhanh [✓] ({total})")
         self.btn_execute.setText(f"Thực thi Đổi tên && Lưu trữ ({actionable} tệp)")
         self.btn_execute.setEnabled(actionable > 0)
         self.btn_smart_file_selected.setEnabled(len(selected) > 0)

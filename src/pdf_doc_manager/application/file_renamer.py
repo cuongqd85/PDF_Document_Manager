@@ -25,6 +25,8 @@ from pdf_doc_manager.constants import (
     ALL_RENAME_TOKENS,
     BAN_QLDA_ARCHIVE_FOLDERS,
     DEFAULT_RENAME_TOKENS,
+    META_EXTRACTED_SHA256_KEY,
+    META_PIPELINE_VERSION_KEY,
     RENAME_DATE_FMT_DOT,
     RENAME_DATE_FMT_ISO,
     RENAME_DATE_FMT_YYMMDD,
@@ -84,6 +86,29 @@ def is_document_renamed(
     if doc_id is not None and renamed_doc_ids and int(doc_id) in renamed_doc_ids:
         return True
     return False
+
+
+def is_document_unextracted(doc: object) -> bool:
+    """Return True if a document has not yet completed metadata extraction or is awaiting/failed AI."""
+    if getattr(doc, "content_extracted_at", None) is None:
+        return True
+    ai_status = str(getattr(doc, "ai_status", "COMPLETED") or "COMPLETED").upper()
+    if ai_status in ("PENDING_AI", "FAILED_AI"):
+        return True
+    rev = getattr(doc, "review_status", None)
+    rev_val = rev.value if hasattr(rev, "value") else str(rev or "")
+    if rev_val in ("HUMAN_VERIFIED", "SKIPPED_NON_TEXT"):
+        return False
+    meta = getattr(doc, "pdf_metadata", None) or {}
+    if isinstance(meta, dict) and (
+        META_EXTRACTED_SHA256_KEY in meta or META_PIPELINE_VERSION_KEY in meta
+    ):
+        return False
+    has_any_field = any(
+        bool(str(getattr(doc, attr, "") or "").strip())
+        for attr in ("doc_number", "issue_date", "doc_type", "summary", "issuer_name")
+    )
+    return not has_any_field
 
 
 _LEADING_STD_DATE_RE = re.compile(rf"^{_STANDARD_DATE_PREFIX}[_ ]+")

@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.10.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.11.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.10"
-RELEASE_TITLE = "PDF Document Manager v1.4.10 (Highlight pending vs renamed docs + no-date prefix fix)"
+TAG_NAME = "v1.4.11"
+RELEASE_TITLE = "PDF Document Manager v1.4.11 (Quick-select unrenamed/unextracted docs + 1-click Extract)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -247,7 +247,12 @@ def build_release_notes(
     )
     return (
         "## PDF Document Manager v1.4.9 (New-document popup: info + PDF preview + rename proposal)\n\n"
-        "**Mới trong v1.4.10:**\n"
+        "**Mới trong v1.4.11:**\n"
+        "- **Menu `Chọn nhanh [✓] ▾` cho văn bản chưa đổi tên & chưa trích xuất:**\n"
+        "  - Trong **Danh mục văn bản**: chọn nhanh *● VB chưa đổi tên*, *⏳ VB chưa trích xuất / chờ AI*, hoặc *Tất cả / Bỏ chọn* trong 1 chạm; bổ sung nút **`🔍 Trích xuất`** ngay trên thanh công cụ và tùy chọn lọc **`⏳ Chưa trích xuất / Chờ AI`**.\n"
+        "  - Trong **Đổi tên & Lưu trữ**: menu `Chọn nhanh [✓] ▾` áp dụng trên **mọi trang** (*● Tất cả VB chưa đổi tên*, *⏳ VB chưa trích xuất / chờ AI*, *Tất cả*) kèm lọc riêng *⏳ Chỉ file chưa trích xuất / chờ AI*.\n"
+        "- **Nhận diện chính xác văn bản mới quét chưa trích xuất:** Phân biệt rõ tệp vừa quét xong (chưa có metadata/chưa qua pipeline trích xuất) hoặc đang chờ/lỗi AI (`PENDING_AI` / `FAILED_AI`) để tô đậm cam và cho phép tích chọn xử lý ngay.\n\n"
+        "**Từ v1.4.10:**\n"
         "- **Phân biệt trực quan văn bản mới / chưa đổi tên vs đã đổi tên chuẩn:**\n"
         "  - Trong **Danh mục văn bản** và **Đổi tên & Lưu trữ**: tệp mới chưa đổi tên hiển thị **chữ in đậm màu xanh dương** trên nền xanh nhạt (`● Mới — chưa đổi tên`); tệp chưa trích xuất / chờ AI hiển thị **chữ in đậm màu cam** trên nền cam nhạt; tệp đã quét & đã đổi tên chuẩn hiển thị chữ thường màu dịu (`✔ Đã đổi tên`).\n"
         "  - **Đưa tệp mới chưa đổi tên lên đầu bảng** ở tab Đổi tên & Lưu trữ kèm bộ đếm & bộ lọc nhanh (`Tất cả` / `● Chỉ file chưa đổi tên` / `✔ Chỉ file đã đổi tên chuẩn`) ở cả 2 tab.\n"
@@ -420,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Highlight pending vs renamed docs + no-date prefix duplication fix",
+            "message": f"Release {TAG_NAME}: Quick-select & filter for unrenamed/unextracted docs + 1-click Extract",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

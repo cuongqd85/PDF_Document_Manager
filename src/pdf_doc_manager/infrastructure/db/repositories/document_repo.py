@@ -1712,6 +1712,23 @@ class DocumentRepository:
             clauses.append(
                 f"(is_std_filename(d.file_name) = 0 AND NOT {self._ACTIVE_RENAMED_EXISTS_SQL})"
             )
+        elif rename_status == "UNEXTRACTED":
+            clauses.append(
+                "("
+                "d.content_extracted_at IS NULL "
+                "OR d.ai_status IN ('PENDING_AI', 'FAILED_AI') "
+                "OR ("
+                "d.review_status NOT IN ('HUMAN_VERIFIED', 'SKIPPED_NON_TEXT') "
+                "AND COALESCE(d.pdf_metadata_json, '') NOT LIKE '%\"_extracted_sha256\"%' "
+                "AND COALESCE(d.pdf_metadata_json, '') NOT LIKE '%\"_extraction_pipeline_version\"%' "
+                "AND TRIM(COALESCE(d.doc_number, '')) = '' "
+                "AND TRIM(COALESCE(d.issue_date, '')) = '' "
+                "AND TRIM(COALESCE(d.doc_type, '')) = '' "
+                "AND TRIM(COALESCE(d.summary, '')) = '' "
+                "AND TRIM(COALESCE(d.issuer_name, '')) = ''"
+                ")"
+                ")"
+            )
 
         quick = str(f.get("quick_search") or "").strip()
         fts_param_idx: int | None = None

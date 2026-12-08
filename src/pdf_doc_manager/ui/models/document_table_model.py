@@ -7,7 +7,10 @@ from typing import Any
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 
-from pdf_doc_manager.application.file_renamer import is_document_renamed
+from pdf_doc_manager.application.file_renamer import (
+    is_document_renamed,
+    is_document_unextracted,
+)
 from pdf_doc_manager.domain.models import DocumentRecord
 from pdf_doc_manager.ui.labels_vi import REVIEW_STATUS_COLORS, label_review_status
 
@@ -117,13 +120,48 @@ class DocumentTableModel(QAbstractTableModel):
 
     def row_processing_state(self, doc: DocumentRecord) -> str:
         """Classify a document for visual emphasis: 'UNEXTRACTED' | 'PENDING_RENAME' | 'RENAMED'."""
-        if getattr(doc, "ai_status", "COMPLETED") == "PENDING_AI" or doc.content_extracted_at is None:
+        if is_document_unextracted(doc):
             return "UNEXTRACTED"
         if is_document_renamed(
             doc.file_name, doc_id=doc.id, renamed_doc_ids=self._renamed_ids
         ):
             return "RENAMED"
         return "PENDING_RENAME"
+
+    def select_unrenamed(self) -> int:
+        """Check every row on the current page that has NOT yet been renamed/standardized."""
+        self._checked_ids = {
+            int(r.id)
+            for r in self._rows
+            if r.id is not None
+            and not is_document_renamed(
+                r.file_name, doc_id=r.id, renamed_doc_ids=self._renamed_ids
+            )
+        }
+        if self._rows:
+            self.dataChanged.emit(
+                self.index(0, self.COL_CHECK),
+                self.index(len(self._rows) - 1, self.COL_CHECK),
+                [Qt.ItemDataRole.CheckStateRole],
+            )
+        self.checked_changed.emit(len(self._checked_ids))
+        return len(self._checked_ids)
+
+    def select_unextracted(self) -> int:
+        """Check every row on the current page that is not yet extracted or awaiting/failed AI."""
+        self._checked_ids = {
+            int(r.id)
+            for r in self._rows
+            if r.id is not None and is_document_unextracted(r)
+        }
+        if self._rows:
+            self.dataChanged.emit(
+                self.index(0, self.COL_CHECK),
+                self.index(len(self._rows) - 1, self.COL_CHECK),
+                [Qt.ItemDataRole.CheckStateRole],
+            )
+        self.checked_changed.emit(len(self._checked_ids))
+        return len(self._checked_ids)
 
     def checked_document_ids(self) -> list[int]:
         """Return document IDs explicitly ticked via the [✓] checkbox column in display order."""
