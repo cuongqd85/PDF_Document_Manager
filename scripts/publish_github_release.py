@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.17.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.18.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.17"
-RELEASE_TITLE = "PDF Document Manager v1.4.17 (Pin post-scan Review result + left-queue batch AI checkboxes + rescan metadata self-heal)"
+TAG_NAME = "v1.4.18"
+RELEASE_TITLE = "PDF Document Manager v1.4.18 (Smart Technical Dossier / BCNCKT Cover-Page AI + Fix PHU LUC summary wipeout + Strip repeated BCKS prefixes)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -246,8 +246,19 @@ def build_release_notes(
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.17 (Giữ nguyên hồ sơ xem kết quả sau Scan nét Tr.1 + Tích chọn AI cột trái + Khôi phục dữ liệu sau quét lại)\n\n"
-        "**Mới trong v1.4.17:**\n"
+        "## PDF Document Manager v1.4.18 (Trích xuất thông minh Hồ sơ kỹ thuật / BCNCKT / Bản tính + Vá xóa trắng Phụ lục + Xóa tiền tố lặp BCKS)\n\n"
+        "**Mới trong v1.4.18:**\n"
+        "- **Vá lỗi xóa trắng `Trích yếu nội dung` với hồ sơ có tiêu đề bắt đầu bằng `PHỤ LỤC ...`:**\n"
+        "  - Bộ lọc `clean_summary_ocr_artifacts` không còn xóa nhầm các tiêu đề bìa mô tả (VD `PHỤ LỤC 1: BẢN TÍNH KẾT CẤU CẦU...`, `Phụ lục hợp đồng số...`) trong khi vẫn giữ nguyên cơ chế cắt dòng phân cách `PHỤ LỤC` đứng riêng ở văn bản hành chính.\n"
+        "- **Nhận diện & phân loại thông minh Trang bìa Hồ sơ dự án / Kỹ thuật (BCNCKT, BCKTKT, Thuyết minh, Bản tính, TKCS / TKKT / TKBVTC):**\n"
+        "  - Nâng cấp prompt AI Vision + từ điển + bộ đối soát hậu kỳ: tự nhận diện chuẩn **`Báo cáo nghiên cứu khả thi` (`BCNCKT`)**, **`Báo cáo kinh tế - kỹ thuật` (`BCKTKT`)**, **`Thuyết minh` (`TM`)**, **`Bản tính` (`BT`)**, **`Thiết kế cơ sở / TKKT / TKBVTC`** và xếp đúng nhóm **`Thiết kế`** (chấm dứt phân loại nhầm sang `Khảo sát` / `BCKS` do bị nhiễu bởi tiền tố tên file cũ).\n"
+        "  - Tự động gửi **nguyên Trang 1** cho hồ sơ bìa kỹ thuật để không bị cắt mất tiêu đề nằm giữa bìa, đồng thời tối ưu xử lý **bìa giấy màu hồng/đỏ** giữ sắc nét cả chữ đen lẫn dấu thẩm tra đỏ.\n"
+        "- **Chấm dứt cảnh báo oan & tụt điểm `30%` cho Hồ sơ kỹ thuật:**\n"
+        "  - Hồ sơ kỹ thuật / bìa dự án vốn không có `Số văn bản` & `Ngày ban hành` kiểu NĐ 30 nay không còn bị trừ điểm oan xuống `Bắt buộc kiểm tra (30%)` khi đã trích xuất rõ `Loại hồ sơ` + `Trích yếu`.\n"
+        "- **Lột sạch tiền tố lặp (`BCKS_BCKS-BCKS-...`) & Thêm chọn nhanh Quét lại Hồ sơ kỹ thuật:**\n"
+        "  - Tự động tẩy mọi chuỗi tiền tố loại hồ sơ lặp cũ trước khi gửi gợi ý AI và khi tạo tên file chuẩn mới.\n"
+        "  - Thêm mục **`📐 Chọn Hồ sơ kỹ thuật / BCNCKT / BCKS`** trong menu **`Chọn [✓]`** ở tab Review để tích nhanh và bấm **`🔬 Scan nét Tr.1 đã chọn (N)`** quét lại hàng loạt.\n\n"
+        "**Từ v1.4.17:**\n"
         "- **Giữ nguyên hồ sơ và hiển thị thẻ kết quả ngay sau khi bấm `🔬 Scan nét Tr.1` / `Trích xuất AI`:**\n"
         "  - Không còn tự nhảy sang văn bản khác khi hồ sơ vừa quét xong đạt mức `Tự động đạt` (`AUTO_VERIFIED`) — màn hình **Review & Liên kết** nay ghim đúng hồ sơ vừa quét kèm **thẻ xác nhận màu xanh** hiển thị đầy đủ Số VB, Ngày, Loại, Cơ quan/Các bên và Trích yếu để bạn đối chiếu đảm bảo trước khi bấm **`✓ Duyệt đạt`** hoặc **`➡ Sang hồ sơ tiếp theo`**.\n"
         "- **Tích chọn `[✓]` hàng loạt để Trích xuất AI / Scan nét Tr.1 ngay tại cột trái Review & Liên kết:**\n"
@@ -475,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Pin freshly scanned doc with result card in ReviewView, batch [✓] AI selection & force-rescan metadata preservation/self-heal",
+            "message": f"Release {TAG_NAME}: Smart technical dossier / BCNCKT cover-page extraction, fix PHU LUC summary wipeout, strip repeated BCKS prefixes & technical dossier scoring",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

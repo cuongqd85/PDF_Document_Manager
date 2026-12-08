@@ -76,7 +76,10 @@ from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
     MultiProviderAiClient,
 )
 from pdf_doc_manager.infrastructure.ai.proxy_vision_client import ProxyQuotaError
-from pdf_doc_manager.application.file_renamer import is_contract_or_minutes_doc
+from pdf_doc_manager.application.file_renamer import (
+    is_contract_or_minutes_doc,
+    is_technical_dossier_doc,
+)
 from pdf_doc_manager.infrastructure.ai.scan_image_optimizer import (
     build_full_page1_high_dpi_jpeg,
     build_optimized_scan_jpeg,
@@ -936,7 +939,7 @@ class ExtractionService:
             doc.file_name,
             include_non_admin=False,
             review_status=doc.review_status,
-        )
+        ) or is_technical_dossier_doc(doc.doc_type, doc.file_name)
         use_full_page_stage1 = bool(high_dpi_full_page or (page_count > 1 and auto_full_page_hint))
         if use_full_page_stage1:
             jpeg_bytes = build_full_page1_high_dpi_jpeg(
@@ -1030,13 +1033,17 @@ class ExtractionService:
                 include_non_admin=False,
                 review_status=result.review_status,
             )
+            stage1_needs_full_cover = stage1_is_contract_or_minutes or (
+                is_technical_dossier_doc(result.doc_type, doc.file_name)
+                or (page_count > 1 and not (result.summary or "").strip())
+            )
             if not needs_zoom and stage1_is_contract_or_minutes and page_count > 1:
                 if not result.issue_date or not (result.issuer_name and " - " in result.issuer_name):
                     needs_zoom = True
                     zoom_reasons = ("STAGE1_CONTRACT_OR_MINUTES_FULL_PAGE1",)
             if needs_zoom:
                 try:
-                    if stage1_is_contract_or_minutes:
+                    if stage1_needs_full_cover:
                         zoom_bytes = build_full_page1_high_dpi_jpeg(
                             pdf_engine,
                             file_path,

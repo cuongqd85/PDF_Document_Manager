@@ -57,7 +57,10 @@ from pdf_doc_manager.domain.models import (
     ProjectAlias,
     WatchedFolder,
 )
-from pdf_doc_manager.domain.validation import DocumentCrossValidator
+from pdf_doc_manager.domain.validation import (
+    DocumentCrossValidator,
+    is_technical_dossier_doc_type,
+)
 from pdf_doc_manager.infrastructure.extraction.date_parser import clean_issue_date_raw
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     compact_doc_number_separators,
@@ -382,25 +385,34 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
 _ADMIN_VISION_PROMPT = (
     "Bạn là chuyên gia trích xuất dữ liệu văn bản hành chính Việt Nam (Nghị định 30/2020/NĐ-CP), "
     "công văn doanh nghiệp / ngân hàng / tập đoàn (kể cả mẫu không có dấu hai chấm sau 'Số' như 'Số 2205/2025/VPB' hoặc dòng 'V/v...' in nghiêng nằm ngang hàng với dòng ngày tháng), "
-    "hồ sơ kỹ thuật xây dựng Ban QLDA (Hợp đồng, Phụ lục hợp đồng, Hồ sơ thiết kế / TKKT / TKBVTC / Thuyết minh thiết kế, Bảng tiến độ thi công / tổng thể, Bản vẽ thiết kế/thi công, "
-    "Chỉ dẫn kỹ thuật, Dự toán / Bảng giá, HSMT/HSDT, Báo cáo khảo sát/Thẩm tra, Biên bản nghiệm thu, Chứng chỉ CO-CQ), "
+    "hồ sơ dự án & kỹ thuật xây dựng Ban QLDA (Báo cáo nghiên cứu khả thi / BCNCKT, Báo cáo nghiên cứu tiền khả thi / BCNCTKT, Báo cáo kinh tế - kỹ thuật / BCKTKT, "
+    "Thuyết minh thiết kế / Thuyết minh dự án, Bản tính kết cấu, Thiết kế cơ sở / TKCS, Thiết kế kỹ thuật / TKKT, Thiết kế bản vẽ thi công / TKBVTC, "
+    "Hợp đồng, Phụ lục hợp đồng, Bảng tiến độ thi công / tổng thể, Bản vẽ thiết kế/thi công, "
+    "Chỉ dẫn kỹ thuật, Dự toán / Bảng giá, HSMT/HSDT, Báo cáo khảo sát, Báo cáo thẩm tra, Biên bản nghiệm thu, Chứng chỉ CO-CQ), "
     "tài liệu Tiếng Anh quốc tế (hợp đồng FIDIC, thư công vụ, biên bản họp MoM, thông báo, báo cáo) "
     "và văn bản song ngữ Anh - Việt.\n"
-    "Ảnh đầu vào gồm 2 phần ghép theo chiều dọc (ngăn cách bởi vạch đen) hoặc nguyên trang 1:\n"
-    "- Nửa TRÊN: Vùng Header Trang 1 (hoặc khung tên góc dưới-phải nếu là Bản vẽ khổ ngang).\n"
+    "Ảnh đầu vào gồm 2 phần ghép theo chiều dọc (ngăn cách bởi vạch đen) hoặc nguyên trang 1 (trang bìa / trang đầu):\n"
+    "- Nửa TRÊN: Vùng Header Trang 1 (hoặc toàn bộ Trang bìa hồ sơ kỹ thuật / khung tên góc dưới-phải nếu là Bản vẽ khổ ngang).\n"
     "- Nửa DƯỚI: Vùng Chữ ký & Nơi nhận Trang cuối (hoặc phần bổ sung khung tên).\n\n"
-    "QUY TẮC BẮT BUỘC: Giữ nguyên ngôn ngữ gốc của tài liệu (KHÔNG tự ý dịch văn bản Tiếng Anh sang Tiếng Việt hoặc ngược lại).\n"
+    "QUY TẮC BẮT BUỘC:\n"
+    "- Giữ nguyên ngôn ngữ gốc của tài liệu (KHÔNG tự ý dịch văn bản Tiếng Anh sang Tiếng Việt hoặc ngược lại).\n"
+    "- TUYỆT ĐỐI ƯU TIÊN NỘI DUNG TRÊN ẢNH hơn tiền tố loại hồ sơ cũ trong tên file (VD: nếu tên file cũ bị gắn nhầm tiền tố 'BCKS_' hay 'VB_' nhưng trang bìa ghi 'BƯỚC: BÁO CÁO NGHIÊN CỨU KHẢ THI' hoặc 'PHỤ LỤC 1: BẢN TÍNH KẾT CẤU...', BẮT BUỘC phân loại đúng theo trang bìa là 'Báo cáo nghiên cứu khả thi' / nhóm 'Thiết kế', KHÔNG bị ảnh hưởng bởi tiền tố sai của tên file).\n"
     "Hãy phân tích kỹ và trả về JSON đúng schema:\n"
-    "1. is_administrative_document: false CHỈ khi là ảnh chụp hiện trường thuần túy không có văn bản/khung tên hoặc trang trắng; true nếu là văn bản hành chính, công văn ngân hàng/doanh nghiệp, thư công vụ, hợp đồng, phụ lục hợp đồng, hồ sơ thiết kế / thuyết minh thiết kế, bảng tiến độ thi công / biểu đồ tiến độ, bản vẽ kỹ thuật có khung tên (đọc mã bản vẽ & tên bản vẽ), chỉ dẫn kỹ thuật, dự toán, HSMT/HSDT, báo cáo khảo sát/thẩm tra, biên bản nghiệm thu, chứng chỉ CO-CQ.\n"
-    "2. doc_number: Số và ký hiệu văn bản / số tham chiếu đầy đủ (Tiếng Việt: 'Số:', 'Số 2205/2025/VPB' -> '2205/2025/VPB', '12 /BQLDAĐS-DA5' -> '12/BQLDAĐS-DA5'; Hợp đồng/PLHĐ: số hợp đồng; Bản vẽ khổ ngang: đọc mã/ký hiệu bản vẽ trong khung tên góc dưới bên phải như 'KC-01', 'BV-TKKT-05' làm doc_number; Tiếng Anh: 'Ref.:', 'Our Ref:', 'Letter No.:', 'No.:', 'Contract No.:'). KHÔNG lấy từ 'Số đến' hay 'Your Ref:'. Nếu phần số viết tay trên ảnh bị mờ, đè dấu đỏ hoặc mất chữ số đầu (VD nhìn giống '22/ĐS-QLXD', '4405/...', '4492/...'), BẮT BUỘC đối chiếu với 'Tên file gốc' đính kèm (VD 'VB 1322-DS-QLXD...', 'VB 1405-BQLDADS-A3...', 'QD 4498-QD-UBND...'): khi ký hiệu đuôi tương ứng, hãy lấy đúng con số đầy đủ từ tên file gốc và giữ chuẩn dấu tiếng Việt ('ĐS', 'QĐ', 'BQLDAĐS').\n"
-    "3. issue_date: Chuỗi ISO YYYY-MM-DD (hỗ trợ cả ngày Tiếng Anh như '15 November 2026', 'November 15, 2026', '15-Nov-2026'); issue_date_raw: cụm ngày gốc sạch theo nguyên văn tài liệu. QUY TẮC BẮT BUỘC: Ưu tiên tuyệt đối dò ngày ban hành tại vùng địa danh góc trên bên phải Trang 1 (x >= 45% chiều rộng, y <= 38%–45% chiều cao trang 1, VD 'Hà Nội, ngày ... tháng ... năm ...'). Đối với văn bản hành chính thông thường (Công văn, Quyết định, Thông báo, Tờ trình, Báo cáo), TUYỆT ĐỐI LOẠI BỎ ngày nằm sau cụm 'Căn cứ', 'Thực hiện', văn bản viện dẫn, hoặc ngày diễn ra cuộc họp / sự kiện trong nội dung ('hôm nay, ngày...', 'vào hồi...', 'cuộc họp ngày...'). RIÊNG ĐỐI VỚI Biên bản, Biên bản làm việc, Biên bản nghiệm thu, Hợp đồng, Phụ lục hợp đồng (thường không có dòng địa danh góc trên phải): BẮT BUỘC trích xuất ngày lập biên bản / ngày ký ở giữa trang 1 sau các cụm 'Hôm nay, [vào hồi/vào lúc ...] ngày ... tháng ... năm ...', 'Ngày lập biên bản:', 'Thời gian: ... ngày ...', 'Ngày ký:' (VẪN TUYỆT ĐỐI LOẠI BỎ ngày của văn bản 'Căn cứ ...' hoặc ngày ký Hợp đồng gốc được viện dẫn ở phần tiêu đề/căn cứ).\n"
-    "4. issuer_name: Cơ quan/ngân hàng/công ty/liên danh ban hành trực tiếp (nếu góc trái trên có 2 cấp cơ quan quản lý + đơn vị trực thuộc như 'BỘ XÂY DỰNG' + 'BAN QUẢN LÝ DỰ ÁN ...' -> LẤY dòng 2; nếu là 1 tên tổ chức/ngân hàng/công ty ngắt 2 dòng như 'NGÂN HÀNG TMCP' + 'VIỆT NAM THỊNH VƯỢNG' hoặc 'CÔNG TY CỔ PHẦN' + 'TẬP ĐOÀN ...' -> GHÉP ĐỦ CẢ 2 DÒNG; nếu 'ỦY BAN NHÂN DÂN' + địa danh -> ghép đủ 'ỦY BAN NHÂN DÂN ...'; TUYỆT ĐỐI không dính nhãn 'Số:', 'S6:', 'BỊ SỐ:' hay số hiệu văn bản vào issuer_name; giữ nguyên tên công ty/tư vấn Tiếng Anh nếu là thư quốc tế). RIÊNG ĐỐI VỚI Hợp đồng, Phụ lục hợp đồng và Biên bản làm việc / Biên bản nghiệm thu: ghi ngắn gọn các bên ký kết / tham gia chính theo dạng 'Bên A - Bên B' hoặc 'Bên A - Bên B - Bên C' (VD: 'Ban QLDA - VPBank - Công ty CP Xây dựng Sông Hồng' hoặc 'Ban QLDA - TVGS - Công ty CP Alpha') để thể hiện rõ giữa ai với ai.\n"
-    "5. doc_type: Chọn chính xác theo nhóm NĐ 30 ('Công văn', 'Quyết định', 'Thông báo', 'Tờ trình', 'Báo cáo', 'Biên bản', 'Kế hoạch', 'Giấy mời', ...) hoặc hồ sơ kỹ thuật Ban QLDA ('Hợp đồng', 'Phụ lục hợp đồng', 'Hồ sơ thiết kế', 'Bảng tiến độ', 'Bản vẽ', 'Chỉ dẫn kỹ thuật', 'Dự toán / Bảng giá', 'Hồ sơ mời thầu', 'Hồ sơ dự thầu', 'Báo cáo khảo sát', 'Báo cáo thẩm tra', 'Biên bản nghiệm thu', 'Chứng chỉ / CO-CQ'); công văn ngân hàng/doanh nghiệp có 'V/v...' chọn 'Công văn'; nếu tài liệu Tiếng Anh dùng 'Letter', 'Minutes of Meeting', 'Notice', 'Report', 'Contract'.\n"
-    "6. summary: Trích yếu hoặc chủ đề gốc (Tiếng Việt: BẮT BUỘC đọc đầy đủ cụm sau 'V/v' — kể cả khi in nghiêng, viết thường đầu câu hoặc nằm ngang hàng bên trái dòng 'Hà Nội, ngày...' — giữ nguyên tiền tố 'V/v ...', hoặc tiêu đề dưới tên loại VB / tên hồ sơ thiết kế / bảng tiến độ; Bản vẽ: lấy Tên bản vẽ trong khung tên góc dưới-phải; Hợp đồng / Phụ lục hợp đồng: ghi ngắn gọn, trọn câu về nội dung/đối tượng của hợp đồng hoặc phụ lục (VD: 'Điều chỉnh nội dung Hợp đồng mua bán vật liệu số 289/2025' hoặc 'Thi công hạng mục nền đường'), không để câu bị cắt lửng; Biên bản làm việc / Biên bản nghiệm thu: ghi rõ nội dung cụ thể của buổi làm việc hoặc hạng mục nghiệm thu (VD: 'Thống nhất thủ tục giải ngân thanh toán đợt 3' hoặc 'Nghiệm thu cọc khoan nhồi trụ T2'), tránh lặp chung chung 'Biên bản làm việc về dự án...'; Tiếng Anh: sau 'Subject:', 'Re:' — giữ nguyên Tiếng Anh; cắt bỏ đoạn bắt đầu bằng chữ thường lửng giữa câu như 'hướng dẫn có liên quan. — Căn cứ...', lọc sạch tiền tố ký tự rác đứng trước động từ hành chính như 'J Sâu Phê duyệt...' -> 'Phê duyệt...', và KHÔNG gộp dòng địa danh ngày tháng hoặc chức danh người ký vào cuối summary).\n"
+    "1. is_administrative_document: false CHỈ khi là ảnh chụp hiện trường thuần túy không có văn bản/khung tên hoặc trang trắng; true nếu là văn bản hành chính, công văn ngân hàng/doanh nghiệp, thư công vụ, trang bìa hồ sơ dự án / BCNCKT / BCKTKT / thuyết minh / bản tính kết cấu, hợp đồng, phụ lục hợp đồng, hồ sơ thiết kế, bảng tiến độ, bản vẽ kỹ thuật có khung tên, chỉ dẫn kỹ thuật, dự toán, HSMT/HSDT, báo cáo khảo sát/thẩm tra, biên bản nghiệm thu, chứng chỉ CO-CQ.\n"
+    "2. doc_number: Số và ký hiệu văn bản / số tham chiếu đầy đủ (Tiếng Việt: 'Số:', 'Số 2205/2025/VPB' -> '2205/2025/VPB', '12 /BQLDAĐS-DA5' -> '12/BQLDAĐS-DA5'; Hợp đồng/PLHĐ: số hợp đồng; Hồ sơ thiết kế / BCNCKT / Bản tính / Bản vẽ: đọc mã hồ sơ tư vấn / ký hiệu bản vẽ nếu có in rõ như '23-HECO-035-H.C', 'KC-01', 'BV-TKKT-05' làm doc_number, nếu trang bìa không in mã số riêng thì trả null — TUYỆT ĐỐI KHÔNG lấy số văn bản trong dấu đóng 'THẨM TRA - Theo Văn bản số...' làm doc_number trừ khi chính tài liệu đó là Báo cáo thẩm tra; Tiếng Anh: 'Ref.:', 'Our Ref:', 'Letter No.:', 'No.:', 'Contract No.:'). KHÔNG lấy từ 'Số đến' hay 'Your Ref:'. Nếu phần số viết tay trên văn bản hành chính bị mờ, đè dấu đỏ hoặc mất chữ số đầu (VD nhìn giống '22/ĐS-QLXD', '4405/...'), đối chiếu với 'Tên file gốc' đính kèm khi ký hiệu đuôi khớp để lấy đủ con số và giữ chuẩn dấu tiếng Việt ('ĐS', 'QĐ', 'BQLDAĐS').\n"
+    "3. issue_date: Chuỗi ISO YYYY-MM-DD (hỗ trợ cả ngày Tiếng Anh như '15 November 2026', 'November 15, 2026', '15-Nov-2026'); issue_date_raw: cụm ngày gốc sạch theo nguyên văn tài liệu. QUY TẮC BẮT BUỘC: Ưu tiên tuyệt đối dò ngày ban hành tại vùng địa danh góc trên bên phải Trang 1 (x >= 45% chiều rộng, y <= 38%–45% chiều cao trang 1, VD 'Hà Nội, ngày ... tháng ... năm ...'). Đối với văn bản hành chính thông thường (Công văn, Quyết định, Thông báo, Tờ trình, Báo cáo), TUYỆT ĐỐI LOẠI BỎ ngày nằm sau cụm 'Căn cứ', 'Thực hiện', văn bản viện dẫn, hoặc ngày diễn ra cuộc họp / sự kiện trong nội dung ('hôm nay, ngày...', 'vào hồi...', 'cuộc họp ngày...'). RIÊNG ĐỐI VỚI Biên bản, Biên bản làm việc, Biên bản nghiệm thu, Hợp đồng, Phụ lục hợp đồng: BẮT BUỘC trích xuất ngày lập biên bản / ngày ký ở giữa trang 1 sau các cụm 'Hôm nay, [vào hồi/vào lúc ...] ngày ... tháng ... năm ...', 'Ngày lập biên bản:', 'Thời gian: ... ngày ...', 'Ngày ký:' (loại bỏ ngày của văn bản 'Căn cứ ...' hoặc ngày ký HĐ gốc viện dẫn). RIÊNG ĐỐI VỚI Trang bìa hồ sơ kỹ thuật / BCNCKT / Thuyết minh / Bản tính / Bản vẽ: nếu bìa không ghi ngày đầy đủ (chỉ có năm hoặc không ghi ngày) thì trả null (hoặc lấy ngày trên dấu 'THẨM TRA' nếu có ghi rõ đầy đủ ngày/tháng/năm).\n"
+    "4. issuer_name: Cơ quan/ngân hàng/công ty/liên danh ban hành trực tiếp (nếu góc trái trên có 2 cấp cơ quan quản lý + đơn vị trực thuộc như 'BỘ GIAO THÔNG VẬN TẢI' + 'BAN QUẢN LÝ DỰ ÁN ĐƯỜNG SẮT' -> LẤY dòng 2 'Ban Quản lý dự án Đường sắt'; nếu là 1 tên tổ chức/ngân hàng/công ty ngắt 2 dòng như 'NGÂN HÀNG TMCP' + 'VIỆT NAM THỊNH VƯỢNG' -> GHÉP ĐỦ CẢ 2 DÒNG; nếu 'ỦY BAN NHÂN DÂN' + địa danh -> ghép đủ 'ỦY BAN NHÂN DÂN ...'; TUYỆT ĐỐI không dính nhãn 'Số:', 'S6:', 'BỊ SỐ:' hay số hiệu văn bản vào issuer_name; giữ nguyên tên công ty/tư vấn Tiếng Anh nếu là thư quốc tế). RIÊNG ĐỐI VỚI Hợp đồng, Phụ lục hợp đồng và Biên bản làm việc / Biên bản nghiệm thu: ghi ngắn gọn các bên ký kết / tham gia chính theo dạng 'Bên A - Bên B' hoặc 'Bên A - Bên B - Bên C' (VD: 'Ban QLDA - VPBank - Công ty CP Xây dựng Sông Hồng' hoặc 'Ban QLDA - TVGS - Công ty CP Alpha').\n"
+    "5. doc_type: Chọn chính xác theo nhóm NĐ 30 ('Công văn', 'Quyết định', 'Thông báo', 'Tờ trình', 'Báo cáo', 'Biên bản', 'Kế hoạch', 'Giấy mời', ...) hoặc hồ sơ dự án / kỹ thuật Ban QLDA ('Báo cáo nghiên cứu khả thi', 'Báo cáo nghiên cứu tiền khả thi', 'Báo cáo kinh tế - kỹ thuật', 'Hồ sơ thiết kế', 'Thiết kế cơ sở', 'Thiết kế kỹ thuật', 'Thiết kế bản vẽ thi công', 'Thuyết minh', 'Bản tính', 'Bản vẽ', 'Chỉ dẫn kỹ thuật', 'Dự toán / Bảng giá', 'Bảng tiến độ', 'Hợp đồng', 'Phụ lục hợp đồng', 'Hồ sơ mời thầu', 'Hồ sơ dự thầu', 'Báo cáo khảo sát', 'Báo cáo thẩm tra', 'Biên bản nghiệm thu', 'Chứng chỉ / CO-CQ'). QUY TẮC PHÂN BIỆT RÕ: Nếu bìa ghi 'BƯỚC: BÁO CÁO NGHIÊN CỨU KHẢ THI' (kể cả Tập I/II, Phụ lục bản tính, Thuyết minh BCNCKT) -> chọn 'Báo cáo nghiên cứu khả thi'; CHỈ chọn 'Báo cáo khảo sát' khi tiêu đề trên trang bìa thực sự ghi 'Khảo sát địa chất / địa hình / thủy văn / Báo cáo khảo sát'; công văn ngân hàng/doanh nghiệp có 'V/v...' chọn 'Công văn'; tài liệu Tiếng Anh dùng 'Letter', 'Minutes of Meeting', 'Notice', 'Report', 'Contract'.\n"
+    "6. summary: Trích yếu hoặc tiêu đề đầy đủ của tài liệu (KHÔNG ĐƯỢC ĐỂ TRỐNG nếu trang có tiêu đề rõ ràng!): "
+    "(a) Văn bản hành chính: đọc đầy đủ cụm sau 'V/v' (kể cả khi in nghiêng, viết thường đầu câu hoặc ngang hàng dòng ngày tháng) — giữ nguyên 'V/v ...', hoặc tiêu đề dưới tên loại VB; "
+    "(b) TRANG BÌA HỒ SƠ DỰ ÁN / KỸ THUẬT (BCNCKT, BCKTKT, Thuyết minh, Phụ lục bản tính, Hồ sơ thiết kế, Bản vẽ, Khảo sát, Dự toán): BẮT BUỘC đọc đầy đủ tên tập/phụ lục/hạng mục chính + giai đoạn bước thiết kế ngay giữa trang bìa (VD: 'Phụ lục 1: Bản tính kết cấu cầu Cẩm Lý (Bước: Báo cáo nghiên cứu khả thi)' hoặc 'Thuyết minh Báo cáo nghiên cứu khả thi - Tập I' hoặc 'Bản vẽ thiết kế cơ sở hạng mục cầu chính'), KHÔNG được trả null khi trang bìa có in rõ tên hồ sơ!; "
+    "(c) Hợp đồng / Phụ lục hợp đồng: ghi ngắn gọn, trọn câu về nội dung/đối tượng của hợp đồng hoặc phụ lục (VD: 'Điều chỉnh nội dung Hợp đồng mua bán vật liệu số 289/2025'); "
+    "(d) Biên bản làm việc / Biên bản nghiệm thu: ghi rõ nội dung cụ thể của buổi làm việc hoặc hạng mục nghiệm thu, tránh lặp chung chung 'Biên bản làm việc về dự án...'; "
+    "(e) Tiếng Anh: sau 'Subject:', 'Re:' — giữ nguyên Tiếng Anh; cắt bỏ đoạn cắt lửng giữa câu như 'hướng dẫn có liên quan. — Căn cứ...', lọc sạch tiền tố ký tự rác đứng trước động từ hành chính như 'J Sâu Phê duyệt...' -> 'Phê duyệt...', và KHÔNG gộp dòng địa danh ngày tháng hoặc chức danh người ký vào cuối summary.\n"
     "7. recipients_to: Phần 'Kính gửi:' hoặc Tiếng Anh 'To:', 'Attn:'/'Attention:' ở nửa trên (KHÔNG lấy 'Nơi nhận:' hoặc 'Cc:'/'Distribution:' ở nửa dưới).\n"
     "8. signer_name & signer_title: Họ tên người ký và chức vụ ở khối chữ ký (gồm cả khối sau 'Sincerely,'/'Yours faithfully,' với các chức danh quốc tế như 'Project Director', 'Team Leader', 'Chief Resident Engineer', 'General Director', 'Deputy General Director'; bỏ qua dòng 'Ký bởi:' nếu đã có tên người ký chính).\n"
-    "9. document_group: Chọn 1 trong 15 nhóm hồ sơ ('Pháp lý', 'Quản lý dự án', 'Khảo sát', 'Thiết kế', 'Thẩm tra/Thẩm định', 'GPMB', 'Đấu thầu', 'Hợp đồng', 'Thi công', 'Chất lượng/Nghiệm thu', 'An toàn/RAMS', 'Tài chính/Thanh toán', 'Quyết toán', 'Báo cáo', 'Khác').\n"
-    "Trả null cho trường không xuất hiện, không bịa đặt."
+    "9. document_group: Chọn 1 trong 15 nhóm hồ sơ ('Pháp lý', 'Quản lý dự án', 'Khảo sát', 'Thiết kế', 'Thẩm tra/Thẩm định', 'GPMB', 'Đấu thầu', 'Hợp đồng', 'Thi công', 'Chất lượng/Nghiệm thu', 'An toàn/RAMS', 'Tài chính/Thanh toán', 'Quyết toán', 'Báo cáo', 'Khác'). LƯU Ý: Báo cáo nghiên cứu khả thi (BCNCKT), Báo cáo kinh tế - kỹ thuật (BCKTKT), Thuyết minh dự án/thiết kế, Bản tính kết cấu, Thiết kế cơ sở/TKKT/TKBVTC, Bản vẽ thiết kế thuộc nhóm 'Thiết kế' (CHỈ chọn 'Khảo sát' cho hồ sơ khảo sát địa hình/địa chất/thủy văn).\n"
+    "Trả null cho trường thực sự không xuất hiện, không bịa đặt."
 )
 
 
@@ -1563,9 +1575,10 @@ class GeminiVisionClient:
         if fn_meta.issue_date:
             hint_parts.append(f"ngày gợi ý từ tên file={fn_meta.issue_date}")
         hint_txt = f" ({'; '.join(hint_parts)})" if hint_parts else ""
+        safe_hint_name = sanitize_filename_hint_for_ai(orig_name)
         prompt = (
             f"{_ADMIN_VISION_PROMPT}\n"
-            f"Tên file gốc: {orig_name} ({page_count} trang){hint_txt}."
+            f"Tên file gốc: {safe_hint_name} ({page_count} trang){hint_txt}."
         )
         payload: dict[str, Any] = {
             "contents": [
@@ -1640,6 +1653,89 @@ class GeminiVisionClient:
         return data
 
 
+_STALE_FILENAME_PREFIX_RE = __import__("re").compile(
+    r"^(?:(?:0000-00-00|000000|00000000)[_\-\s]+)*"
+    r"(?:(?:BCKS|BCNCKT|BCNCTKT|BCKTKT|HSTK|TKCS|TKKT|TKBVTC|TM|BT|BV|BTD|DT|CDKT|HSDT|HSMT|BCTT|PVB|VB|KHONGSO)[_\-\s]+){2,}",
+    __import__("re").IGNORECASE,
+)
+
+
+def sanitize_filename_hint_for_ai(file_name: str) -> str:
+    """Strip repeated/corrupted stale doc-type prefixes (e.g. `BCKS_BCKS-BCKS-...`) before prompting AI."""
+    name = Path(str(file_name or "document.pdf")).name
+    ext = Path(name).suffix or ".pdf"
+    stem = Path(name).stem
+    cleaned = _STALE_FILENAME_PREFIX_RE.sub("", stem).strip(" _-")
+    if cleaned and len(cleaned) >= 4:
+        return f"{cleaned}{ext}"
+    return name
+
+
+def _reconcile_technical_dossier_fields(
+    doc_type: str | None,
+    doc_group: str | None,
+    summary: str | None,
+) -> tuple[str | None, str | None]:
+    """Deterministically correct obvious Cover-Page misclassifications (e.g. BCNCKT mis-tagged as Khảo sát/BCKS)."""
+    sum_up = to_matching_upper(summary or "")
+    type_up = to_matching_upper(doc_type or "")
+    grp_up = to_matching_upper(doc_group or "")
+    combined = f"{type_up} {sum_up}".strip()
+    if not combined:
+        return doc_type, doc_group
+
+    has_real_survey = any(
+        kw in sum_up
+        for kw in (
+            "KHAO SAT DIA CHAT",
+            "KHAO SAT DIA HINH",
+            "KHAO SAT THUY VAN",
+            "BAO CAO KHAO SAT",
+            "KHOAN DIA CHAT",
+            "NHIEM VU KHAO SAT",
+        )
+    )
+    if has_real_survey:
+        return doc_type, doc_group
+
+    new_type = doc_type
+    new_group = doc_group
+
+    if "BAO CAO NGHIEN CUU TIEN KHA THI" in combined or "BCNCTKT" in combined:
+        if type_up in ("", "BAO CAO", "BAO CAO KHAO SAT", "HO SO THIET KE", "THUYET MINH", "BAN TINH"):
+            new_type = "Báo cáo nghiên cứu tiền khả thi"
+        if grp_up in ("", "KHAO SAT", "KHAC", "BAO CAO"):
+            new_group = "Thiết kế"
+    elif "BAO CAO NGHIEN CUU KHA THI" in combined or "BCNCKT" in combined:
+        if type_up in ("", "BAO CAO", "BAO CAO KHAO SAT", "HO SO THIET KE", "THUYET MINH", "BAN TINH"):
+            new_type = "Báo cáo nghiên cứu khả thi"
+        if grp_up in ("", "KHAO SAT", "KHAC", "BAO CAO"):
+            new_group = "Thiết kế"
+    elif "BAO CAO KINH TE - KY THUAT" in combined or "BAO CAO KINH TE KY THUAT" in combined or "BCKTKT" in combined:
+        if type_up in ("", "BAO CAO", "BAO CAO KHAO SAT", "HO SO THIET KE", "THUYET MINH"):
+            new_type = "Báo cáo kinh tế - kỹ thuật"
+        if grp_up in ("", "KHAO SAT", "KHAC", "BAO CAO"):
+            new_group = "Thiết kế"
+    elif any(
+        kw in sum_up
+        for kw in ("BAN TINH KET CAU", "THUYET MINH TINH TOAN", "BAN TINH ")
+    ):
+        if type_up in ("", "BAO CAO KHAO SAT"):
+            new_type = "Bản tính"
+        if grp_up in ("", "KHAO SAT", "KHAC"):
+            new_group = "Thiết kế"
+    elif any(
+        kw in sum_up
+        for kw in ("THUYET MINH THIET KE", "THIET KE CO SO", "THIET KE KY THUAT", "THIET KE BAN VE THI CONG")
+    ):
+        if type_up in ("", "BAO CAO KHAO SAT"):
+            new_type = "Hồ sơ thiết kế"
+        if grp_up in ("", "KHAO SAT", "KHAC"):
+            new_group = "Thiết kế"
+
+    return new_type, new_group
+
+
 def _clean_opt_str(value: Any) -> str | None:
     if value is None:
         return None
@@ -1702,6 +1798,10 @@ def build_extraction_result_from_ai_payload(
     )
     recipients_to = _clean_opt_str(payload.get("recipients_to"))
     ai_doc_group = _clean_opt_str(payload.get("document_group"))
+    doc_type, ai_doc_group = _reconcile_technical_dossier_fields(
+        doc_type, ai_doc_group, summary
+    )
+    is_tech_dossier = is_technical_dossier_doc_type(doc_type)
 
     last_page = max(1, int(page_count or 1))
 
@@ -1773,8 +1873,12 @@ def build_extraction_result_from_ai_payload(
         doc_group = grp_trace.current_value
 
     traces: dict[str, FieldTrace] = {
-        "doc_number": _make_trace("doc_number", doc_num_disp, doc_num_norm, raw_doc_num, 1),
-        "issue_date": _make_trace("issue_date", iso_date, iso_date, raw_date, 1),
+        "doc_number": _make_trace(
+            "doc_number", doc_num_disp, doc_num_norm, raw_doc_num, 1, required=not is_tech_dossier
+        ),
+        "issue_date": _make_trace(
+            "issue_date", iso_date, iso_date, raw_date, 1, required=not is_tech_dossier
+        ),
         "doc_type": _make_trace("doc_type", doc_type, doc_type, doc_type, 1),
         "issuer_name": _make_trace("issuer_name", issuer_name, issuer_name, issuer_name, 1),
         "signer_name": _make_trace("signer_name", signer_name, signer_name, signer_name, last_page, required=False),

@@ -98,6 +98,33 @@ _CONTRACT_MINUTES_FILENAME_RE = re.compile(
 )
 
 
+_TECHNICAL_DOSSIER_FILENAME_RE = re.compile(
+    r"(?:^|[^A-Z0-9])(?:"
+    r"BCNCKT|BCNCTKT|BCKTKT|BCKS|BCTT|HSTK|TKCS|TKKT|TKBVTC|BVTC|BTD|CDKT|HSMT|HSDT|BPTC|"
+    r"BV|DT|TM|BT|"
+    r"THUYET[\-_ ]?MINH|BAN[\-_ ]?TINH|BAN[\-_ ]?VE|DU[\-_ ]?TOAN|TIEN[\-_ ]?DO|"
+    r"KHAO[\-_ ]?SAT|THAM[\-_ ]?TRA|TAP[\-_ ]?(?:I|II|III|IV|V|\d+)"
+    r")(?:[^A-Z0-9]|$)",
+    re.IGNORECASE,
+)
+
+
+def is_technical_dossier_doc(
+    doc_type: str | None = None,
+    file_name: str | Path | None = None,
+) -> bool:
+    """Return True when a document is a technical/engineering/bid dossier (cover page style)."""
+    from pdf_doc_manager.domain.validation import is_technical_dossier_doc_type
+
+    if is_technical_dossier_doc_type(doc_type):
+        return True
+    if file_name:
+        stem_up = to_matching_upper(Path(str(file_name)).stem)
+        if _TECHNICAL_DOSSIER_FILENAME_RE.search(stem_up):
+            return True
+    return False
+
+
 def is_contract_or_minutes_doc(
     doc_type: str | None = None,
     file_name: str | Path | None = None,
@@ -207,9 +234,16 @@ def _strip_standard_prefix(stem: str, *, doc_type_code: str | None = None) -> st
         cleaned = "_".join(parts).strip("_- ")
         return cleaned or raw
 
-    # No date prefix: strip consecutive leading `TYPE_` / `TYPE-` tokens matching this doc's own type code.
-    if target_code:
-        pat = re.compile(rf"^(?:{re.escape(target_code)}[_\-\s]+)+", re.IGNORECASE)
+    # No date prefix: strip consecutive leading known doc-type codes (including stale/repeated codes
+    # like `BCKS_BCKS-BCKS-BCKS-Tap-II-...` even when the newly classified `target_code` changed).
+    all_codes = sorted(
+        (known_codes | ({target_code} if target_code else set()) | {"PVB", "KHONGSO"}),
+        key=len,
+        reverse=True,
+    )
+    if all_codes:
+        codes_alt = "|".join(re.escape(c) for c in all_codes)
+        pat = re.compile(rf"^(?:(?:{codes_alt})[_\-\s]+)+", re.IGNORECASE)
         stripped = pat.sub("", raw).strip("_- ")
         if stripped:
             return stripped
@@ -222,6 +256,10 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "TO TRINH": "TTr",
     "THONG BAO": "TB",
     "BAO CAO": "BC",
+    "BAO CAO NGHIEN CUU KHA THI": "BCNCKT",
+    "BAO CAO NGHIEN CUU TIEN KHA THI": "BCNCTKT",
+    "BAO CAO KINH TE - KY THUAT": "BCKTKT",
+    "BAO CAO KINH TE KY THUAT": "BCKTKT",
     "BAO CAO KHAO SAT": "BCKS",
     "BAO CAO THAM TRA": "BCTT",
     "BIEN BAN": "BB",
@@ -252,7 +290,13 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "HO SO DU THAU": "HSDT",
     "HO SO MOI THAU": "HSMT",
     "HO SO THIET KE": "HSTK",
+    "THIET KE CO SO": "TKCS",
+    "THIET KE KY THUAT": "TKKT",
+    "THIET KE BAN VE THI CONG": "TKBVTC",
     "THUYET MINH THIET KE": "HSTK",
+    "THUYET MINH": "TM",
+    "BAN TINH": "BT",
+    "BAN TINH KET CAU": "BT",
     "BANG TIEN DO": "BTD",
     "TIEN DO THI CONG": "BTD",
     "TIEN DO TONG THE": "BTD",
@@ -403,12 +447,13 @@ _MINUTES_WITH_PARTY_RE = re.compile(
 )
 _PRESERVE_UPPER_ACRONYMS: frozenset[str] = frozenset(
     {
-        "GPMB", "TKKT", "TKBVTC", "BPTC", "HSMT", "HSDT", "HSTK", "BQLDA", "BQLDADS",
+        "GPMB", "TKKT", "TKBVTC", "TKCS", "BPTC", "HSMT", "HSDT", "HSTK", "BCNCKT", "BCNCTKT", "BCKTKT",
+        "BCKS", "BCTT", "BQLDA", "BQLDADS",
         "TVGS", "TVTK", "TVTT", "UBND", "HDND", "BXD", "BGTVT", "BTC", "KBNN", "CDS",
         "CDSVN", "VAT", "BIM", "CAD", "FIDIC", "RAMS", "SLA", "VPB", "BIDV",
         "VCB", "MB", "ACB", "TCB", "SHB", "TPB", "TEDI", "QD", "CV", "BB", "BBLV",
         "BBNT", "BBBG", "BBKT", "BBH", "HD", "PLHD", "PL", "BC", "TB", "GM", "KH",
-        "XL", "TV", "NT", "NH", "KM", "BCTC", "TGDA", "CLVH", "VN", "QLCL",
+        "XL", "TV", "NT", "NH", "KM", "BCTC", "TGDA", "CLVH", "VN", "QLCL", "TM", "BT", "BV", "BTD", "DT",
     }
 )
 _DANGLING_TAIL_WORDS: frozenset[str] = frozenset(
@@ -432,6 +477,11 @@ _DOC_TYPE_REDUNDANT_PREFIX_RE: dict[str, re.Pattern[str]] = {
     "CV": re.compile(r"^(?:cong\s+van)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
     "HD": re.compile(r"^(?:hop\s+dong)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
     "PLHD": re.compile(r"^(?:phu\s+luc\s+hop\s+dong|phu\s+luc)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BCNCKT": re.compile(r"^(?:bao\s+cao\s+nghien\s+cuu\s+kha\s+thi|bcnckt)\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BCNCTKT": re.compile(r"^(?:bao\s+cao\s+nghien\s+cuu\s+tien\s+kha\s+thi|bcnctkt)\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BCKTKT": re.compile(r"^(?:bao\s+cao\s+kinh\s+te\s*\-?\s*ky\s+thuat|bcktkt)\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BCKS": re.compile(r"^(?:bao\s+cao\s+khao\s+sat|bcks)\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BCTT": re.compile(r"^(?:bao\s+cao\s+tham\s+tra|bctt)\s*[:\.\-]?\s*", re.IGNORECASE),
 }
 _PROJECT_TAIL_STRIP_RE = re.compile(
     r"\s+(?:thuoc|cua|tai)\s+du\s+an\b.*$",

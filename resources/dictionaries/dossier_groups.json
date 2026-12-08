@@ -20,8 +20,8 @@
     },
     {
       "name": "Thiết kế",
-      "strong_keywords": ["thiet ke co so", "thiet ke ky thuat", "thiet ke ban ve thi cong", "ho so thiet ke", "thuyet minh thiet ke", "thuyet minh tinh toan", "dieu chinh thiet ke", "tkkt", "tkbvtc", "tkcs"],
-      "weak_keywords": ["ban ve", "tuyen duong sat", "nha ga", "depot", "phuong an tuyen"]
+      "strong_keywords": ["bao cao nghien cuu kha thi", "bcnckt", "bao cao nghien cuu tien kha thi", "bcnctkt", "bao cao kinh te ky thuat", "bao cao kinh te - ky thuat", "bcktkt", "thiet ke co so", "thiet ke ky thuat", "thiet ke ban ve thi cong", "ho so thiet ke", "thuyet minh thiet ke", "thuyet minh tinh toan", "thuyet minh bcnckt", "thuyet minh du an", "ban tinh ket cau", "ban tinh", "dieu chinh thiet ke", "tkkt", "tkbvtc", "tkcs"],
+      "weak_keywords": ["thuyet minh", "ban ve", "tuyen duong sat", "nha ga", "depot", "phuong an tuyen"]
     },
     {
       "name": "Thẩm tra/Thẩm định",

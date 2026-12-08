@@ -49,9 +49,11 @@ def _enhance_red_stamp_readability(bgr: np.ndarray) -> np.ndarray:
     v = hsv[:, :, 2].astype(np.float32)
     h_ch = hsv[:, :, 0]
     red_mask = ((h_ch <= 12) | (h_ch >= 165)) & (s >= 65) & (v >= 95)
+    red_ratio = float(np.mean(red_mask))
     out = bgr.copy()
-    if np.any(red_mask):
-        # Lighten pure red stamp pixels slightly so black numbers crossed by red ink pop out
+    if 0.0 < red_ratio <= 0.25:
+        # Lighten pure red stamp pixels slightly so black numbers crossed by red ink pop out,
+        # while skipping full-page pink/red tinted dossier covers so stamps & cover text stay crisp.
         out[red_mask, 0] = np.clip(out[red_mask, 0].astype(np.int16) + 55, 0, 255).astype(np.uint8)
         out[red_mask, 1] = np.clip(out[red_mask, 1].astype(np.int16) + 55, 0, 255).astype(np.uint8)
     # Gentle contrast stretch on background

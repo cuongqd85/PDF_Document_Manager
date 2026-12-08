@@ -36,7 +36,10 @@ from pdf_doc_manager.application.document_service import (
     DocumentFilter,
     DocumentService,
 )
-from pdf_doc_manager.application.file_renamer import is_contract_or_minutes_doc
+from pdf_doc_manager.application.file_renamer import (
+    is_contract_or_minutes_doc,
+    is_technical_dossier_doc,
+)
 from pdf_doc_manager.application.review_service import ReviewService
 from pdf_doc_manager.application.summary_service import format_list_for_display
 from pdf_doc_manager.constants import (
@@ -241,6 +244,9 @@ class ReviewView(QWidget):
         self.act_qsel_review_req = self.queue_select_menu.addAction("⚠ Chọn nhóm Bắt buộc kiểm tra")
         self.act_qsel_needs_rev = self.queue_select_menu.addAction("⏳ Chọn nhóm Cần rà soát / 0%")
         self.act_qsel_contracts = self.queue_select_menu.addAction("📋 Chọn HĐ / PLHĐ / Biên bản")
+        self.act_qsel_technical = self.queue_select_menu.addAction(
+            "📐 Chọn Hồ sơ kỹ thuật / BCNCKT / BCKS"
+        )
         self.queue_select_menu.addSeparator()
         self.act_qsel_none = self.queue_select_menu.addAction("✗ Bỏ chọn tất cả")
         self.btn_queue_quick_select.setMenu(self.queue_select_menu)
@@ -536,6 +542,7 @@ class ReviewView(QWidget):
         self.act_qsel_review_req.triggered.connect(lambda: self._check_queue_items("REVIEW_REQUIRED"))
         self.act_qsel_needs_rev.triggered.connect(lambda: self._check_queue_items("NEEDS_REVIEW"))
         self.act_qsel_contracts.triggered.connect(lambda: self._check_queue_items("CONTRACTS_MINUTES"))
+        self.act_qsel_technical.triggered.connect(lambda: self._check_queue_items("TECHNICAL_DOSSIERS"))
         self.act_qsel_none.triggered.connect(lambda: self._check_queue_items("NONE"))
         self.btn_next_after_scan.clicked.connect(self._advance_to_next_queue_doc)
         self.btn_save.clicked.connect(self._save_edits)
@@ -1564,6 +1571,8 @@ class ReviewView(QWidget):
                     include_non_admin=False,
                     review_status=d.review_status,
                 )
+            elif mode == "TECHNICAL_DOSSIERS":
+                want = is_technical_dossier_doc(d.doc_type, d.file_name)
             else:
                 want = False
             it.setCheckState(Qt.CheckState.Checked if want else Qt.CheckState.Unchecked)

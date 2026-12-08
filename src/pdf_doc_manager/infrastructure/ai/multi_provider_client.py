@@ -38,6 +38,7 @@ from pdf_doc_manager.constants import (
 )
 from pdf_doc_manager.infrastructure.ai.gemini_vision_client import (
     _ADMIN_VISION_PROMPT,
+    sanitize_filename_hint_for_ai,
     _KEEPALIVE_POOL,
     API_TEST_TIMEOUT_SECONDS,
     ApiKeyRotator,
@@ -712,9 +713,10 @@ class OpenAICompatibleClient:
         if fn_meta.issue_date:
             hint_parts.append(f"ngày gợi ý từ tên file={fn_meta.issue_date}")
         hint_txt = f" ({'; '.join(hint_parts)})" if hint_parts else ""
+        safe_hint_name = sanitize_filename_hint_for_ai(orig_name)
         prompt = (
             f"{_ADMIN_VISION_PROMPT}\n"
-            f"Tên file gốc: {orig_name} ({page_count} trang){hint_txt}.\n"
+            f"Tên file gốc: {safe_hint_name} ({page_count} trang){hint_txt}.\n"
             "Chỉ trả về DUY NHẤT 1 JSON object hợp lệ (không thêm giải thích ngoài JSON)."
         )
         b64_img = base64.b64encode(image_jpeg_bytes).decode("ascii")

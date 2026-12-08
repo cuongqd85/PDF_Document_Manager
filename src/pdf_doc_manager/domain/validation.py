@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date
 
 from pdf_doc_manager.domain.confidence import ConfidenceConfig, ConfidenceScorer
@@ -10,6 +11,58 @@ from pdf_doc_manager.domain.enums import ReviewStatus, WarningCode
 from pdf_doc_manager.domain.models import ExtractionResult
 
 _YEAR_IN_DOC_NUMBER_RE = re.compile(r"(19\d{2}|20\d{2})")
+
+# Technical / engineering / bidding dossiers that legitimately lack Decree-30 doc_number & issue_date
+TECHNICAL_DOSSIER_DOC_TYPES_UPPER: frozenset[str] = frozenset(
+    {
+        "BAO CAO NGHIEN CUU KHA THI",
+        "BAO CAO NGHIEN CUU TIEN KHA THI",
+        "BAO CAO KINH TE - KY THUAT",
+        "BAO CAO KINH TE KY THUAT",
+        "HO SO THIET KE",
+        "THIET KE CO SO",
+        "THIET KE KY THUAT",
+        "THIET KE BAN VE THI CONG",
+        "THUYET MINH",
+        "THUYET MINH THIET KE",
+        "BAN TINH",
+        "BAN TINH KET CAU",
+        "BAN VE",
+        "CHI DAN KY THUAT",
+        "DU TOAN / BANG GIA",
+        "DU TOAN",
+        "BANG GIA",
+        "BANG TIEN DO",
+        "TIEN DO THI CONG",
+        "TIEN DO TONG THE",
+        "BIEN PHAP THI CONG",
+        "HO SO MOI THAU",
+        "HO SO DU THAU",
+        "BAO CAO KHAO SAT",
+        "BAO CAO THAM TRA",
+        "CHUNG CHI / CO-CQ",
+        "CHUNG CHI",
+    }
+)
+
+_TECHNICAL_OPTIONAL_FIELDS: frozenset[str] = frozenset(
+    {"doc_number", "issue_date", "recipients_to", "signer_name"}
+)
+
+
+def _fold_upper_ascii(text: str | None) -> str:
+    raw = (text or "").strip().replace("Đ", "D").replace("đ", "d")
+    decomposed = unicodedata.normalize("NFD", raw)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return re.sub(r"\s+", " ", stripped).strip().upper()
+
+
+def is_technical_dossier_doc_type(doc_type: str | None) -> bool:
+    """Return True for engineering/technical/bid dossiers that do not require Decree-30 number/date."""
+    up = _fold_upper_ascii(doc_type)
+    if not up:
+        return False
+    return up in TECHNICAL_DOSSIER_DOC_TYPES_UPPER
 
 _RECOMPUTABLE_WARNINGS: frozenset[str] = frozenset(
     {
@@ -54,12 +107,16 @@ class DocumentCrossValidator:
             else:
                 soft = True
 
-        # 1. Missing core fields
+        is_tech_dossier = is_technical_dossier_doc_type(result.doc_type)
+
+        # 1. Missing core fields (optional for technical engineering/bid dossiers without Decree-30 headers)
         if not result.doc_number:
-            add_warning(WarningCode.MISSING_DOC_NUMBER, is_blocking=True)
+            if not is_tech_dossier:
+                add_warning(WarningCode.MISSING_DOC_NUMBER, is_blocking=True)
 
         if not result.issue_date:
-            add_warning(WarningCode.MISSING_OR_INVALID_DATE, is_blocking=True)
+            if not is_tech_dossier:
+                add_warning(WarningCode.MISSING_OR_INVALID_DATE, is_blocking=True)
         else:
             # Future date: warn & flag for review, NEVER delete or reject the extracted date value
             try:
@@ -107,7 +164,11 @@ class DocumentCrossValidator:
                 blocking = True
 
         # 6. Check individual core field review_statuses
-        core_fields = ("doc_number", "issue_date", "doc_type", "issuer_name", "summary")
+        core_fields = (
+            ("doc_type", "issuer_name", "summary")
+            if is_tech_dossier
+            else ("doc_number", "issue_date", "doc_type", "issuer_name", "summary")
+        )
         for fname in core_fields:
             trace = result.field_traces.get(fname)
             if trace is None:
@@ -117,17 +178,27 @@ class DocumentCrossValidator:
             elif trace.review_status == ReviewStatus.NEEDS_REVIEW:
                 soft = True
 
-        # Optional fields like recipients_to/project/signer only force review if present & uncertain
-        for opt_fname in ("recipients_to", "signer_name", "project"):
+        # Optional fields only force review if present & uncertain
+        opt_fields = (
+            ("doc_number", "issue_date", "recipients_to", "signer_name", "project")
+            if is_tech_dossier
+            else ("recipients_to", "signer_name", "project")
+        )
+        for opt_fname in opt_fields:
             trace = result.field_traces.get(opt_fname)
             if trace is None:
                 continue
-            if trace.review_status == ReviewStatus.REVIEW_REQUIRED:
+            if trace.review_status == ReviewStatus.REVIEW_REQUIRED and (
+                not is_tech_dossier or bool(trace.current_value)
+            ):
                 blocking = True
             elif trace.review_status == ReviewStatus.NEEDS_REVIEW and trace.current_value:
                 soft = True
 
-        overall = self.scorer.compute_overall_confidence(result.field_traces)
+        overall = self.scorer.compute_overall_confidence(
+            result.field_traces,
+            optional_fields=_TECHNICAL_OPTIONAL_FIELDS if is_tech_dossier else frozenset(),
+        )
         result.overall_confidence = overall
         result.warning_codes = warnings
         result.review_status = self.scorer.classify_confidence(

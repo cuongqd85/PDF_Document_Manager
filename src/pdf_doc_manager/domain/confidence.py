@@ -122,13 +122,22 @@ class ConfidenceScorer:
     def compute_overall_confidence(
         self,
         traces: dict[str, FieldTrace],
+        *,
+        optional_fields: frozenset[str] = frozenset(),
     ) -> float:
-        """Compute weighted average confidence across core administrative fields."""
+        """Compute weighted average confidence across core administrative fields.
+
+        Fields listed in `optional_fields` are excluded from the denominator when empty
+        (e.g., `doc_number` / `issue_date` / `recipients_to` on technical dossiers like BCNCKT,
+        Thuyết minh, Bản tính, Bản vẽ, Dự toán that legitimately lack Decree-30 headers).
+        """
         weighted_sum = 0.0
         total_weight = 0.0
         for fname, weight in self.config.field_weights.items():
             trace = traces.get(fname)
             if trace is None:
+                continue
+            if fname in optional_fields and not (trace.current_value or "").strip():
                 continue
             weighted_sum += weight * max(0.0, min(1.0, trace.confidence_score))
             total_weight += weight

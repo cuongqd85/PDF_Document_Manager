@@ -34,7 +34,8 @@ _STOP_SUMMARY_RE = re.compile(
     r"(?:PH[ÓO]\s+)?GI[ÁA]M\s+Đ[ỐO]C\b|(?:PH[ÓO]\s+)?TR[ƯU][ỞO]NG\s+(?:BAN|PH[ÒO]NG)\b|"
     r"(?:PH[ÓO]\s+)?C[ỤU]C\s+TR[ƯU][ỞO]NG\b|B[ỘO]\s+TR[ƯU][ỞO]NG\b|TH[ỨU]\s+TR[ƯU][ỞO]NG\b|"
     r"(?:PH[ÓO]\s+)?CH[ÁA]NH\s+V[ĂA]N\s+PH[ÒO]NG\b|"
-    r"C[ỘO]NG\s+H[ÒO]A\s+X[ÃA]|Đ[ỘO]C\s+L[ẬA]P\s*[-–]|PH[ỤU]\s+L[ỤU]C\b|"
+    r"C[ỘO]NG\s+H[ÒO]A\s+X[ÃA]|Đ[ỘO]C\s+L[ẬA]P\s*[-–]|"
+    r"PH[ỤU]\s+L[ỤU]C(?:\s+(?:[IVX]+|\d+))?\s*$|"
     r"Dear\b|To\s*:|From\s*:|Cc\s*:|Attn\.?\s*:|Attention\s*:|Date\s*:|"
     r"Our\s+Ref|Your\s+Ref|Ref\.?\s*:|With\s+reference\s+to\b|We\s+refer\s+to\b|"
     r"Please\s+find\b|Pursuant\s+to\b|Sincerely\b|Yours\s+(?:faithfully|sincerely)\b)",
@@ -107,7 +108,9 @@ _CAP_ADMIN_OPENER_PATTERN = (
 _VALID_DOC_HEADING_PREFIX_RE = re.compile(
     r"^(?:V/v|Về\s+việc|Subject|Subj\.?|Re|QUYẾT\s+ĐỊNH|THÔNG\s+BÁO|TỜ\s+TRÌNH|"
     r"BÁO\s+CÁO|BIÊN\s+BẢN|KẾ\s+HOẠCH|HỢP\s+ĐỒNG|CÔNG\s+VĂN|CHỈ\s+THỊ|NGHỊ\s+QUYẾT|"
-    r"HƯỚNG\s+DẪN|GIẤY\s+MỜI|PHƯƠNG\s+ÁN|CHƯƠNG\s+TRÌNH)\b",
+    r"HƯỚNG\s+DẪN|GIẤY\s+MỜI|PHƯƠNG\s+ÁN|CHƯƠNG\s+TRÌNH|PHỤ\s+LỤC|THUYẾT\s+MINH|"
+    r"BẢN\s+TÍNH|BẢN\s+VẼ|DỰ\s+TOÁN|BẢNG\s+TIẾN\s+ĐỘ|CHỈ\s+DẪN\s+KỸ\s+THUẬT|"
+    r"HỒ\s+SƠ\s+THIẾT\s+KẾ|THIẾT\s+KẾ)\b",
     re.IGNORECASE,
 )
 _OCR_NOISE_BEFORE_ADMIN_VERB_RE = re.compile(
