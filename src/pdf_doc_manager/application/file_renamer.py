@@ -92,11 +92,27 @@ _LEGACY_UNOPTIMIZED_DESIGN_STEM_RE = re.compile(
     re.IGNORECASE,
 )
 _STANDARD_FILENAME_RE = re.compile(
-    rf"^(?:{_STANDARD_DATE_PREFIX_VALID}_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?)|"
+    rf"^(?:{_STANDARD_DATE_PREFIX_VALID}_[A-Za-z0-9\-\.]{{1,40}}_[A-Za-z0-9][A-Za-z0-9\-\. _]*\.(?:pdf|docx?)|"
     rf"{_STANDARD_DATE_PREFIX_VALID} (?:[A-Z]{{2,6}} )?\d{{1,6}}-[A-Z0-9\-\.]{{2,30}} [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?)|"
-    rf"(?:PLHD|HD)_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?)|"
-    rf"{_DESIGN_STAGE_PREFIXES_RE}_[A-Za-z0-9][A-Za-z0-9\-\.]*(?:_[A-Za-z0-9][A-Za-z0-9\-\.]*)*\.(?:pdf|docx?)|"
+    rf"(?:PLHD|HD)_[A-Za-z0-9\-\.]{{1,40}}_[A-Za-z0-9][A-Za-z0-9\-\. _]*\.(?:pdf|docx?)|"
+    rf"{_DESIGN_STAGE_PREFIXES_RE}_[A-Za-z0-9][A-Za-z0-9\-\. ]*(?:_[A-Za-z0-9][A-Za-z0-9\-\. ]*)*\.(?:pdf|docx?)|"
     rf"{_DESIGN_STAGE_PREFIXES_RE} [A-Za-z0-9][A-Za-z0-9\- ]+\.(?:pdf|docx?))$",
+)
+
+_APPRAISAL_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
+    {
+        "BAO CAO THAM DINH",
+        "BAO CAO KET QUA THAM DINH",
+        "THONG BAO THAM DINH",
+        "THONG BAO KET QUA THAM DINH",
+        "VAN BAN THAM DINH",
+    }
+)
+_APPRAISAL_SUMMARY_CUE_RE = re.compile(
+    r"^(?:BAO\s+CAO\s+(?:KET\s+QUA\s+)?THAM\s+DINH|"
+    r"THONG\s+BAO\s+(?:KET\s+QUA\s+)?THAM\s+DINH|"
+    r"VAN\s+BAN\s+THAM\s+DINH)\b",
+    re.IGNORECASE,
 )
 
 _DESIGN_DOSSIER_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
@@ -230,12 +246,39 @@ def is_survey_dossier_doc(
     return False
 
 
+def is_appraisal_doc(
+    doc_type: str | None = None,
+    summary: str | None = None,
+) -> bool:
+    """Return True for administrative appraisal reports/notices (Báo cáo / Thông báo kết quả thẩm định -> BCTD)."""
+    up_type = to_matching_upper(doc_type or "")
+    if up_type in _APPRAISAL_DOC_TYPE_UPPERS:
+        return True
+    if up_type in (
+        "",
+        "BAO CAO",
+        "THONG BAO",
+        "CONG VAN",
+        "BAO CAO NGHIEN CUU KHA THI",
+        "BAO CAO NGHIEN CUU TIEN KHA THI",
+        "BAO CAO KINH TE - KY THUAT",
+        "BAO CAO KINH TE KY THUAT",
+        "HO SO THIET KE",
+    ):
+        sum_up = to_matching_upper(summary or "")
+        if sum_up and _APPRAISAL_SUMMARY_CUE_RE.search(sum_up):
+            return True
+    return False
+
+
 def is_design_or_survey_dossier_doc(
     doc_type: str | None = None,
     summary: str | None = None,
     file_name: str | Path | None = None,
 ) -> bool:
     """Return True for design, survey, or feasibility dossiers (HSTKKT, TKBVTC, TKCS, BCKS, BCNCKT, BCKTKT)."""
+    if is_appraisal_doc(doc_type, summary):
+        return False
     up_type = to_matching_upper(doc_type or "")
     if up_type in _FEASIBILITY_DOSSIER_DOC_TYPE_UPPERS:
         return True
@@ -460,6 +503,11 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "KHAO SAT DIA HINH": "BCKS",
     "KHAO SAT THUY VAN": "BCKS",
     "NHIEM VU KHAO SAT": "BCKS",
+    "BAO CAO THAM DINH": "BCTD",
+    "BAO CAO KET QUA THAM DINH": "BCTD",
+    "THONG BAO THAM DINH": "BCTD",
+    "THONG BAO KET QUA THAM DINH": "BCTD",
+    "VAN BAN THAM DINH": "BCTD",
     "BAO CAO THAM TRA": "BCTT",
     "BIEN BAN": "BB",
     "BIEN BAN LAM VIEC": "BBLV",
@@ -526,6 +574,10 @@ _MULTI_DASH_RE = re.compile(r"-+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
 _ISSUER_SHORT_MAP: tuple[tuple[str, str], ...] = (
+    ("CUC QUAN LY DAU TU XAY DUNG", "CQLXD"),
+    ("CUC QUAN LY XAY DUNG VA CHAT LUONG CONG TRINH GIAO THONG", "CQLXD"),
+    ("CUC QUAN LY HOAT DONG XAY DUNG", "CQLHDXD"),
+    ("CUC GIAM DINH NHA NUOC", "CGDNN"),
     ("BAN QUAN LY DU AN DUONG SAT", "BQLDADS"),
     ("BAN QUAN LY DU AN", "BQLDA"),
     ("UY BAN NHAN DAN", "UBND"),
@@ -613,6 +665,9 @@ _STAKEHOLDER_BRAND_MAP: tuple[tuple[str, str], ...] = (
     ("UBND", "UBND"),
     ("BO XAY DUNG", "BXD"),
     ("BO GIAO THONG VAN TAI", "BGTVT"),
+    ("CUC QUAN LY DAU TU XAY DUNG", "CQLXD"),
+    ("CUC QUAN LY HOAT DONG XAY DUNG", "CQLHDXD"),
+    ("CUC GIAM DINH NHA NUOC", "CGDNN"),
     ("CUC DUONG SAT", "CDS"),
     ("KHO BAC NHA NUOC", "KBNN"),
     ("NGAN HANG", "NH"),
@@ -651,7 +706,7 @@ _MINUTES_WITH_PARTY_RE = re.compile(
 _PRESERVE_UPPER_ACRONYMS: frozenset[str] = frozenset(
     {
         "GPMB", "TKKT", "HSTKKT", "TKBVTC", "TKCS", "BPTC", "HSMT", "HSDT", "HSTK", "BCNCKT", "BCNCTKT", "BCKTKT",
-        "BCKS", "BCTT", "BQLDA", "BQLDADS", "CDKT",
+        "BCKS", "BCTT", "BCTD", "CQLXD", "CQLHDXD", "CGDNN", "BQLDA", "BQLDADS", "CDKT",
         "TVGS", "TVTK", "TVTT", "UBND", "HDND", "BXD", "BGTVT", "BTC", "KBNN", "CDS",
         "CDSVN", "VAT", "BIM", "CAD", "FIDIC", "RAMS", "SLA", "VPB", "BIDV",
         "VCB", "MB", "ACB", "TCB", "SHB", "TPB", "TEDI", "QD", "CV", "BB", "BBLV",
@@ -686,6 +741,10 @@ _DOC_TYPE_REDUNDANT_PREFIX_RE: dict[str, re.Pattern[str]] = {
     "BCNCTKT": re.compile(r"^(?:bao\s+cao\s+nghien\s+cuu\s+tien\s+kha\s+thi|bcnctkt)\s*[:\.\-]?\s*", re.IGNORECASE),
     "BCKTKT": re.compile(r"^(?:bao\s+cao\s+kinh\s+te\s*\-?\s*ky\s+thuat|bcktkt)\s*[:\.\-]?\s*", re.IGNORECASE),
     "BCKS": re.compile(r"^(?:bao\s+cao\s+khao\s+sat|bcks)\s*[:\.\-]?\s*", re.IGNORECASE),
+    "BCTD": re.compile(
+        r"^(?:bao\s+cao\s+ket\s+qua|thong\s+bao\s+ket\s+qua|bao\s+cao|thong\s+bao|van\s+ban)\s+(?=tham\s+dinh\b)",
+        re.IGNORECASE,
+    ),
     "BCTT": re.compile(r"^(?:bao\s+cao\s+tham\s+tra|bctt)\s*[:\.\-]?\s*", re.IGNORECASE),
 }
 _PROJECT_TAIL_STRIP_RE = re.compile(
@@ -1355,15 +1414,15 @@ def build_standardized_filename(
     eff_summary_sep = (
         summary_separator
         if summary_separator is not None
-        else (rename_config.summary_separator if rename_config is not None else "-")
+        else (rename_config.summary_separator if rename_config is not None else " ")
     )
     if eff_summary_sep not in SUPPORTED_RENAME_SEPARATORS:
-        eff_summary_sep = "-"
+        eff_summary_sep = " "
 
     eff_max_words = (
         max_summary_words
         if max_summary_words is not None
-        else (rename_config.max_summary_words if rename_config is not None else 8)
+        else (rename_config.max_summary_words if rename_config is not None else 10)
     )
     eff_max_len = (
         max_name_length
@@ -1410,6 +1469,56 @@ def build_standardized_filename(
         doc_type_slug = ""
 
     cap = max(45, int(eff_max_len or 120))
+
+    # Smart Appraisal Report / Notice (Báo cáo / Thông báo kết quả thẩm định -> BCTD) naming:
+    # Always KEEP date prefix + compact `{so}-BCTD-{co_quan}` (or `BCTD-{co_quan}` when unnumbered) + clean summary
+    # starting with `Tham dinh ...` (NEVER hijacked into BCNCKT/HSTK without date!).
+    if not eff_template and is_appraisal_doc(doc_type, summary):
+        appraisal_agency = _slug_issuer(issuer_name, omit_empty=True)
+        num_lead = ""
+        if doc_num_slug:
+            segs = [s for s in re.split(r"[\-/]+", doc_num_slug) if s]
+            if segs and re.fullmatch(r"\d{1,6}[A-Za-z]?", segs[0]):
+                num_lead = segs[0]
+                if not appraisal_agency:
+                    for cand_seg in segs[1:]:
+                        if cand_seg.upper() not in ("BCTD", "TBTD", "BC", "TB", "TD"):
+                            appraisal_agency = cand_seg.upper()
+                            break
+            elif not appraisal_agency:
+                for cand_seg in segs:
+                    if cand_seg.upper() not in ("BCTD", "TBTD", "BC", "TB", "TD"):
+                        appraisal_agency = cand_seg.upper()
+                        break
+
+        if num_lead and appraisal_agency:
+            bctd_tag = f"{num_lead}-BCTD-{appraisal_agency}"
+        elif appraisal_agency:
+            bctd_tag = f"BCTD-{appraisal_agency}"
+        elif num_lead:
+            bctd_tag = f"{num_lead}-BCTD"
+        else:
+            bctd_tag = "BCTD"
+
+        appraisal_summary = _slug_summary(
+            summary,
+            stem_fallback,
+            max_words=eff_max_words,
+            word_separator=eff_summary_sep,
+            doc_type_code="BCTD",
+        )
+        fixed_parts = [p for p in (date_slug, bctd_tag) if p]
+        if appraisal_summary:
+            fixed_len = sum(len(p) for p in fixed_parts) + len(fixed_parts) + len(ext)
+            avail_summary = max(12, cap - fixed_len)
+            if len(appraisal_summary) > avail_summary:
+                appraisal_summary = _trim_on_word_boundary(appraisal_summary, avail_summary) or "Tham dinh"
+            fixed_parts.append(appraisal_summary)
+        joined = eff_field_sep.join(fixed_parts) if fixed_parts else bctd_tag
+        if len(joined) + len(ext) > cap:
+            joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
+        candidate = f"{joined}{ext}"
+        return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
 
     # Smart Minutes (BBLV / BBNT / BBBG / BBKT / BBH / BB) naming when using default tokens:
     # Include date + specific code (BBLV/BBNT/...) + concise stakeholders (Ban-VPB-MienTrung, Ban-TVGS-Alpha) + topic (no redundant "Bien-ban-lam-viec").

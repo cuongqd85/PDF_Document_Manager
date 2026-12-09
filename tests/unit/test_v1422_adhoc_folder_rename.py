@@ -99,7 +99,7 @@ def test_adhoc_service_discover_extract_propose_rename_and_undo(
 
     # Tracked doc gets instant proposal from DB without needing AI
     db_item = next(it for it in items if it.db_doc_id == db_doc_id)
-    assert db_item.proposed_name == "260722_CV_2591-BQLDA-DA5_Tinh-hinh-GPMB-cau-vuot-song.pdf"
+    assert db_item.proposed_name == "260722_CV_2591-BQLDA-DA5_Tinh hinh GPMB cau vuot song.pdf"
 
     # Run stub AI Vision on the 2 untracked external files
     stub_ai = _StubVisionAiClient(
@@ -132,19 +132,19 @@ def test_adhoc_service_discover_extract_propose_rename_and_undo(
     svc.extract_and_propose_item(
         sub_item, rename_config=rcfg, ai_config=AiConfig(), use_ai=True, ai_client=stub_ai
     )
-    assert ext_item.proposed_name == "HSTKKT_QII-1_Cau-vuot-song.pdf"
-    assert sub_item.proposed_name == "BCKS_Dia-chat-cong-trinh-cau-duong-sat.pdf"
+    assert ext_item.proposed_name == "HSTKKT_QII-1_Cau vuot song.pdf"
+    assert sub_item.proposed_name == "BCKS_Dia chat cong trinh cau duong sat.pdf"
 
     # Execute renames on all 3 items
     renamed_pairs, skipped, errors = svc.execute_renames(items)
     assert errors == [] and skipped == 0 and len(renamed_pairs) == 3
-    assert (ext_root / "HSTKKT_QII-1_Cau-vuot-song.pdf").is_file()
-    assert (ext_root / "Sub" / "BCKS_Dia-chat-cong-trinh-cau-duong-sat.pdf").is_file()
-    assert (watched_dir / "260722_CV_2591-BQLDA-DA5_Tinh-hinh-GPMB-cau-vuot-song.pdf").is_file()
+    assert (ext_root / "HSTKKT_QII-1_Cau vuot song.pdf").is_file()
+    assert (ext_root / "Sub" / "BCKS_Dia chat cong trinh cau duong sat.pdf").is_file()
+    assert (watched_dir / "260722_CV_2591-BQLDA-DA5_Tinh hinh GPMB cau vuot song.pdf").is_file()
     # DB row for tracked doc is updated in sync!
     updated_db_doc = doc_repo.get_by_id(db_doc_id)
     assert updated_db_doc is not None
-    assert updated_db_doc.file_name == "260722_CV_2591-BQLDA-DA5_Tinh-hinh-GPMB-cau-vuot-song.pdf"
+    assert updated_db_doc.file_name == "260722_CV_2591-BQLDA-DA5_Tinh hinh GPMB cau vuot song.pdf"
 
     # Undo restores ALL 3 files (both external and tracked DB) back to original names
     restored, undo_errors = svc.undo_renames(renamed_pairs)
@@ -176,7 +176,7 @@ def test_adhoc_rename_dialog_and_rename_view_button(
     loaded = dlg.load_folder(ad_dir, recursive=False)
     assert loaded == 1
     assert dlg.tbl_files.rowCount() == 1
-    assert dlg.tbl_files.item(0, dlg.COL_TARGET).text() == "HSTK_QII-4_Tuong-chan.pdf"
+    assert dlg.tbl_files.item(0, dlg.COL_TARGET).text() == "HSTK_QII-4_Tuong chan.pdf"
 
     # User edits target filename directly in the table
     dlg.tbl_files.item(0, dlg.COL_TARGET).setText("HSTKKT_QII-4_Tuong-chan-dau-cau.pdf")

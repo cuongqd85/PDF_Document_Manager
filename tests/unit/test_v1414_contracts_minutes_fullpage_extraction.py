@@ -120,7 +120,7 @@ def test_plhd_and_contract_smart_naming_and_legacy_0000_00_00_flag() -> None:
     assert plhd_name.startswith("PLHD_1508-SH-MP_SongHong-MinhPhat_")
     assert "0000-00-00" not in plhd_name
     assert "260815" not in plhd_name
-    assert "Dieu-chinh-noi-dung-Hop-dong-mua-ban" in plhd_name
+    assert "Dieu chinh noi dung Hop dong mua ban" in plhd_name
     assert is_standardized_filename(plhd_name) is True
 
     # Even if issuer_name is empty, extract parties from summary "giữa ... và ..."
@@ -143,7 +143,7 @@ def test_plhd_and_contract_smart_naming_and_legacy_0000_00_00_flag() -> None:
         doc_number=None,
         summary="Làm việc kiểm tra hiện trường gói thầu số 02",
     )
-    assert bb_name.startswith("260822_BBLV_Kiem-tra-hien-truong")
+    assert bb_name.startswith("260822_BBLV_Kiem tra hien truong")
     assert is_standardized_filename(bb_name) is True
 
     assert is_contract_or_minutes_doc("Phụ lục hợp đồng", "abc.pdf") is True

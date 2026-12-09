@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v1.4.25."""
+"""Application-wide constants for PDF Document Manager v1.4.26."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "1.4.25"
+APP_VERSION = "1.4.26"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -260,6 +260,7 @@ ENGINEERING_DOC_TYPES: tuple[tuple[str, str, str], ...] = (
     ("HSMT", "Hồ sơ mời thầu", "Đấu thầu"),
     ("HSDT", "Hồ sơ dự thầu", "Đấu thầu"),
     ("BCKS", "Báo cáo khảo sát", "Khảo sát"),
+    ("BCTD", "Báo cáo thẩm định", "Thẩm tra/Thẩm định"),
     ("BCTT", "Báo cáo thẩm tra", "Thẩm tra/Thẩm định"),
     ("BBNT", "Biên bản nghiệm thu", "Chất lượng/Nghiệm thu"),
     ("CC", "Chứng chỉ / CO-CQ", "Chất lượng/Nghiệm thu"),
@@ -317,8 +318,8 @@ RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
         "label": "Phương án A — Gọn chuẩn Ban QLDA (Khuyên dùng)",
         "date_format": RENAME_DATE_FMT_YYMMDD,
         "field_separator": "_",
-        "summary_separator": "-",
-        "max_summary_words": 8,
+        "summary_separator": " ",
+        "max_summary_words": 10,
         "dedupe_doc_type": True,
         "omit_empty_placeholders": True,
         "tokens": [
@@ -334,7 +335,7 @@ RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
         "date_format": RENAME_DATE_FMT_YYMMDD,
         "field_separator": " ",
         "summary_separator": " ",
-        "max_summary_words": 8,
+        "max_summary_words": 10,
         "dedupe_doc_type": True,
         "omit_empty_placeholders": True,
         "tokens": [
@@ -349,8 +350,8 @@ RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
         "label": "Phương án C — Kèm Cơ quan ban hành",
         "date_format": RENAME_DATE_FMT_YYMMDD,
         "field_separator": "_",
-        "summary_separator": "-",
-        "max_summary_words": 7,
+        "summary_separator": " ",
+        "max_summary_words": 9,
         "dedupe_doc_type": True,
         "omit_empty_placeholders": True,
         "tokens": [
@@ -365,8 +366,8 @@ RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
         "label": "ISO gọn 8 số (YYYYMMDD)",
         "date_format": RENAME_DATE_FMT_YYYYMMDD,
         "field_separator": "_",
-        "summary_separator": "-",
-        "max_summary_words": 8,
+        "summary_separator": " ",
+        "max_summary_words": 10,
         "dedupe_doc_type": True,
         "omit_empty_placeholders": True,
         "tokens": [

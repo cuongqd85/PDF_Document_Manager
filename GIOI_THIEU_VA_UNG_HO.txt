@@ -1,5 +1,5 @@
 ======================================================================
-PDF DOCUMENT MANAGER v1.4.25 (SLIM PORTABLE) — GIỚI THIỆU & ỦNG HỘ TÁC GIẢ
+PDF DOCUMENT MANAGER v1.4.26 (SLIM PORTABLE) — GIỚI THIỆU & ỦNG HỘ TÁC GIẢ
 Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.
 ======================================================================
 
@@ -8,7 +8,7 @@ Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved.
    - An toàn tuyệt đối với file gốc & API Key: phần mềm luôn mở PDF ở chế độ chỉ đọc (read-only), mặc định tắt đổi tên tự động, toàn bộ API Key cá nhân được mã hóa Windows DPAPI cục bộ ngay trên máy (`portable_data\config.json` bản phát hành luôn trống sạch), hỗ trợ xuất/nhập cấu hình `.pdmcfg` bằng Master Password khi chuyển USB qua lại giữa nhiều máy, và có chế độ **Hồ sơ Mật / Nội bộ** chặn cứng kết nối Internet.
 
 2. HƯỚNG DẪN CHẠY NHANH BẢN PORTABLE:
-   - Bước 1: Giải nén toàn bộ gói `PDF_Document_Manager_v1.4.25_Portable.zip` vào một thư mục trên máy Windows 10/11 (64-bit).
+   - Bước 1: Giải nén toàn bộ gói `PDF_Document_Manager_v1.4.26_Portable.zip` vào một thư mục trên máy Windows 10/11 (64-bit).
    - Bước 2: Chạy trực tiếp `PDFDocumentManager.exe` (không cần cài Python hay Tesseract rời).
    - Bước 3: Chọn tab "THƯ MỤC QUÉT" để thêm thư mục (hoặc gộp nhiều thư mục Local & Google Drive vào cùng 1 Dự án) và bắt đầu quét/trích xuất.
    - Bước 4 (Quét AI ngay không cần Key hoặc tự nhập Key riêng): Khi chưa nhập API Key cá nhân hoặc chưa cài Ollama cục bộ, hộp thoại xác nhận một lần cho phép bật **Free Vision Proxy** (tối đa 50 lượt/ngày theo bản cài, 300 lượt/ngày theo IP văn phòng; không dùng cho tài liệu Mật). Khi muốn dùng hạn mức riêng lớn hơn (1.000+ lượt/ngày), vào "CÀI ĐẶT" -> mở Google AI Studio / Groq / OpenRouter / Mistral -> dán hàng loạt Key từ Clipboard (mặc định `gemini-flash-lite-latest`, tự dò & dự phòng `gemini-3.8-flash-lite`, `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`, `gemma-3-27b-it`, Groq `qwen/qwen3.8-27b`, OpenRouter `openrouter/free`, Mistral và Ollama Local). Nếu mất mạng, hệ thống xếp hàng đợi Chờ AI thông minh và tự xử lý bù khi có mạng.

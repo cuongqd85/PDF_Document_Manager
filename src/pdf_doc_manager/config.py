@@ -553,18 +553,19 @@ class AutoRenameConfig:
 
     enabled: bool = False
     mode: str = RENAME_MODE_OFF
-    max_summary_words: int = 8
+    max_summary_words: int = 10
     max_name_length: int = 120
     tokens: list[str] = field(default_factory=lambda: list(DEFAULT_RENAME_TOKENS))
     date_format: str = RENAME_DATE_FMT_YYMMDD
     field_separator: str = "_"
-    summary_separator: str = "-"
+    summary_separator: str = " "
     dedupe_doc_type: bool = True
     omit_empty_placeholders: bool = True
     custom_template: str = ""
     save_mode: str = SAVE_MODE_IN_PLACE
     archive_action: str = "COPY"  # "COPY" or "MOVE"
     target_dir: str | None = None
+    naming_schema_version: int = 2
 
     def __post_init__(self) -> None:
         norm_mode = (self.mode or "").strip().upper()
@@ -574,7 +575,7 @@ class AutoRenameConfig:
             norm_mode = RENAME_MODE_AUTO
         self.mode = norm_mode
         self.enabled = self.mode == RENAME_MODE_AUTO
-        self.max_summary_words = max(3, min(25, int(self.max_summary_words or 8)))
+        self.max_summary_words = max(3, min(25, int(self.max_summary_words or 10)))
         self.max_name_length = max(45, min(200, int(self.max_name_length or 120)))
         cleaned_tokens = [
             t for t in (self.tokens or list(DEFAULT_RENAME_TOKENS)) if t in ALL_RENAME_TOKENS
@@ -584,8 +585,9 @@ class AutoRenameConfig:
         self.date_format = df if df in SUPPORTED_RENAME_DATE_FORMATS else RENAME_DATE_FMT_YYMMDD
         fsep = self.field_separator if self.field_separator in SUPPORTED_RENAME_SEPARATORS else "_"
         self.field_separator = fsep
-        ssep = self.summary_separator if self.summary_separator in SUPPORTED_RENAME_SEPARATORS else "-"
+        ssep = self.summary_separator if self.summary_separator in SUPPORTED_RENAME_SEPARATORS else " "
         self.summary_separator = ssep
+        self.naming_schema_version = max(1, int(self.naming_schema_version or 2))
         self.dedupe_doc_type = bool(self.dedupe_doc_type)
         self.omit_empty_placeholders = bool(self.omit_empty_placeholders)
         self.custom_template = str(self.custom_template or "").strip()
@@ -1160,12 +1162,25 @@ class AppConfig:
             else:
                 raw_mode = RENAME_MODE_AUTO if raw_enabled else RENAME_MODE_OFF
             raw_tokens = r_raw.get("tokens", self.auto_rename.tokens)
+            raw_schema_ver = int(r_raw.get("naming_schema_version", 1) or 1)
+            raw_ssep = str(r_raw.get("summary_separator", self.auto_rename.summary_separator))
+            raw_max_words = int(
+                r_raw.get("max_summary_words", self.auto_rename.max_summary_words)
+            )
+            raw_custom_tpl = str(
+                r_raw.get("custom_template", self.auto_rename.custom_template) or ""
+            )
+            # v1.4.26 one-time upgrade: migrate legacy default hyphen summary separator ("-") -> space (" ")
+            # for searchable Vietnamese filenames while respecting any future explicit user choice.
+            if raw_schema_ver < 2 and not raw_custom_tpl.strip():
+                if raw_ssep == "-":
+                    raw_ssep = " "
+                if raw_max_words == 8:
+                    raw_max_words = 10
             self.auto_rename = AutoRenameConfig(
                 enabled=raw_enabled,
                 mode=raw_mode,
-                max_summary_words=int(
-                    r_raw.get("max_summary_words", self.auto_rename.max_summary_words)
-                ),
+                max_summary_words=raw_max_words,
                 max_name_length=int(
                     r_raw.get("max_name_length", self.auto_rename.max_name_length)
                 ),
@@ -1176,9 +1191,7 @@ class AppConfig:
                 field_separator=str(
                     r_raw.get("field_separator", self.auto_rename.field_separator)
                 ),
-                summary_separator=str(
-                    r_raw.get("summary_separator", self.auto_rename.summary_separator)
-                ),
+                summary_separator=raw_ssep,
                 dedupe_doc_type=bool(
                     r_raw.get("dedupe_doc_type", self.auto_rename.dedupe_doc_type)
                 ),
@@ -1188,12 +1201,11 @@ class AppConfig:
                         self.auto_rename.omit_empty_placeholders,
                     )
                 ),
-                custom_template=str(
-                    r_raw.get("custom_template", self.auto_rename.custom_template) or ""
-                ),
+                custom_template=raw_custom_tpl,
                 save_mode=str(r_raw.get("save_mode", self.auto_rename.save_mode) or SAVE_MODE_IN_PLACE),
                 archive_action=str(r_raw.get("archive_action", self.auto_rename.archive_action) or "COPY"),
                 target_dir=(str(r_raw["target_dir"]) if r_raw.get("target_dir") else None),
+                naming_schema_version=2,
             )
         if isinstance(raw.get("smart_filing"), dict):
             sf_raw = raw["smart_filing"]

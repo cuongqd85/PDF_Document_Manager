@@ -124,7 +124,7 @@ def test_strip_standard_prefix_prevents_no_date_prefix_duplication() -> None:
         summary=None,
         rename_config=cfg,
     )
-    assert cleaned_vb == "VB_885-GN-dot-3.pdf"
+    assert cleaned_vb == "VB_885 GN dot 3.pdf"
 
     cleaned_custom = build_standardized_filename(
         "PVB_PVB-PVB-10-PTKTTC.pdf",
@@ -134,7 +134,7 @@ def test_strip_standard_prefix_prevents_no_date_prefix_duplication() -> None:
         summary=None,
         rename_config=cfg,
     )
-    assert cleaned_custom == "PVB_10-PTKTTC.pdf"
+    assert cleaned_custom == "PVB_10 PTKTTC.pdf"
 
     # 3. Date-prefixed stem keeps different code that belongs to summary (e.g. `BC` inside a `CV`)
     assert _strip_standard_prefix("2026-11-20_CV_BC_thang_5", doc_type_code="CV") == "BC_thang_5"

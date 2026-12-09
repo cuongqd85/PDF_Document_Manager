@@ -191,7 +191,7 @@ def test_v130_file_renamer_preserves_original_by_default_and_formats_cleanly_whe
         doc_number="429/QĐ-BQLDAĐS",
         summary="V/v phê duyệt kế hoạch lựa chọn nhà thầu cầu Cẩm Lý",
     )
-    assert std_name == "241105_429-QD-BQLDADS_Phe-duyet-ke-hoach-lua-chon-nha-thau.pdf"
+    assert std_name == "241105_429-QD-BQLDADS_Phe duyet ke hoach lua chon nha thau cau Cam.pdf"
 
     src = tmp_path / "original_contract.pdf"
     src.write_bytes(b"%PDF-1.4 dummy")
@@ -213,14 +213,14 @@ def test_v130_file_renamer_preserves_original_by_default_and_formats_cleanly_whe
     enabled_cfg = AutoRenameConfig(enabled=True)
     moved = rename_or_move_document(src, res, rename_config=enabled_cfg, target_dir=dest_dir)
     assert moved.parent == dest_dir
-    assert moved.name == "250310_18-HD-BXD_Thi-cong-cau-duong-sat-Cam-Ly.pdf"
+    assert moved.name == "250310_18-HD-BXD_Thi cong cau duong sat Cam Ly.pdf"
     assert moved.exists() and not src.exists()
 
     # Second identical file gets _1 suffix instead of overwriting
     src2 = tmp_path / "dup.pdf"
     src2.write_bytes(b"%PDF-1.4 second")
     moved2 = rename_or_move_document(src2, res, rename_config=enabled_cfg, target_dir=dest_dir)
-    assert moved2.name == "250310_18-HD-BXD_Thi-cong-cau-duong-sat-Cam-Ly_1.pdf"
+    assert moved2.name == "250310_18-HD-BXD_Thi cong cau duong sat Cam Ly_1.pdf"
     assert moved.exists() and moved2.exists()
 
 

@@ -34,7 +34,7 @@ def test_option_a_compact_naming_defaults() -> None:
         doc_number="2591/BQLDA-DA5",
         summary="V/v tình hình GPMB bồi thường hỗ trợ tái định cư cầu Sông Hồng giai đoạn 1",
     )
-    assert cv_name == "260722_CV_2591-BQLDA-DA5_Tinh-hinh-GPMB-boi-thuong-ho-tro-tai.pdf"
+    assert cv_name == "260722_CV_2591-BQLDA-DA5_Tinh hinh GPMB boi thuong ho tro tai dinh cu.pdf"
     assert is_standardized_filename(cv_name) is True
 
     # 2. Quyết định (QD already inside 125-QD-UBND -> dedupe drops leading QD_)
@@ -45,7 +45,7 @@ def test_option_a_compact_naming_defaults() -> None:
         doc_number="125/QĐ-UBND",
         summary="Phê duyệt hồ sơ thiết kế bản vẽ thi công gói thầu XL-01",
     )
-    assert qd_name == "260518_125-QD-UBND_Phe-duyet-ho-so-thiet-ke-ban-ve.pdf"
+    assert qd_name == "260518_125-QD-UBND_Phe duyet ho so thiet ke ban ve thi cong.pdf"
     assert "_QD_125-QD-" not in qd_name
     assert is_standardized_filename(qd_name) is True
 
@@ -57,7 +57,7 @@ def test_option_a_compact_naming_defaults() -> None:
         doc_number=None,
         summary="Bảng tiến độ thi công tổng thể cầu Sông Hồng",
     )
-    assert sched_name == "260102_BTD_Bang-tien-do-thi-cong-tong-the-cau.pdf"
+    assert sched_name == "260102_BTD_Bang tien do thi cong tong the cau Song Hong.pdf"
     assert "KhongSo" not in sched_name
     assert is_standardized_filename(sched_name) is True
 
@@ -69,7 +69,7 @@ def test_option_a_compact_naming_defaults() -> None:
         doc_number=None,
         summary="Thuyết minh thiết kế kỹ thuật cầu mẫu",
     )
-    assert no_date == "HSTKKT_Thuyet-minh-cau-mau.pdf"
+    assert no_date == "HSTKKT_Thuyet minh cau mau.pdf"
     assert "0000" not in no_date and "KhongSo" not in no_date
     assert is_standardized_filename(no_date) is True
 

@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.25.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.26.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.25"
-RELEASE_TITLE = "PDF Document Manager v1.4.25 (Tự động gắn menu chuột phải Windows Explorer cho cả bản Portable & Setup, hỗ trợ chọn nhiều file PDF)"
+TAG_NAME = "v1.4.26"
+RELEASE_TITLE = "PDF Document Manager v1.4.26 (Chuẩn đặt tên Văn bản Thẩm định BCTD-CQLXD giữ ngày tháng & Dùng khoảng trắng thay dấu gạch nối trong trích yếu)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,20 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.24` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.25` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.25 (Tự động gắn menu chuột phải Windows Explorer cho cả bản Portable & Setup, hỗ trợ chọn nhiều file PDF)\n\n"
-        "**Mới trong v1.4.25:**\n"
+        "## PDF Document Manager v1.4.26 (Chuẩn đặt tên Văn bản Thẩm định BCTD-CQLXD giữ ngày tháng & Dùng khoảng trắng thay dấu gạch nối trong trích yếu)\n\n"
+        "**Mới trong v1.4.26:**\n"
+        "- **Chuẩn hóa đặt tên Báo cáo / Thông báo kết quả thẩm định (`BCTD-CQLXD`) — giữ đầy đủ ngày tháng năm & không còn bị nhận nhầm sang `BCNCKT`:**\n"
+        "  - Khắc phục triệt để lỗi văn bản **`BÁO CÁO KẾT QUẢ THẨM ĐỊNH`** / **`THÔNG BÁO KẾT QUẢ THẨM ĐỊNH`** (dù nội dung thẩm định là *Báo cáo nghiên cứu khả thi* hay *Thiết kế kỹ thuật*) bị đẩy nhầm sang nhóm hồ sơ `BCNCKT` mất ngày tháng.\n"
+        "  - Tự động đặt tên giữ ngày ở tiền tố + mã `BCTD-<Cơ quan>` (VD `240426_43-BCTD-CQLXD_Tham dinh Bao cao nghien cuu kha thi Du an.pdf` hoặc `240426_BCTD-CQLXD_Tham dinh Bao cao nghien cuu kha thi Du an.pdf` khi không số), hỗ trợ nhận diện tự động `CQLXD` (*Cục Quản lý đầu tư xây dựng*), `CQLHDXD`, `CGDNN`, `SXD`, `BXD`, `BGTVT`, `SGTVT`...\n"
+        "- **Chuyển toàn bộ dấu gạch nối `-` giữa các từ trong phần Trích yếu sang khoảng trắng ` ` để dễ đọc & tìm kiếm tức thì trên Windows Explorer:**\n"
+        "  - VD: `240426_491-QD-BGTVT_Phe-duyet-Du-an-cau-duong-sat-Cam.pdf` → **`240426_491-QD-BGTVT_Phe duyet Du an cau duong sat Cam Ly.pdf`**; `HSTKKT_QII-1_Cau vuot song.pdf`; `BCKS_Dia chat cong trinh cau Cam Ly.pdf`.\n"
+        "  - Tăng số từ trích yếu mặc định từ `8` → **`10`** để không bị cắt lửng tên địa danh (như `Cam Ly`, `tai dinh cu`), đồng thời tự động nâng cấp 1 lần cho tệp `config.json` hiện có của bản Portable (và vẫn tôn trọng lựa chọn nếu người dùng tự chỉnh lại sau này).\n\n"
+        "**Từ v1.4.25:**\n"
         "- **Tự động gắn & tự cập nhật menu chuột phải Windows Explorer ngay khi mở bản Portable (không cần cài `Setup.exe`, không cần quyền Admin):**\n"
         "  - Ngay khi khởi chạy `PDFDocumentManager.exe` bản Portable hoặc Setup, phần mềm tự đăng ký/cập nhật menu chuột phải HKCU trỏ đúng vị trí `.exe` hiện tại và gọi `SHChangeNotify` để Windows Explorer hiển thị **tức thì** (nếu người dùng chủ động bấm Gỡ trong Cài đặt thì phần mềm ghi nhớ và không tự gắn lại).\n"
         "- **Khắc phục hiển thị khi bôi đen nhiều file PDF cùng lúc trên Windows 10/11 (kể cả khi đặt Microsoft Edge mở PDF mặc định):**\n"
@@ -552,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Auto-sync Windows Explorer right-click menu on Portable/Setup startup + MultiSelectModel=Document + SHChangeNotify",
+            "message": f"Release {TAG_NAME}: Add BCTD-CQLXD appraisal naming (keeping date prefix) and switch default summary separator to spaces for Windows searchability",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

@@ -306,7 +306,7 @@ class CustomNamingBuilderDialog(QDialog):
             tokens=list(self._tokens),
             date_format=str(self.cmb_date_format.currentData() or RENAME_DATE_FMT_YYMMDD),
             field_separator=str(self.cmb_field_sep.currentData() or "_"),
-            summary_separator=str(self.cmb_summary_sep.currentData() or "-"),
+            summary_separator=str(self.cmb_summary_sep.currentData() or " "),
             max_summary_words=int(self.spn_max_words.value()),
             max_name_length=int(self.spn_max_len.value()),
             dedupe_doc_type=self.chk_dedupe_type.isChecked(),

@@ -49,7 +49,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number="24-HECO-045-H.C",
         summary="Hồ sơ thiết kế bước thiết kế kỹ thuật - Quyển I: Thuyết minh chung",
     )
-    assert n_qi == "HSTKKT_QI_Thuyet-minh-chung.pdf"
+    assert n_qi == "HSTKKT_QI_Thuyet minh chung.pdf"
     assert is_standardized_filename(n_qi) is True
 
     # 2. HSTKKT Quyển II.1: Cầu vượt sông (re-standardizing from legacy dated file)
@@ -60,7 +60,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number="HECO-045-H.C",
         summary="Quyển II.1: Bản vẽ thiết kế cầu vượt sông (Bước Thiết kế kỹ thuật)",
     )
-    assert n_qii1 == "HSTKKT_QII-1_Cau-vuot-song.pdf"
+    assert n_qii1 == "HSTKKT_QII-1_Cau vuot song.pdf"
     assert is_standardized_filename(n_qii1) is True
 
     # 3. TKBVTC Tập II + Quyển II.2 -> deduplicates Tap II into QII-2 + Cầu đường sắt
@@ -71,7 +71,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number="24-THCO-045-HC",
         summary="Tập II: Bản vẽ thiết kế - Quyển II.2: Bản vẽ thiết kế cầu đường sắt",
     )
-    assert n_qii2 == "TKBVTC_QII-2_Cau-duong-sat.pdf"
+    assert n_qii2 == "TKBVTC_QII-2_Cau duong sat.pdf"
     assert is_standardized_filename(n_qii2) is True
 
     # 4. Drawing (doc_type="Bản vẽ") belonging to TKBVTC volume II.6 -> unified under TKBVTC_QII-6
@@ -82,7 +82,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number="24-HECO-045-HC",
         summary="Quyển II.6: Bản vẽ thiết kế đường đầu cầu (Bước TKBVTC)",
     )
-    assert n_bv == "TKBVTC_QII-6_Duong-dau-cau.pdf"
+    assert n_bv == "TKBVTC_QII-6_Duong dau cau.pdf"
     assert is_standardized_filename(n_bv) is True
 
     # 5. Chỉ dẫn kỹ thuật under HSTKKT & TKBVTC
@@ -93,7 +93,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number=None,
         summary="Chỉ dẫn kỹ thuật - Bước Thiết kế kỹ thuật",
     )
-    assert n_cdkt_kt == "HSTKKT_Chi-dan-ky-thuat.pdf"
+    assert n_cdkt_kt == "HSTKKT_Chi dan ky thuat.pdf"
     assert is_standardized_filename(n_cdkt_kt) is True
 
     n_cdkt_bvtc = build_standardized_filename(
@@ -103,7 +103,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number="24-HECO-045-H.C",
         summary="Quyển III: Chỉ dẫn kỹ thuật cầu đường sắt (Thiết kế bản vẽ thi công)",
     )
-    assert n_cdkt_bvtc == "TKBVTC_QIII_Chi-dan-ky-thuat-cau-duong-sat.pdf"
+    assert n_cdkt_bvtc == "TKBVTC_QIII_Chi dan ky thuat cau duong sat.pdf"
     assert is_standardized_filename(n_cdkt_bvtc) is True
 
     # 6. Bảng tính / Bản tính under HSTKKT & TKBVTC
@@ -114,7 +114,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number=None,
         summary="Bảng tính kết cấu cầu vượt sông (Bước TKKT)",
     )
-    assert n_bt_kt == "HSTKKT_Bang-tinh-ket-cau-cau-vuot-song.pdf"
+    assert n_bt_kt == "HSTKKT_Bang tinh ket cau cau vuot song.pdf"
     assert is_standardized_filename(n_bt_kt) is True
 
     n_bt_bvtc = build_standardized_filename(
@@ -124,7 +124,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number=None,
         summary="Quyển IV: Bảng tính kết cấu cầu đường sắt (TKBVTC)",
     )
-    assert n_bt_bvtc == "TKBVTC_QIV_Bang-tinh-ket-cau-cau-duong-sat.pdf"
+    assert n_bt_bvtc == "TKBVTC_QIV_Bang tinh ket cau cau duong sat.pdf"
     assert is_standardized_filename(n_bt_bvtc) is True
 
     # 7. Tập I without Quyển
@@ -135,7 +135,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         doc_number=None,
         summary="Tập I: Thuyết minh chung",
     )
-    assert n_tapi == "HSTKKT_Tap-I_Thuyet-minh-chung.pdf"
+    assert n_tapi == "HSTKKT_Tap-I_Thuyet minh chung.pdf"
     assert is_standardized_filename(n_tapi) is True
 
     # 8. Even with legacy_iso preset (omit_empty_placeholders=False), design dossiers NEVER emit date or KhongSo
@@ -152,7 +152,7 @@ def test_design_dossier_naming_omits_date_khongso_and_consultant_code() -> None:
         summary="Hồ sơ thiết kế bước thiết kế kỹ thuật - Quyển I: Cầu vượt sông",
         rename_config=legacy_cfg,
     )
-    assert n_legacy_cfg == "HSTKKT_QI_Cau-vuot-song.pdf"
+    assert n_legacy_cfg == "HSTKKT_QI_Cau vuot song.pdf"
     assert "KhongSo" not in n_legacy_cfg
     assert "2024" not in n_legacy_cfg
 
@@ -179,7 +179,7 @@ def test_legacy_screenshot_filenames_fallback_cleanup_and_restandardize_detectio
         doc_number="24-HECO-045-H.C",
         summary=None,
     )
-    assert n_fb1 == "HSTK_QII-4_Tuong-chan.pdf"
+    assert n_fb1 == "HSTK_QII-4_Tuong chan.pdf"
     assert is_standardized_filename(n_fb1) is True
 
     n_fb2 = build_standardized_filename(
@@ -189,7 +189,7 @@ def test_legacy_screenshot_filenames_fallback_cleanup_and_restandardize_detectio
         doc_number="HECO-045-H.C",
         summary=None,
     )
-    assert n_fb2 == "HSTK_QII-5_Dien-chieu-sang.pdf"
+    assert n_fb2 == "HSTK_QII-5_Dien chieu sang.pdf"
     assert is_standardized_filename(n_fb2) is True
 
     # Legacy PLHD with leaked PVB-KhongSo in stem strips PVB and KhongSo cleanly
@@ -276,12 +276,12 @@ def test_ai_reconciliation_archive_routing_and_undated_design_recommendations(
     doc = doc_repo.get_by_id(doc_id)
     assert doc is not None
     _headline, proposal = describe_document_for_notification(doc)
-    assert proposal == "HSTKKT_QI_Thuyet-minh-chung.pdf"
+    assert proposal == "HSTKKT_QI_Thuyet minh chung.pdf"
 
     doc_svc = DocumentService(initialized_db)
     recs = doc_svc.build_rename_recommendations([doc_id])
     assert len(recs) == 1
-    assert recs[0].new_name == "HSTKKT_QI_Thuyet-minh-chung.pdf"
+    assert recs[0].new_name == "HSTKKT_QI_Thuyet minh chung.pdf"
 
 
 def test_rename_view_quick_select_design_dossiers_and_builder_preview(
@@ -294,7 +294,7 @@ def test_rename_view_quick_select_design_dossiers_and_builder_preview(
 
     # Builder dialog 4-sample preview shows optimized HSTKKT naming
     dlg = CustomNamingBuilderDialog(AutoRenameConfig())
-    assert "HSTKKT_QII-1_Cau-vuot-song.pdf" in dlg.lbl_preview.text()
+    assert "HSTKKT_QII-1_Cau vuot song.pdf" in dlg.lbl_preview.text()
     dlg.close()
 
     folder_repo = FolderRepository(initialized_db)
@@ -380,7 +380,7 @@ def test_survey_and_feasibility_dossiers_omit_date_and_screenshot2_patterns() ->
         doc_number="24-HECO-045-H.C",
         summary="Báo cáo khảo sát địa chất công trình cầu Cẩm Lý (Bước Thiết kế kỹ thuật)",
     )
-    assert ks_name == "BCKS_Dia-chat-cong-trinh-cau-Cam-Ly.pdf"
+    assert ks_name == "BCKS_Dia chat cong trinh cau Cam Ly.pdf"
     assert "240422" not in ks_name and "2024" not in ks_name and "HECO" not in ks_name
     assert is_standardized_filename(ks_name) is True
     assert is_survey_dossier_doc("Báo cáo khảo sát", None, None) is True
@@ -393,7 +393,7 @@ def test_survey_and_feasibility_dossiers_omit_date_and_screenshot2_patterns() ->
         doc_number=None,
         summary="Tập I: Khảo sát địa hình cầu vượt sông",
     )
-    assert ks_vol == "BCKS_Tap-I_Khao-sat-dia-hinh-cau-vuot-song.pdf"
+    assert ks_vol == "BCKS_Tap-I_Khao sat dia hinh cau vuot song.pdf"
     assert is_standardized_filename(ks_vol) is True
 
     # 2. BCNCKT omits date prefix & consultant code while preserving Phu-luc wording
@@ -404,7 +404,7 @@ def test_survey_and_feasibility_dossiers_omit_date_and_screenshot2_patterns() ->
         doc_number="24-HECO-045-H.C",
         summary="Phụ lục 1: Bản tính kết cấu cầu Sông Hồng",
     )
-    assert fs_name.startswith("BCNCKT_Phu-luc-1-Ban-tinh-ket-cau")
+    assert fs_name.startswith("BCNCKT_Phu luc 1 Ban tinh ket cau")
     assert "240422" not in fs_name and "HECO" not in fs_name
     assert is_standardized_filename(fs_name) is True
 
@@ -429,7 +429,7 @@ def test_survey_and_feasibility_dossiers_omit_date_and_screenshot2_patterns() ->
         doc_number="CTTH01-16",
         summary=None,
     )
-    assert n_ctth == "HSTK_QII-5_Dien-chieu-sang.pdf"
+    assert n_ctth == "HSTK_QII-5_Dien chieu sang.pdf"
     assert "CTTH" not in n_ctth
 
     n_tkkt = build_standardized_filename(
@@ -439,7 +439,7 @@ def test_survey_and_feasibility_dossiers_omit_date_and_screenshot2_patterns() ->
         doc_number=None,
         summary=None,
     )
-    assert n_tkkt == "HSTKKT_Thiet-ke-cong-hop.pdf"
+    assert n_tkkt == "HSTKKT_Thiet ke cong hop.pdf"
     assert is_standardized_filename(n_tkkt) is True
 
     n_hsdt_roman = build_standardized_filename(
@@ -449,7 +449,7 @@ def test_survey_and_feasibility_dossiers_omit_date_and_screenshot2_patterns() ->
         doc_number=None,
         summary=None,
     )
-    assert "Tap-VIII-" in n_hsdt_roman
+    assert "Tap VIII " in n_hsdt_roman
 
 
 def test_rename_succeeds_for_over_260_char_source_path_and_recovers_stale_db_path(
@@ -537,7 +537,7 @@ def test_rename_succeeds_for_over_260_char_source_path_and_recovers_stale_db_pat
 
     updated = doc_repo.get_by_id(doc_id)
     assert updated is not None
-    assert updated.file_name == "251120_BC_Nguon-tien-cap-cho-du-an.pdf"
+    assert updated.file_name == "251120_BC_Nguon tien cap cho du an.pdf"
     assert _is_file_safe(updated.file_path) is True
 
     # Undo batch also works cleanly

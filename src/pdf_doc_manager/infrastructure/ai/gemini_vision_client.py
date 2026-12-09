@@ -402,7 +402,7 @@ _ADMIN_VISION_PROMPT = (
     "2. doc_number: Số và ký hiệu văn bản / số tham chiếu đầy đủ (Tiếng Việt: 'Số:', 'Số 2205/2025/VPB' -> '2205/2025/VPB', '12 /BQLDAĐS-DA5' -> '12/BQLDAĐS-DA5'; Hợp đồng/PLHĐ: số hợp đồng; Hồ sơ thiết kế / BCNCKT / Bản tính / Bản vẽ: đọc mã hồ sơ tư vấn / ký hiệu bản vẽ nếu có in rõ như '23-HECO-035-H.C', 'KC-01', 'BV-TKKT-05' làm doc_number, nếu trang bìa không in mã số riêng thì trả null — TUYỆT ĐỐI KHÔNG lấy số văn bản trong dấu đóng 'THẨM TRA - Theo Văn bản số...' làm doc_number trừ khi chính tài liệu đó là Báo cáo thẩm tra; Tiếng Anh: 'Ref.:', 'Our Ref:', 'Letter No.:', 'No.:', 'Contract No.:'). KHÔNG lấy từ 'Số đến' hay 'Your Ref:'. Nếu phần số viết tay trên văn bản hành chính bị mờ, đè dấu đỏ hoặc mất chữ số đầu (VD nhìn giống '22/ĐS-QLXD', '4405/...'), đối chiếu với 'Tên file gốc' đính kèm khi ký hiệu đuôi khớp để lấy đủ con số và giữ chuẩn dấu tiếng Việt ('ĐS', 'QĐ', 'BQLDAĐS').\n"
     "3. issue_date: Chuỗi ISO YYYY-MM-DD (hỗ trợ cả ngày Tiếng Anh như '15 November 2026', 'November 15, 2026', '15-Nov-2026'); issue_date_raw: cụm ngày gốc sạch theo nguyên văn tài liệu. QUY TẮC BẮT BUỘC: Ưu tiên tuyệt đối dò ngày ban hành tại vùng địa danh góc trên bên phải Trang 1 (x >= 45% chiều rộng, y <= 38%–45% chiều cao trang 1, VD 'Hà Nội, ngày ... tháng ... năm ...'). Đối với văn bản hành chính thông thường (Công văn, Quyết định, Thông báo, Tờ trình, Báo cáo), TUYỆT ĐỐI LOẠI BỎ ngày nằm sau cụm 'Căn cứ', 'Thực hiện', văn bản viện dẫn, hoặc ngày diễn ra cuộc họp / sự kiện trong nội dung ('hôm nay, ngày...', 'vào hồi...', 'cuộc họp ngày...'). RIÊNG ĐỐI VỚI Biên bản, Biên bản làm việc, Biên bản nghiệm thu, Hợp đồng, Phụ lục hợp đồng: BẮT BUỘC trích xuất ngày lập biên bản / ngày ký ở giữa trang 1 sau các cụm 'Hôm nay, [vào hồi/vào lúc ...] ngày ... tháng ... năm ...', 'Ngày lập biên bản:', 'Thời gian: ... ngày ...', 'Ngày ký:' (loại bỏ ngày của văn bản 'Căn cứ ...' hoặc ngày ký HĐ gốc viện dẫn). RIÊNG ĐỐI VỚI Trang bìa hồ sơ kỹ thuật / BCNCKT / Thuyết minh / Bản tính / Bản vẽ: nếu bìa không ghi ngày đầy đủ (chỉ có năm hoặc không ghi ngày) thì trả null (hoặc lấy ngày trên dấu 'THẨM TRA' nếu có ghi rõ đầy đủ ngày/tháng/năm).\n"
     "4. issuer_name: Cơ quan/ngân hàng/công ty/liên danh ban hành trực tiếp (nếu góc trái trên có 2 cấp cơ quan quản lý + đơn vị trực thuộc như 'BỘ GIAO THÔNG VẬN TẢI' + 'BAN QUẢN LÝ DỰ ÁN ĐƯỜNG SẮT' -> LẤY dòng 2 'Ban Quản lý dự án Đường sắt'; nếu là 1 tên tổ chức/ngân hàng/công ty ngắt 2 dòng như 'NGÂN HÀNG TMCP' + 'VIỆT NAM THỊNH VƯỢNG' -> GHÉP ĐỦ CẢ 2 DÒNG; nếu 'ỦY BAN NHÂN DÂN' + địa danh -> ghép đủ 'ỦY BAN NHÂN DÂN ...'; TUYỆT ĐỐI không dính nhãn 'Số:', 'S6:', 'BỊ SỐ:' hay số hiệu văn bản vào issuer_name; giữ nguyên tên công ty/tư vấn Tiếng Anh nếu là thư quốc tế). RIÊNG ĐỐI VỚI Hợp đồng, Phụ lục hợp đồng và Biên bản làm việc / Biên bản nghiệm thu: ghi ngắn gọn các bên ký kết / tham gia chính theo dạng 'Bên A - Bên B' hoặc 'Bên A - Bên B - Bên C' (VD: 'Ban QLDA - VPBank - Công ty CP Xây dựng Sông Hồng' hoặc 'Ban QLDA - TVGS - Công ty CP Alpha').\n"
-    "5. doc_type: Chọn chính xác theo nhóm NĐ 30 ('Công văn', 'Quyết định', 'Thông báo', 'Tờ trình', 'Báo cáo', 'Biên bản', 'Kế hoạch', 'Giấy mời', ...) hoặc hồ sơ dự án / kỹ thuật Ban QLDA ('Báo cáo nghiên cứu khả thi', 'Báo cáo nghiên cứu tiền khả thi', 'Báo cáo kinh tế - kỹ thuật', 'Thiết kế kỹ thuật', 'Thiết kế bản vẽ thi công', 'Thiết kế cơ sở', 'Hồ sơ thiết kế', 'Thuyết minh', 'Bản tính', 'Bản vẽ', 'Chỉ dẫn kỹ thuật', 'Dự toán / Bảng giá', 'Bảng tiến độ', 'Hợp đồng', 'Phụ lục hợp đồng', 'Hồ sơ mời thầu', 'Hồ sơ dự thầu', 'Báo cáo khảo sát', 'Báo cáo thẩm tra', 'Biên bản nghiệm thu', 'Chứng chỉ / CO-CQ'). QUY TẮC PHÂN BIỆT RÕ: Nếu trang bìa hồ sơ thiết kế ghi rõ bước 'Thiết kế bản vẽ thi công' / 'TKBVTC' / 'BVTC' -> chọn 'Thiết kế bản vẽ thi công'; nếu ghi rõ bước 'Thiết kế kỹ thuật' / 'TKKT' / 'HSTKKT' -> chọn 'Thiết kế kỹ thuật'; nếu ghi rõ bước 'Thiết kế cơ sở' / 'TKCS' -> chọn 'Thiết kế cơ sở'; chỉ chọn 'Hồ sơ thiết kế' chung khi bìa không nêu rõ bước thiết kế. Nếu bìa ghi 'BƯỚC: BÁO CÁO NGHIÊN CỨU KHẢ THI' (kể cả Tập I/II, Phụ lục bản tính, Thuyết minh BCNCKT) -> chọn 'Báo cáo nghiên cứu khả thi'; CHỈ chọn 'Báo cáo khảo sát' khi tiêu đề trên trang bìa thực sự ghi 'Khảo sát địa chất / địa hình / thủy văn / Báo cáo khảo sát'; công văn ngân hàng/doanh nghiệp có 'V/v...' chọn 'Công văn'; tài liệu Tiếng Anh dùng 'Letter', 'Minutes of Meeting', 'Notice', 'Report', 'Contract'.\n"
+    "5. doc_type: Chọn chính xác theo nhóm NĐ 30 ('Công văn', 'Quyết định', 'Thông báo', 'Tờ trình', 'Báo cáo', 'Báo cáo thẩm định', 'Thông báo thẩm định', 'Biên bản', 'Kế hoạch', 'Giấy mời', ...) hoặc hồ sơ dự án / kỹ thuật Ban QLDA ('Báo cáo nghiên cứu khả thi', 'Báo cáo nghiên cứu tiền khả thi', 'Báo cáo kinh tế - kỹ thuật', 'Thiết kế kỹ thuật', 'Thiết kế bản vẽ thi công', 'Thiết kế cơ sở', 'Hồ sơ thiết kế', 'Thuyết minh', 'Bản tính', 'Bản vẽ', 'Chỉ dẫn kỹ thuật', 'Dự toán / Bảng giá', 'Bảng tiến độ', 'Hợp đồng', 'Phụ lục hợp đồng', 'Hồ sơ mời thầu', 'Hồ sơ dự thầu', 'Báo cáo khảo sát', 'Báo cáo thẩm tra', 'Biên bản nghiệm thu', 'Chứng chỉ / CO-CQ'). QUY TẮC PHÂN BIỆT RÕ: Nếu văn bản có số hiệu/ngày tháng và tiêu đề là 'BÁO CÁO KẾT QUẢ THẨM ĐỊNH ...' / 'BÁO CÁO THẨM ĐỊNH ...' -> chọn 'Báo cáo thẩm định'; nếu tiêu đề là 'THÔNG BÁO KẾT QUẢ THẨM ĐỊNH ...' / 'THÔNG BÁO THẨM ĐỊNH ...' -> chọn 'Thông báo thẩm định' (TUYỆT ĐỐI KHÔNG chọn 'Báo cáo nghiên cứu khả thi' hay 'Hồ sơ thiết kế' dù đối tượng thẩm định là BCNCKT/TKKT). Nếu trang bìa hồ sơ thiết kế ghi rõ bước 'Thiết kế bản vẽ thi công' / 'TKBVTC' / 'BVTC' -> chọn 'Thiết kế bản vẽ thi công'; nếu ghi rõ bước 'Thiết kế kỹ thuật' / 'TKKT' / 'HSTKKT' -> chọn 'Thiết kế kỹ thuật'; nếu ghi rõ bước 'Thiết kế cơ sở' / 'TKCS' -> chọn 'Thiết kế cơ sở'; chỉ chọn 'Hồ sơ thiết kế' chung khi bìa không nêu rõ bước thiết kế. Nếu bìa ghi 'BƯỚC: BÁO CÁO NGHIÊN CỨU KHẢ THI' (kể cả Tập I/II, Phụ lục bản tính, Thuyết minh BCNCKT) -> chọn 'Báo cáo nghiên cứu khả thi'; CHỈ chọn 'Báo cáo khảo sát' khi tiêu đề trên trang bìa thực sự ghi 'Khảo sát địa chất / địa hình / thủy văn / Báo cáo khảo sát'; công văn ngân hàng/doanh nghiệp có 'V/v...' chọn 'Công văn'; tài liệu Tiếng Anh dùng 'Letter', 'Minutes of Meeting', 'Notice', 'Report', 'Contract'.\n"
     "6. summary: Trích yếu hoặc tiêu đề đầy đủ của tài liệu (KHÔNG ĐƯỢC ĐỂ TRỐNG nếu trang có tiêu đề rõ ràng!): "
     "(a) Văn bản hành chính: đọc đầy đủ cụm sau 'V/v' (kể cả khi in nghiêng, viết thường đầu câu hoặc ngang hàng dòng ngày tháng) — giữ nguyên 'V/v ...', hoặc tiêu đề dưới tên loại VB; "
     "(b) TRANG BÌA HỒ SƠ DỰ ÁN / THIẾT KẾ / KỸ THUẬT (HSTKKT, TKBVTC, TKCS, BCNCKT, BCKTKT, Thuyết minh, Chỉ dẫn kỹ thuật, Bảng tính/Bản tính, Bản vẽ, Khảo sát, Dự toán): BẮT BUỘC đặt số Tập/Quyển (VD: 'Quyển I', 'Quyển II.1', 'Tập I') + Tên hạng mục / nội dung chuyên môn chính lên ĐẦU summary (VD: 'Quyển I: Thuyết minh chung', 'Quyển II.1: Cầu vượt sông', 'Quyển II.2: Cầu đường sắt', 'Chỉ dẫn kỹ thuật', 'Bảng tính kết cấu cầu chính', 'Phụ lục 1: Bản tính kết cấu cầu Sông Hồng (Bước: Báo cáo nghiên cứu khả thi)'), KHÔNG mở đầu dài dòng bằng tên dự án ('Dự án ...') hoặc lặp lại cụm 'Hồ sơ thiết kế bước thiết kế kỹ thuật...' làm che mất tên quyển/hạng mục, và KHÔNG được trả null khi trang bìa có in rõ tên hồ sơ!; "
@@ -1682,6 +1682,65 @@ def _reconcile_technical_dossier_fields(
     grp_up = to_matching_upper(doc_group or "")
     combined = f"{type_up} {sum_up}".strip()
     if not combined:
+        return doc_type, doc_group
+
+    # 0. Appraisal reports / appraisal notices MUST NEVER be hijacked into BCNCKT / HSTK
+    # even when their title mentions "Báo cáo nghiên cứu khả thi" or "Thiết kế kỹ thuật" as the appraised subject!
+    if any(
+        kw in combined
+        for kw in ("BAO CAO KET QUA THAM DINH", "BAO CAO THAM DINH")
+    ):
+        if type_up in (
+            "",
+            "BAO CAO",
+            "BAO CAO THAM DINH",
+            "BAO CAO KET QUA THAM DINH",
+            "BAO CAO NGHIEN CUU KHA THI",
+            "BAO CAO NGHIEN CUU TIEN KHA THI",
+            "BAO CAO KINH TE - KY THUAT",
+            "BAO CAO KINH TE KY THUAT",
+            "HO SO THIET KE",
+            "BAO CAO KHAO SAT",
+        ):
+            return "Báo cáo thẩm định", "Thẩm tra/Thẩm định"
+        return doc_type, (doc_group or "Thẩm tra/Thẩm định")
+    if any(
+        kw in combined
+        for kw in ("THONG BAO KET QUA THAM DINH", "THONG BAO THAM DINH", "VAN BAN THAM DINH")
+    ):
+        if type_up in (
+            "",
+            "THONG BAO",
+            "CONG VAN",
+            "BAO CAO",
+            "THONG BAO THAM DINH",
+            "THONG BAO KET QUA THAM DINH",
+            "BAO CAO NGHIEN CUU KHA THI",
+            "BAO CAO NGHIEN CUU TIEN KHA THI",
+            "BAO CAO KINH TE - KY THUAT",
+            "BAO CAO KINH TE KY THUAT",
+            "HO SO THIET KE",
+            "BAO CAO KHAO SAT",
+        ):
+            return "Thông báo thẩm định", "Thẩm tra/Thẩm định"
+        return doc_type, (doc_group or "Thẩm tra/Thẩm định")
+    if any(kw in combined for kw in ("BAO CAO KET QUA THAM TRA", "BAO CAO THAM TRA")):
+        if type_up in ("", "BAO CAO", "BAO CAO NGHIEN CUU KHA THI", "HO SO THIET KE", "BAO CAO KHAO SAT"):
+            return "Báo cáo thẩm tra", "Thẩm tra/Thẩm định"
+        return doc_type, (doc_group or "Thẩm tra/Thẩm định")
+
+    # Administrative correspondence / decisions / contracts about a technical dossier stay administrative
+    if type_up in (
+        "QUYET DINH",
+        "CONG VAN",
+        "TO TRINH",
+        "THONG BAO",
+        "BIEN BAN",
+        "BIEN BAN LAM VIEC",
+        "BIEN BAN NGHIEM THU",
+        "HOP DONG",
+        "PHU LUC HOP DONG",
+    ):
         return doc_type, doc_group
 
     has_real_survey = any(

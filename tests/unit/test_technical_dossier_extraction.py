@@ -108,7 +108,7 @@ def test_sanitize_filename_hint_and_renamer_strip_repeated_prefixes() -> None:
     )
     assert renamed_fallback.startswith("BCNCKT_")
     assert "BCKS" not in renamed_fallback
-    assert "Tap-II-Phu-luc-1" in renamed_fallback
+    assert "Tap II Phu luc 1" in renamed_fallback
 
     # With clean summary extracted from cover page
     renamed_full = build_standardized_filename(
@@ -116,8 +116,8 @@ def test_sanitize_filename_hint_and_renamer_strip_repeated_prefixes() -> None:
         doc_type="Báo cáo nghiên cứu khả thi",
         summary="Phụ lục 1: Bản tính kết cấu cầu Sông Hồng",
     )
-    assert renamed_full == "BCNCKT_Phu-luc-1-Ban-tinh-ket-cau-cau-Song.pdf" or (
-        renamed_full.startswith("BCNCKT_Phu-luc-1-Ban-tinh-ket-cau")
+    assert renamed_full == "BCNCKT_Phu luc 1 Ban tinh ket cau cau Song Hong.pdf" or (
+        renamed_full.startswith("BCNCKT_Phu luc 1 Ban tinh ket cau")
         and "BCKS" not in renamed_full
     )
 

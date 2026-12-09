@@ -171,19 +171,27 @@ def test_project_is_100_percent_offline_no_network_imports() -> None:
     src_root = Path(__file__).resolve().parents[2] / "src" / "pdf_doc_manager"
     ai_dir = src_root / "infrastructure" / "ai"
     updater_file = src_root / "core" / "updater.py"
+    win_ctx_file = src_root / "infrastructure" / "watcher" / "win_context_menu.py"
     forbidden = ("requests", "httpx", "aiohttp", "urllib.request", "urllib3", "socket")
     for py_file in src_root.rglob("*.py"):
         # Optional Gemini Vision AI client & explicit user-triggered GitHub Releases updater
         if ai_dir in py_file.parents or py_file.resolve() == updater_file.resolve():
             continue
+        # Local 127.0.0.1 loopback IPC for coalescing multi-file Windows Explorer context-menu launches
+        is_local_ipc = py_file.resolve() == win_ctx_file.resolve()
+        file_forbidden = (
+            ("requests", "httpx", "aiohttp", "urllib.request", "urllib3")
+            if is_local_ipc
+            else forbidden
+        )
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    assert not alias.name.startswith(forbidden), (
+                    assert not alias.name.startswith(file_forbidden), (
                         f"Network import {alias.name} forbidden outside infrastructure/ai ({py_file.name})"
                     )
             elif isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith(forbidden), (
+                assert not node.module.startswith(file_forbidden), (
                     f"Network import {node.module} forbidden outside infrastructure/ai ({py_file.name})"
                 )

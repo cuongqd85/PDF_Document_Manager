@@ -34,7 +34,7 @@ def test_bblv_and_stakeholder_naming_dedupes_redundant_type_and_project_tail() -
         issuer_name="Ban Quản lý dự án Đường sắt - Ngân hàng TMCP Việt Nam Thịnh Vượng - Công ty CP Tập đoàn Xây dựng Sông Hồng",
         summary="Biên bản làm việc về thống nhất thủ tục giải ngân đợt 3 thuộc dự án Cầu đường sắt mẫu",
     )
-    assert name_3 == "250428_BBLV_Ban-VPB-SongHong_Thong-nhat-thu-tuc-giai-ngan-dot-3.pdf"
+    assert name_3 == "250428_BBLV_Ban-VPB-SongHong_Thong nhat thu tuc giai ngan dot 3.pdf"
     assert is_standardized_filename(name_3) is True
 
     # 2. Acceptance minutes with Ban + TVGS + Alpha contractor
@@ -46,7 +46,7 @@ def test_bblv_and_stakeholder_naming_dedupes_redundant_type_and_project_tail() -
         issuer_name="Ban QLDA - Tư vấn giám sát - Công ty CP Alpha",
         summary="Biên bản nghiệm thu cọc khoan nhồi trụ T2 thuộc dự án cầu mẫu",
     )
-    assert name_nt == "260822_BBNT_Ban-TVGS-Alpha_Coc-khoan-nhoi-tru-T2.pdf"
+    assert name_nt == "260822_BBNT_Ban-TVGS-Alpha_Coc khoan nhoi tru T2.pdf"
     assert is_standardized_filename(name_nt) is True
 
     # 3. Legacy file with only "Lam_viec_voi_VPBANK" in filename still picks BBLV + VPB
@@ -58,7 +58,7 @@ def test_bblv_and_stakeholder_naming_dedupes_redundant_type_and_project_tail() -
         issuer_name=None,
         summary="Biên bản làm việc về giải tỏa thanh toán",
     )
-    assert name_legacy.startswith("250428_BBLV_VPB_Giai-toa-thanh-toan")
+    assert name_legacy.startswith("250428_BBLV_VPB_Giai toa thanh toan")
 
 
 def test_all_caps_normalization_dangling_words_and_word_boundary_trim() -> None:
@@ -71,8 +71,8 @@ def test_all_caps_normalization_dangling_words_and_word_boundary_trim() -> None:
         doc_number=None,
         summary="BÁO CÁO TÀI CHÍNH HỢP NHẤT ĐÃ ĐƯỢC KIỂM TOÁN CHO NĂM TÀI CHÍNH 2023",
     )
-    assert "Bao-cao-tai-chinh-hop-nhat-da-duoc" in name_caps
-    assert "BAO-CAO-TAI-CHINH" not in name_caps
+    assert "Bao cao tai chinh hop nhat da duoc" in name_caps
+    assert "BAO CAO TAI CHINH" not in name_caps
 
     # Technical acronyms stay uppercase (TKBVTC, GPMB, TVGS)
     name_tech = build_standardized_filename(
