@@ -81,6 +81,11 @@ def test_windows_context_menu_install_check_uninstall_mocked(monkeypatch: pytest
     def _set_value(key: _FakeKey, name: str, _reserved: int, _kind: int, value: str) -> None:
         store[key.path][name] = value
 
+    def _query_value(key: _FakeKey, name: str) -> tuple[str, int]:
+        if name not in store[key.path]:
+            raise FileNotFoundError(name)
+        return store[key.path][name], 1
+
     def _delete_key(_root: object, subkey: str) -> None:
         if subkey not in store:
             raise FileNotFoundError(subkey)
@@ -93,9 +98,11 @@ def test_windows_context_menu_install_check_uninstall_mocked(monkeypatch: pytest
         CreateKey=_create_key,
         OpenKey=_open_key,
         SetValueEx=_set_value,
+        QueryValueEx=_query_value,
         DeleteKey=_delete_key,
     )
     monkeypatch.setattr(wcm.os, "name", "nt")
+    monkeypatch.setattr(wcm, "_notify_shell_assoc_changed", lambda: None)
     monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
 
     assert wcm.is_windows_context_menu_installed() is False
@@ -108,12 +115,25 @@ def test_windows_context_menu_install_check_uninstall_mocked(monkeypatch: pytest
     assert "Windows Explorer" in msg
     assert wcm.is_windows_context_menu_installed() is True
 
-    pdf_cmd_key = rf"Software\Classes\SystemFileAssociations\.pdf\shell\{wcm.VERB_KEY_NAME}\command"
+    pdf_key = rf"Software\Classes\SystemFileAssociations\.pdf\shell\{wcm.VERB_KEY_NAME}"
+    pdf_cmd_key = rf"{pdf_key}\command"
     dir_cmd_key = rf"Software\Classes\Directory\shell\{wcm.VERB_KEY_NAME}\command"
     bg_cmd_key = rf"Software\Classes\Directory\Background\shell\{wcm.VERB_KEY_NAME}\command"
+    assert store[pdf_key]["MultiSelectModel"] == "Document"
+    assert store[pdf_key]["MUIVerb"]
     assert store[pdf_cmd_key][""] == '"C:\\Apps\\PDFDocumentManager.exe" --adhoc-rename "%1"'
     assert store[dir_cmd_key][""] == '"C:\\Apps\\PDFDocumentManager.exe" --adhoc-rename "%1"'
     assert store[bg_cmd_key][""] == '"C:\\Apps\\PDFDocumentManager.exe" --adhoc-rename "%V"'
+    assert wcm.get_installed_context_menu_command() == '"C:\\Apps\\PDFDocumentManager.exe" --adhoc-rename "%1"'
+
+    # Frozen Portable auto-sync refreshes stale path unless opted_out=True
+    monkeypatch.setattr(wcm.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(wcm.sys, "executable", "D:\\Portable\\PDFDocumentManager.exe", raising=False)
+    assert wcm.sync_windows_context_menu_if_needed(opted_out=True) is False
+    assert wcm.sync_windows_context_menu_if_needed(opted_out=False) is True
+    assert "D:\\Portable\\PDFDocumentManager.exe" in (wcm.get_installed_context_menu_command() or "")
+    # Second call is a no-op because command already matches
+    assert wcm.sync_windows_context_menu_if_needed(opted_out=False) is False
 
     ok_u, _ = wcm.uninstall_windows_context_menu()
     assert ok_u is True

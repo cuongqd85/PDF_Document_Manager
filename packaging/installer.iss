@@ -1,12 +1,12 @@
-; Inno Setup 6 Script for PDF Document Manager v1.4.24 (Windows Offline)
+; Inno Setup 6 Script for PDF Document Manager v1.4.25 (Windows Offline)
 ; Build requires Inno Setup 6 (ISCC.exe) after running packaging\build_windows.ps1.
 ; User data in %LOCALAPPDATA%\PDF_Document_Manager and user source PDFs are NEVER removed on uninstall.
 
 #define MyAppName "PDF Document Manager"
-#define MyAppVersion "1.4.24"
+#define MyAppVersion "1.4.25"
 #define MyAppPublisher "Nguyễn Hoàng Cường"
 #define MyAppExeName "PDFDocumentManager.exe"
-#define PortableSourceDir "..\release\PDF_Document_Manager_v1.4.24_Portable"
+#define PortableSourceDir "..\release\PDF_Document_Manager_v1.4.25_Portable"
 
 [Setup]
 AppId={{8E2B41A7-62A1-4D88-9F14-3B2D4C901001}
@@ -26,12 +26,14 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 UninstallDisplayIcon={app}\{#MyAppExeName}
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "contextmenu"; Description: "Gắn vào menu chuột phải Windows Explorer (Rà soát & Đổi tên PDF nhanh)"; GroupDescription: "Tích hợp Windows Explorer:"
 
 [Files]
 ; Exclude portable.flag so installed version stores DB/logs in %LOCALAPPDATA%\PDFDocumentManager
@@ -41,6 +43,25 @@ Source: "{#PortableSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recurse
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Gỡ cài đặt {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Registry]
+; Per-user HKCU Windows Explorer right-click integration (zero Admin, auto-cleaned on uninstall)
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: ""; ValueData: "PDF Document Manager — Trích xuất lại && Đề xuất đổi tên..."; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "MUIVerb"; ValueData: "PDF Document Manager — Trích xuất lại && Đề xuất đổi tên..."; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Document"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFDocManager_AdHocRename\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --adhoc-rename ""%1"""; Tasks: contextmenu
+
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: ""; ValueData: "PDF Document Manager — Rà soát && Đổi tên PDF trong thư mục..."; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "MUIVerb"; ValueData: "PDF Document Manager — Rà soát && Đổi tên PDF trong thư mục..."; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Document"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\PDFDocManager_AdHocRename\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --adhoc-rename ""%1"""; Tasks: contextmenu
+
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: ""; ValueData: "PDF Document Manager — Rà soát && Đổi tên PDF tại đây..."; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "MUIVerb"; ValueData: "PDF Document Manager — Rà soát && Đổi tên PDF tại đây..."; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\PDFDocManager_AdHocRename\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --adhoc-rename ""%V"""; Tasks: contextmenu
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

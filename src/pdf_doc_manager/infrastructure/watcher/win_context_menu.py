@@ -30,23 +30,39 @@ VERB_KEY_NAME = "PDFDocManager_AdHocRename"
 _IPC_STATE_FILENAME = "pdm_adhoc_rename_ipc_v1.json"
 _IPC_LOCK_FILENAME = "pdm_adhoc_rename_ipc_v1.lock"
 
-_SHELL_SPECS: tuple[tuple[str, str, str], ...] = (
+_SHELL_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         rf"Software\Classes\SystemFileAssociations\.pdf\shell\{VERB_KEY_NAME}",
         "PDF Document Manager — Trích xuất lại && Đề xuất đổi tên...",
         '"%1"',
+        "Document",
     ),
     (
         rf"Software\Classes\Directory\shell\{VERB_KEY_NAME}",
         "PDF Document Manager — Rà soát && Đổi tên PDF trong thư mục...",
         '"%1"',
+        "Document",
     ),
     (
         rf"Software\Classes\Directory\Background\shell\{VERB_KEY_NAME}",
         "PDF Document Manager — Rà soát && Đổi tên PDF tại đây...",
         '"%V"',
+        None,
     ),
 )
+
+
+def _notify_shell_assoc_changed() -> None:
+    """Tell Windows Explorer to refresh file/folder context menus immediately (no Explorer restart needed)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        # SHCNE_ASSOCCHANGED = 0x08000000, SHCNF_IDLIST = 0x0000
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+    except Exception:
+        pass
 
 
 def resolve_gui_executable() -> tuple[str, str]:
@@ -74,12 +90,29 @@ def is_windows_context_menu_installed() -> bool:
     try:
         import winreg
 
-        for subkey, _label, _arg in _SHELL_SPECS:
+        for subkey, _label, _arg, _ms in _SHELL_SPECS:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{subkey}\command", 0, winreg.KEY_READ):
                 pass
         return True
     except OSError:
         return False
+
+
+def get_installed_context_menu_command() -> str | None:
+    """Return the currently registered command string for `.pdf` right-click verb, or None."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+
+        pdf_subkey = _SHELL_SPECS[0][0]
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, rf"{pdf_subkey}\command", 0, winreg.KEY_READ
+        ) as key:
+            val, _kind = winreg.QueryValueEx(key, "")
+            return str(val)
+    except OSError:
+        return None
 
 
 def install_windows_context_menu(
@@ -97,18 +130,22 @@ def install_windows_context_menu(
         eff_prefix = (command_prefix or "").strip() or default_prefix
         eff_icon = (icon_path or "").strip() or default_icon
 
-        for subkey, label, arg_placeholder in _SHELL_SPECS:
+        for subkey, label, arg_placeholder, multiselect_model in _SHELL_SPECS:
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as key:
                 winreg.SetValueEx(key, "", 0, winreg.REG_SZ, label)
+                winreg.SetValueEx(key, "MUIVerb", 0, winreg.REG_SZ, label)
+                if multiselect_model:
+                    winreg.SetValueEx(key, "MultiSelectModel", 0, winreg.REG_SZ, multiselect_model)
                 if eff_icon:
                     winreg.SetValueEx(key, "Icon", 0, winreg.REG_SZ, f'"{eff_icon}",0')
             cmd = build_adhoc_rename_command(arg_placeholder, command_prefix=eff_prefix)
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"{subkey}\command") as cmd_key:
                 winreg.SetValueEx(cmd_key, "", 0, winreg.REG_SZ, cmd)
+        _notify_shell_assoc_changed()
         return (
             True,
             "Đã gắn menu chuột phải Windows Explorer thành công!\n"
-            "Giờ bạn có thể chuột phải vào bất kỳ thư mục hoặc chọn nhiều file PDF trong Windows Explorer "
+            "Giờ bạn có thể chuột phải vào bất kỳ thư mục hoặc bôi đen nhiều file PDF trong Windows Explorer "
             "→ chọn 'PDF Document Manager — Trích xuất lại & Đề xuất đổi tên...'.",
         )
     except OSError as exc:
@@ -122,15 +159,32 @@ def uninstall_windows_context_menu() -> tuple[bool, str]:
     try:
         import winreg
 
-        for subkey, _label, _arg in _SHELL_SPECS:
+        for subkey, _label, _arg, _ms in _SHELL_SPECS:
             for target in (rf"{subkey}\command", subkey):
                 try:
                     winreg.DeleteKey(winreg.HKEY_CURRENT_USER, target)
                 except FileNotFoundError:
                     continue
+        _notify_shell_assoc_changed()
         return True, "Đã gỡ bỏ mục menu chuột phải khỏi Windows Explorer."
     except OSError as exc:
         return False, f"Không thể gỡ Registry HKCU: {exc}"
+
+
+def sync_windows_context_menu_if_needed(*, opted_out: bool = False) -> bool:
+    """Auto-register or refresh the HKCU Explorer right-click menu for frozen Portable/Setup builds.
+
+    Skips when running from source/pytest (non-frozen) or when the user explicitly clicked 'Gỡ' (`opted_out=True`).
+    Returns True if a registry write was performed.
+    """
+    if os.name != "nt" or opted_out or not getattr(sys, "frozen", False):
+        return False
+    expected_cmd = build_adhoc_rename_command('"%1"')
+    current_cmd = get_installed_context_menu_command()
+    if is_windows_context_menu_installed() and current_cmd == expected_cmd:
+        return False
+    ok, _msg = install_windows_context_menu()
+    return ok
 
 
 # ---------------------------------------------------------------------------

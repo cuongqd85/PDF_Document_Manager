@@ -516,8 +516,12 @@ class AdHocRenameDialog(QDialog):
             if reply != QMessageBox.StandardButton.Yes:
                 return
             ok, msg = uninstall_windows_context_menu()
+            if ok:
+                self.settings_service.set_ui_setting("win_context_menu_opt_out", True)
         else:
             ok, msg = install_windows_context_menu()
+            if ok:
+                self.settings_service.set_ui_setting("win_context_menu_opt_out", False)
         self._sync_win_context_menu_button()
         if ok:
             QMessageBox.information(self, "Menu chuột phải Windows Explorer", msg)

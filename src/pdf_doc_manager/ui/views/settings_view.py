@@ -2538,8 +2538,12 @@ class SettingsView(QWidget):
     def _toggle_windows_context_menu(self) -> None:
         if is_windows_context_menu_installed():
             ok, msg = uninstall_windows_context_menu()
+            if ok:
+                self.settings_service.set_ui_setting("win_context_menu_opt_out", True)
         else:
             ok, msg = install_windows_context_menu()
+            if ok:
+                self.settings_service.set_ui_setting("win_context_menu_opt_out", False)
         self._sync_windows_context_menu_ui()
         if ok:
             QMessageBox.information(self, "Menu chuột phải Windows Explorer", msg)

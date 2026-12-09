@@ -516,6 +516,21 @@ class MainWindow(QMainWindow):
         if app_inst is not None:
             app_inst.aboutToQuit.connect(self._shutdown_background)
         self._schedule_post_startup_maintenance()
+        QTimer.singleShot(600, self._sync_windows_context_menu_startup)
+
+    def _sync_windows_context_menu_startup(self) -> None:
+        """Auto-register or refresh HKCU Explorer right-click menu in frozen Portable/Setup builds."""
+        try:
+            from pdf_doc_manager.infrastructure.watcher.win_context_menu import (
+                sync_windows_context_menu_if_needed,
+            )
+
+            opted_out = bool(
+                self.settings_service.get_ui_setting("win_context_menu_opt_out", False)
+            )
+            sync_windows_context_menu_if_needed(opted_out=opted_out)
+        except Exception:
+            pass
 
     def _replace_stack_placeholder(self, index: int, widget: QWidget) -> None:
         old = self.stack.widget(index)
