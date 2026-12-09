@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.20.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.21.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.20"
-RELEASE_TITLE = "PDF Document Manager v1.4.20 (Tối ưu đặt tên HSTKKT / TKBVTC / BCKS không ngày + Vá lỗi đổi tên đường dẫn dài >260 ký tự)"
+TAG_NAME = "v1.4.21"
+RELEASE_TITLE = "PDF Document Manager v1.4.21 (Duyệt đạt hàng loạt theo tích chọn bên trái + Chọn toàn bộ tất cả các trang)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,20 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19` / `v1.4.20` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.20 (Tối ưu đặt tên Hồ sơ Thiết kế & Khảo sát không ngày + Vá lỗi đổi tên đường dẫn >260 ký tự)\n\n"
-        "**Mới trong v1.4.20:**\n"
+        "## PDF Document Manager v1.4.21 (Duyệt đạt hàng loạt theo tích chọn [✓] bên trái + Chọn toàn bộ mọi trang)\n\n"
+        "**Mới trong v1.4.21:**\n"
+        "- **Duyệt đạt hàng loạt theo tích chọn `[✓]` bên danh sách trái (Review & Liên kết):**\n"
+        "  - Khi tích chọn 1 hoặc nhiều hồ sơ bên trái, nút xanh chính **`✓ Duyệt đạt`** tự động chuyển thành **`✓ Duyệt đạt (N)`** và cho phép duyệt đạt (`HUMAN_VERIFIED`) đồng loạt toàn bộ hồ sơ đã chọn trong **1 giao dịch SQLite nguyên tử** (khóa sẵn các trường chính `Số VB`, `Ngày`, `Loại`, `Trích yếu`, `Kính gửi` để bảo vệ khi quét lại, có hộp thoại xác nhận khi duyệt nhiều hồ sơ).\n"
+        "  - Khi không tích ô nào, nút **`✓ Duyệt đạt`** vẫn duyệt đạt riêng hồ sơ đang mở như trước.\n"
+        "- **Tích chọn toàn bộ trên TẤT CẢ các trang (không còn giới hạn từng trang 100 dòng):**\n"
+        "  - Menu **`Chọn [✓]`** nay bổ sung mục đầu tiên **`✓ Chọn toàn bộ — tất cả trang (N hồ sơ)`** để tích chọn toàn bộ danh sách đang lọc (VD cả 170 hồ sơ trên Trang 1/2 & Trang 2/2).\n"
+        "  - Các mục chọn theo nhóm (*Bắt buộc kiểm tra*, *Cần rà soát / 0%*, *HĐ / PLHĐ / Biên bản*, *Hồ sơ kỹ thuật / BCNCKT / BCKS*) cũng tự áp dụng trên **mọi trang**, đồng thời giữ nguyên trạng thái tích chọn `[✓]` khi bấm chuyển trang `◀ / ▶`.\n\n"
+        "**Từ v1.4.20:**\n"
         "- **Tối ưu toàn diện quy tắc đặt tên Hồ sơ Thiết kế (`HSTKKT`, `TKBVTC`, `TKCS`) & Khảo sát (`BCKS`) / `BCNCKT`:**\n"
         "  - **Bỏ tiền tố ngày tháng**, bỏ **`KhongSo`** và bỏ mã hồ sơ nội bộ tư vấn (`24-HECO-045-H.C`, `HECO-045-H.C`, `CTTH01-16`...).\n"
         "  - Tự phân biệt rõ bước thiết kế thành tiền tố gọn **`HSTKKT`** (Thiết kế kỹ thuật), **`TKBVTC`** (Thiết kế bản vẽ thi công), **`TKCS`** (Thiết kế cơ sở), **`BCKS`** (Khảo sát) kể cả khi hồ sơ là Bản vẽ, Chỉ dẫn kỹ thuật hay Bảng tính.\n"
@@ -517,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Optimize design/survey dossier naming (HSTKKT/TKBVTC/BCKS, no date/KhongSo) & fix >260-char Windows long-path rename",
+            "message": f"Release {TAG_NAME}: Add ReviewView cross-page select-all and atomic batch verify from left-queue checkboxes",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

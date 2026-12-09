@@ -130,6 +130,7 @@ class ReviewView(QWidget):
         self._page_size = self.MAX_QUEUE_BATCH
         self._total = 0
         self._queue: list[DocumentRecord] = []
+        self._checked_doc_ids: set[int] = set()
         self._contract_minutes_ids: list[int] = []
         self._pinned_review_doc_id: int | None = None
         self._pinned_review_from_scan: bool = False
@@ -237,15 +238,24 @@ class ReviewView(QWidget):
         self.btn_queue_quick_select = QPushButton("Chọn [✓]")
         self.btn_queue_quick_select.setStyleSheet("QPushButton { padding: 2px 8px; font-size: 8.5pt; }")
         self.btn_queue_quick_select.setToolTip(
-            "Tích chọn nhanh nhiều văn bản ở danh sách bên trái để Trích xuất AI hoặc Scan nét Tr.1 hàng loạt"
+            "Tích chọn nhanh nhiều văn bản (1 trang hoặc toàn bộ tất cả các trang) để Duyệt đạt, Trích xuất AI hoặc Scan nét Tr.1 hàng loạt"
         )
         self.queue_select_menu = QMenu(self.btn_queue_quick_select)
+        self.act_qsel_all_pages = self.queue_select_menu.addAction(
+            "✓ Chọn toàn bộ (tất cả trang)"
+        )
         self.act_qsel_all = self.queue_select_menu.addAction("✓ Chọn tất cả (trang này)")
-        self.act_qsel_review_req = self.queue_select_menu.addAction("⚠ Chọn nhóm Bắt buộc kiểm tra")
-        self.act_qsel_needs_rev = self.queue_select_menu.addAction("⏳ Chọn nhóm Cần rà soát / 0%")
-        self.act_qsel_contracts = self.queue_select_menu.addAction("📋 Chọn HĐ / PLHĐ / Biên bản")
+        self.act_qsel_review_req = self.queue_select_menu.addAction(
+            "⚠ Chọn nhóm Bắt buộc kiểm tra (mọi trang)"
+        )
+        self.act_qsel_needs_rev = self.queue_select_menu.addAction(
+            "⏳ Chọn nhóm Cần rà soát / 0% (mọi trang)"
+        )
+        self.act_qsel_contracts = self.queue_select_menu.addAction(
+            "📋 Chọn HĐ / PLHĐ / Biên bản (mọi trang)"
+        )
         self.act_qsel_technical = self.queue_select_menu.addAction(
-            "📐 Chọn Hồ sơ kỹ thuật / BCNCKT / BCKS"
+            "📐 Chọn Hồ sơ kỹ thuật / BCNCKT / BCKS (mọi trang)"
         )
         self.queue_select_menu.addSeparator()
         self.act_qsel_none = self.queue_select_menu.addAction("✗ Bỏ chọn tất cả")
@@ -495,6 +505,10 @@ class ReviewView(QWidget):
         self.btn_save = QPushButton("Lưu chỉnh sửa")
         self.btn_verify = QPushButton("✓ Duyệt đạt")
         self.btn_verify.setProperty("primary", True)
+        self.btn_verify.setToolTip(
+            "Khi đã tích [✓] bên trái: duyệt đạt hàng loạt tất cả hồ sơ đã chọn (hỗ trợ nhiều trang).\n"
+            "Khi chưa tích: duyệt đạt hồ sơ đang mở."
+        )
         self.btn_needs_review = QPushButton("Rà soát tiếp")
         self.btn_reextract = QPushButton("Trích xuất lại")
         self.btn_ai_reextract = QPushButton("Trích xuất AI")
@@ -537,7 +551,8 @@ class ReviewView(QWidget):
         self.cmb_reply_filter.currentIndexChanged.connect(self._reset_page_and_reload)
         self.cmb_warning_filter.currentIndexChanged.connect(self._reset_page_and_reload)
         self.list_queue.currentRowChanged.connect(self._on_queue_row_changed)
-        self.list_queue.itemChanged.connect(lambda _it: self._update_left_batch_buttons())
+        self.list_queue.itemChanged.connect(self._on_queue_item_changed)
+        self.act_qsel_all_pages.triggered.connect(lambda: self._check_queue_items("ALL_PAGES"))
         self.act_qsel_all.triggered.connect(lambda: self._check_queue_items("ALL"))
         self.act_qsel_review_req.triggered.connect(lambda: self._check_queue_items("REVIEW_REQUIRED"))
         self.act_qsel_needs_rev.triggered.connect(lambda: self._check_queue_items("NEEDS_REVIEW"))
@@ -546,7 +561,7 @@ class ReviewView(QWidget):
         self.act_qsel_none.triggered.connect(lambda: self._check_queue_items("NONE"))
         self.btn_next_after_scan.clicked.connect(self._advance_to_next_queue_doc)
         self.btn_save.clicked.connect(self._save_edits)
-        self.btn_verify.clicked.connect(self._mark_verified)
+        self.btn_verify.clicked.connect(lambda _checked=False: self._mark_verified())
         self.btn_needs_review.clicked.connect(self._mark_needs_review)
         self.btn_reextract.clicked.connect(self._reextract_current)
         self.btn_ai_reextract.clicked.connect(self._reextract_current_ai)
@@ -709,7 +724,7 @@ class ReviewView(QWidget):
         for b in self._lock_buttons.values():
             b.setEnabled(enabled)
         self.btn_save.setEnabled(enabled)
-        self.btn_verify.setEnabled(enabled)
+        self.btn_verify.setEnabled(enabled or bool(self._checked_doc_ids))
         self.btn_needs_review.setEnabled(enabled)
         self.btn_reextract.setEnabled(enabled)
         self.btn_ai_reextract.setEnabled(enabled)
@@ -740,6 +755,7 @@ class ReviewView(QWidget):
 
     def _reset_page_and_reload(self) -> None:
         self._page = 1
+        self._checked_doc_ids.clear()
         self.reload()
 
     def _prev_page(self) -> None:
@@ -753,16 +769,33 @@ class ReviewView(QWidget):
             self._page += 1
             self.reload()
 
+    def _on_queue_item_changed(self, item: QListWidgetItem | None) -> None:
+        if item is None:
+            return
+        did = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(did, int):
+            if item.checkState() == Qt.CheckState.Checked:
+                self._checked_doc_ids.add(did)
+            else:
+                self._checked_doc_ids.discard(did)
+        self._update_left_batch_buttons()
+
     def checked_document_ids(self) -> list[int]:
-        """Return document IDs explicitly checked `[✓]` in the left Review queue."""
-        ids: list[int] = []
+        """Return ALL document IDs explicitly checked `[✓]` in the left Review queue (across every page)."""
+        ordered: list[int] = []
+        seen: set[int] = set()
         for i in range(self.list_queue.count()):
             it = self.list_queue.item(i)
             if it is not None and it.checkState() == Qt.CheckState.Checked:
                 did = it.data(Qt.ItemDataRole.UserRole)
-                if isinstance(did, int):
-                    ids.append(did)
-        return ids
+                if isinstance(did, int) and did not in seen:
+                    seen.add(did)
+                    ordered.append(did)
+        for did in sorted(self._checked_doc_ids):
+            if did not in seen:
+                seen.add(did)
+                ordered.append(did)
+        return ordered
 
     def set_scope_folder_ids(self, folder_ids: list[int] | tuple[int, ...] | None) -> None:
         """Scope Review & Reference Chain queue to multiple consolidated project folders (or all when empty)."""
@@ -770,6 +803,7 @@ class ReviewView(QWidget):
         self._scope_folder_ids = clean
         self._scope_folder_id = clean[0] if len(clean) == 1 else None
         self._page = 1
+        self._checked_doc_ids.clear()
 
     def set_scope_folder_id(self, folder_id: int | None) -> None:
         """Scope Review & Reference Chain queue strictly to `folder_id` (or all when None)."""
@@ -952,6 +986,11 @@ class ReviewView(QWidget):
                     )
                 else:
                     self.lbl_queue_count.setText(f"{total} hồ sơ")
+                self.act_qsel_all_pages.setText(
+                    f"✓ Chọn toàn bộ — tất cả trang ({total} hồ sơ)"
+                    if total > 0
+                    else "✓ Chọn toàn bộ (tất cả trang)"
+                )
 
                 self.list_queue.blockSignals(True)
                 self.list_queue.clear()
@@ -972,7 +1011,10 @@ class ReviewView(QWidget):
                     item.setFlags(
                         item.flags() | Qt.ItemFlag.ItemIsUserCheckable
                     )
-                    item.setCheckState(Qt.CheckState.Unchecked)
+                    is_chk = d.id is not None and int(d.id) in self._checked_doc_ids
+                    item.setCheckState(
+                        Qt.CheckState.Checked if is_chk else Qt.CheckState.Unchecked
+                    )
                     bg_hex, fg_hex = REPLY_BADGE_COLORS.get(r_badge, ("#FFFFFF", "#1E293B"))
                     if r_badge in (REPLY_STATUS_REPLIED, REPLY_STATUS_OVERDUE):
                         item.setBackground(QBrush(QColor(bg_hex)))
@@ -1440,9 +1482,38 @@ class ReviewView(QWidget):
             self.review_updated.emit()
         return True
 
-    def _mark_verified(self) -> None:
+    def _mark_verified(self, *, silent: bool = False) -> int:
+        checked = self.checked_document_ids()
+        if checked:
+            if len(checked) > 1 and not silent:
+                ans = QMessageBox.question(
+                    self,
+                    "Xác nhận Duyệt đạt hàng loạt",
+                    f"Bạn sắp duyệt đạt (HUMAN_VERIFIED) cho {len(checked)} hồ sơ đã tích chọn [✓] bên trái "
+                    "(khóa các trường chính để không bị ghi đè khi quét lại).\n\n"
+                    "Tiếp tục?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    return 0
+            if self._current_doc is not None and self._current_doc.id in checked:
+                self._save_edits()
+            approved = self.review_service.mark_verified_batch(
+                checked,
+                lock_fields=["doc_number", "issue_date", "doc_type", "summary", "recipients_to"],
+            )
+            self._checked_doc_ids.clear()
+            self._pinned_review_doc_id = None
+            self._pinned_review_from_scan = False
+            self.scan_result_card.hide()
+            self.status_message.emit(f"✓ Đã duyệt đạt {approved} hồ sơ.")
+            self.review_updated.emit()
+            self.reload()
+            return approved
+
         if self._current_doc is None or self._current_doc.id is None:
-            return
+            return 0
         self._save_edits()
         self.review_service.mark_verified(
             self._current_doc.id,
@@ -1453,6 +1524,7 @@ class ReviewView(QWidget):
         self.scan_result_card.hide()
         self.review_updated.emit()
         self.reload()
+        return 1
 
     def _mark_needs_review(self) -> None:
         if self._current_doc is None or self._current_doc.id is None:
@@ -1466,9 +1538,14 @@ class ReviewView(QWidget):
         self.reload()
 
     def _active_transfer_documents(self) -> list[DocumentRecord]:
-        checked_ids = set(self.checked_document_ids())
+        checked_ids = self.checked_document_ids()
         if checked_ids:
-            docs = [d for d in self._queue if d.id is not None and int(d.id) in checked_ids]
+            by_id = {int(d.id): d for d in self._queue if d.id is not None}
+            docs: list[DocumentRecord] = []
+            for did in checked_ids:
+                d = by_id.get(did) or self.doc_service.doc_repo.get_by_id(did)
+                if d is not None:
+                    docs.append(d)
             if docs:
                 return docs
         return [self._current_doc] if self._current_doc is not None else []
@@ -1544,49 +1621,108 @@ class ReviewView(QWidget):
         else:
             self.reload()
 
+    def _fetch_all_filtered_queue_records(self) -> list[DocumentRecord]:
+        """Return ALL documents matching the current left-pane filter across every page."""
+        if self._total <= len(self._queue):
+            return list(self._queue)
+        st = self.cmb_status_filter.currentData()
+        reply_st = self.cmb_reply_filter.currentData()
+        wc = self.cmb_warning_filter.currentData()
+        qtxt = self.txt_queue_search.text().strip() or None
+        scope_fid = self._scope_folder_id
+        scope_fids = list(self._scope_folder_ids)
+        collected: list[DocumentRecord] = []
+        batch = 500
+        page = 1
+        while True:
+            if st == "__ALL__" or reply_st is not None or qtxt is not None:
+                doc_filter = DocumentFilter(
+                    review_status=(None if st in (None, "__ALL__") else str(st)),
+                    reply_status=str(reply_st) if reply_st else None,
+                    warning_code=str(wc) if wc else None,
+                    folder_id=scope_fid if not scope_fids else None,
+                    folder_ids=scope_fids,
+                    quick_search=qtxt,
+                )
+                rows, total, _ = self.doc_service.list_documents(
+                    doc_filter,
+                    page=page,
+                    page_size=batch,
+                    sort_by="issue_date",
+                    sort_desc=True,
+                )
+            else:
+                rows, total, _ = self.review_service.list_review_queue(
+                    status_filter=st,
+                    warning_code=wc,
+                    folder_id=scope_fid if not scope_fids else None,
+                    folder_ids=scope_fids,
+                    page=page,
+                    page_size=batch,
+                )
+            collected.extend(rows)
+            if not rows or len(collected) >= int(total) or len(rows) < batch:
+                break
+            page += 1
+        return collected
+
+    def _matches_queue_selection_mode(self, d: DocumentRecord, mode: str) -> bool:
+        if mode in ("ALL", "ALL_PAGES"):
+            return True
+        if mode == "REVIEW_REQUIRED":
+            return d.review_status == ReviewStatus.REVIEW_REQUIRED
+        if mode == "NEEDS_REVIEW":
+            return d.review_status in (
+                ReviewStatus.NEEDS_REVIEW,
+                ReviewStatus.REVIEW_REQUIRED,
+            ) or float(d.overall_confidence or 0.0) <= 0.01
+        if mode == "CONTRACTS_MINUTES":
+            return is_contract_or_minutes_doc(
+                d.doc_type,
+                d.file_name,
+                include_non_admin=False,
+                review_status=d.review_status,
+            )
+        if mode == "TECHNICAL_DOSSIERS":
+            return is_technical_dossier_doc(d.doc_type, d.file_name)
+        return False
+
     def _check_queue_items(self, mode: str) -> int:
-        """Batch-check/uncheck items on the current left Review queue page."""
+        """Batch-check/uncheck items in the left Review queue (`ALL` = current page; `ALL_PAGES`/groups = all pages)."""
+        if mode == "NONE":
+            self._checked_doc_ids.clear()
+        elif mode == "ALL":
+            self._checked_doc_ids = {int(d.id) for d in self._queue if d.id is not None}
+        else:
+            all_docs = self._fetch_all_filtered_queue_records()
+            self._checked_doc_ids = {
+                int(d.id)
+                for d in all_docs
+                if d.id is not None and self._matches_queue_selection_mode(d, mode)
+            }
+
         self.list_queue.blockSignals(True)
-        checked_n = 0
         for i in range(self.list_queue.count()):
             it = self.list_queue.item(i)
-            if it is None or i >= len(self._queue):
+            if it is None:
                 continue
-            d = self._queue[i]
-            if mode == "NONE":
-                want = False
-            elif mode == "ALL":
-                want = True
-            elif mode == "REVIEW_REQUIRED":
-                want = d.review_status == ReviewStatus.REVIEW_REQUIRED
-            elif mode == "NEEDS_REVIEW":
-                want = d.review_status in (
-                    ReviewStatus.NEEDS_REVIEW,
-                    ReviewStatus.REVIEW_REQUIRED,
-                ) or float(d.overall_confidence or 0.0) <= 0.01
-            elif mode == "CONTRACTS_MINUTES":
-                want = is_contract_or_minutes_doc(
-                    d.doc_type,
-                    d.file_name,
-                    include_non_admin=False,
-                    review_status=d.review_status,
-                )
-            elif mode == "TECHNICAL_DOSSIERS":
-                want = is_technical_dossier_doc(d.doc_type, d.file_name)
-            else:
-                want = False
+            did = it.data(Qt.ItemDataRole.UserRole)
+            want = isinstance(did, int) and did in self._checked_doc_ids
             it.setCheckState(Qt.CheckState.Checked if want else Qt.CheckState.Unchecked)
-            if want:
-                checked_n += 1
         self.list_queue.blockSignals(False)
         self._update_left_batch_buttons()
-        return checked_n
+        return len(self._checked_doc_ids)
 
     def _update_left_batch_buttons(self) -> None:
-        """Sync bottom-left AI batch buttons with checked `[✓]` selection vs automatic group counts."""
+        """Sync quick-select badge, bottom-left AI batch buttons, and `✓ Duyệt đạt` with checked `[✓]` selection."""
         checked = self.checked_document_ids()
         n_checked = len(checked)
+        self.btn_queue_quick_select.setText(
+            f"Chọn [✓] ({n_checked})" if n_checked > 0 else "Chọn [✓]"
+        )
         if n_checked > 0:
+            self.btn_verify.setEnabled(True)
+            self.btn_verify.setText(f"✓ Duyệt đạt ({n_checked})")
             self.btn_ai_reextract_batch.setEnabled(True)
             self.btn_ai_reextract_batch.setText(f"✨ Trích xuất AI đã chọn ({n_checked})")
             self.btn_ai_rescan_contracts_minutes.setEnabled(True)
@@ -1594,6 +1730,9 @@ class ReviewView(QWidget):
                 f"🔬 Scan nét Tr.1 đã chọn ({n_checked})"
             )
             return
+
+        self.btn_verify.setEnabled(self._current_doc is not None)
+        self.btn_verify.setText("✓ Duyệt đạt")
 
         req_count = sum(
             1

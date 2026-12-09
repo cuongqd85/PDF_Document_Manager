@@ -2089,6 +2089,81 @@ class DocumentRepository:
                 ),
             )
 
+    def mark_verified_batch(
+        self,
+        document_ids: list[int] | tuple[int, ...],
+        *,
+        lock_fields: list[str] | tuple[str, ...] | None = None,
+        note: str | None = None,
+        changed_by: str = "USER",
+    ) -> int:
+        """Atomically lock specified fields and mark all `document_ids` as HUMAN_VERIFIED in one SQLite transaction."""
+        unique_ids = [int(d) for d in dict.fromkeys(document_ids) if d is not None]
+        if not unique_ids:
+            return 0
+        valid_locks = [f for f in (lock_fields or ()) if f in TRACKED_FIELD_NAMES]
+        now = _utc_now_iso()
+        eff_note = note or "Người dùng duyệt đạt hàng loạt từ giao diện kiểm duyệt"
+        verified_count = 0
+
+        with self.db.transaction() as conn:
+            for doc_id in unique_ids:
+                row = conn.execute(
+                    "SELECT review_status, notes, locked_fields_json FROM documents WHERE id = ?",
+                    (doc_id,),
+                ).fetchone()
+                if not row:
+                    continue
+                old_status = str(row["review_status"])
+                locked = set(json.loads(row["locked_fields_json"] or "[]"))
+                if valid_locks:
+                    locked.update(valid_locks)
+                    for fname in valid_locks:
+                        conn.execute(
+                            """
+                            UPDATE document_field_traces
+                            SET is_locked = 1, locked_at = ?, updated_at = ?
+                            WHERE document_id = ? AND field_name = ?
+                            """,
+                            (now, now, doc_id, fname),
+                        )
+                conn.execute(
+                    """
+                    UPDATE documents
+                    SET review_status = ?,
+                        notes = COALESCE(?, notes),
+                        locked_fields_json = ?,
+                        reviewed_at = COALESCE(?, reviewed_at),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        ReviewStatus.HUMAN_VERIFIED.value,
+                        eff_note,
+                        json.dumps(sorted(locked), ensure_ascii=False),
+                        now,
+                        now,
+                        doc_id,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO document_audit_logs (
+                        document_id, field_name, action_type, old_value, new_value, changed_by, reason
+                    ) VALUES (?, 'review_status', ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        doc_id,
+                        AuditActionType.VERIFY.value,
+                        old_status,
+                        ReviewStatus.HUMAN_VERIFIED.value,
+                        changed_by,
+                        eff_note,
+                    ),
+                )
+                verified_count += 1
+        return verified_count
+
     def update_project(
         self,
         document_id: int,

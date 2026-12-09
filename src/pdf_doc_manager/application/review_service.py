@@ -131,6 +131,21 @@ class ReviewService:
             changed_by="USER",
         )
 
+    def mark_verified_batch(
+        self,
+        document_ids: list[int] | tuple[int, ...],
+        *,
+        lock_fields: list[str] | tuple[str, ...] | None = None,
+        note: str | None = None,
+    ) -> int:
+        """Atomically lock fields and mark all `document_ids` as HUMAN_VERIFIED in one transaction."""
+        return self.doc_repo.mark_verified_batch(
+            document_ids,
+            lock_fields=lock_fields,
+            note=note or "Người dùng đã kiểm tra và duyệt đạt hàng loạt",
+            changed_by="USER",
+        )
+
     def mark_needs_review(
         self,
         document_id: int,
