@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Sequence
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -146,13 +146,18 @@ class AdHocRenameDialog(QDialog):
         self._last_browse_dir = str(initial_dir or "")
         self.service = AdHocRenameService(doc_service.db, pdf_engine=doc_service.pdf_engine)
         self._items: list[AdHocFileItem] = []
+        self._visible_indices: list[int] = []
+        self._extracted_keys: set[str] = set()
         self._last_renamed_batch: list[tuple[Path, Path, int | None]] = []
         self._worker: _AdHocExtractWorker | None = None
         self._preview_slot = UiTaskSlot(self)
-        self._preview_row_idx: int = -1
+        self._preview_item_idx: int = -1
         self._preview_page: int = 1
         self._preview_page_count: int = 1
         self._preview_pixmap: QPixmap | None = None
+        self._auto_extract_timer = QTimer(self)
+        self._auto_extract_timer.setSingleShot(True)
+        self._auto_extract_timer.timeout.connect(self._run_scheduled_auto_extract)
 
         self.setWindowTitle("Đổi tên trực tiếp từ Thư mục / File PDF bất kỳ")
         self.setWindowFlags(
@@ -201,6 +206,11 @@ class AdHocRenameDialog(QDialog):
         act_row.setSpacing(6)
         self.btn_sel_all = QPushButton("☑ Chọn tất cả")
         self.btn_sel_none = QPushButton("☐ Bỏ chọn")
+        self.chk_only_unrenamed = QCheckBox("Chỉ hiện file chưa đổi tên")
+        self.chk_only_unrenamed.setToolTip(
+            "Ẩn và tự bỏ qua các file đã có tên chuẩn (VD HSTKKT_..., TKBVTC_..., 260722_CV_...) "
+            "để chỉ tập trung xử lý đúng các file chưa đổi tên"
+        )
         self.btn_extract_ai = QPushButton("✨ Trích xuất lại & Đề xuất tên (AI)")
         self.btn_extract_ai.setProperty("primary", True)
         self.btn_extract_ai.setToolTip(
@@ -219,7 +229,8 @@ class AdHocRenameDialog(QDialog):
         self.btn_stop_extract.setVisible(False)
         act_row.addWidget(self.btn_sel_all)
         act_row.addWidget(self.btn_sel_none)
-        act_row.addSpacing(8)
+        act_row.addWidget(self.chk_only_unrenamed)
+        act_row.addSpacing(6)
         act_row.addWidget(self.btn_extract_ai)
         act_row.addWidget(self.chk_fullpage_hd)
         act_row.addWidget(self.btn_extract_local)
@@ -312,6 +323,7 @@ class AdHocRenameDialog(QDialog):
         self.btn_clear_list.clicked.connect(self._clear_all)
         self.btn_sel_all.clicked.connect(lambda: self._set_all_selected(True))
         self.btn_sel_none.clicked.connect(lambda: self._set_all_selected(False))
+        self.chk_only_unrenamed.toggled.connect(lambda _=False: self._populate_table())
         self.btn_extract_ai.clicked.connect(lambda: self._start_extraction(use_ai=True))
         self.btn_extract_local.clicked.connect(lambda: self._start_extraction(use_ai=False))
         self.btn_stop_extract.clicked.connect(self._stop_extraction)
@@ -333,23 +345,53 @@ class AdHocRenameDialog(QDialog):
     # ------------------------------------------------------------------
     # Loading folders / files
     # ------------------------------------------------------------------
+    def _format_folder_source_summary(self, folder: Path | str) -> str:
+        total = len(self._items)
+        unrenamed = sum(1 for it in self._items if not it.already_standardized)
+        already_std = total - unrenamed
+        if already_std > 0 and unrenamed > 0:
+            return (
+                f"Thư mục: {folder} · {unrenamed} file chưa đổi tên "
+                f"(tự bỏ qua {already_std} file đã chuẩn)"
+            )
+        if already_std > 0 and unrenamed == 0:
+            return f"Thư mục: {folder} · Tất cả {already_std} file đều đã có tên chuẩn"
+        return f"Thư mục: {folder} ({total} PDF)"
+
     def load_folder(self, folder: Path | str, *, recursive: bool | None = None) -> int:
         rec = self.chk_recursive.isChecked() if recursive is None else bool(recursive)
         self._last_browse_dir = str(folder)
         pdfs = discover_pdfs_in_folder(folder, recursive=rec)
         cfg = self.settings_service.get_config()
-        self._items = self.service.load_items(pdfs, cfg.auto_rename)
-        self.lbl_source.setText(f"Thư mục: {folder} ({len(self._items)} PDF)")
+        self._items = self.service.load_items(pdfs, cfg.auto_rename, select_only_unrenamed=True)
+        self._extracted_keys.clear()
+        self._preview_item_idx = -1
+        unrenamed = sum(1 for it in self._items if not it.already_standardized)
+        already_std = len(self._items) - unrenamed
+        self.chk_only_unrenamed.blockSignals(True)
+        self.chk_only_unrenamed.setChecked(unrenamed > 0 and already_std > 0)
+        self.chk_only_unrenamed.blockSignals(False)
+        self.lbl_source.setText(self._format_folder_source_summary(folder))
         self._populate_table()
-        if self._items:
+        if self._visible_indices:
             self._preview_row(0)
         return len(self._items)
 
-    def add_files(self, file_paths: Sequence[Path | str], *, replace: bool = False) -> int:
+    def add_files(
+        self,
+        file_paths: Sequence[Path | str],
+        *,
+        replace: bool = False,
+        select_only_unrenamed: bool = False,
+    ) -> int:
         cfg = self.settings_service.get_config()
-        new_items = self.service.load_items(list(file_paths), cfg.auto_rename)
+        new_items = self.service.load_items(
+            list(file_paths), cfg.auto_rename, select_only_unrenamed=select_only_unrenamed
+        )
         if replace:
             self._items = new_items
+            self._extracted_keys.clear()
+            self._preview_item_idx = -1
         else:
             existing_keys = {str(it.file_path).lower() for it in self._items}
             for it in new_items:
@@ -360,7 +402,7 @@ class AdHocRenameDialog(QDialog):
             self._last_browse_dir = str(Path(file_paths[0]).parent)
         self.lbl_source.setText(f"Đã nạp {len(self._items)} file PDF")
         self._populate_table()
-        if self._items and self._preview_row_idx < 0:
+        if self._visible_indices and self._preview_item_idx < 0:
             self._preview_row(0)
         return len(self._items)
 
@@ -371,9 +413,14 @@ class AdHocRenameDialog(QDialog):
         append: bool = True,
         recursive: bool | None = None,
     ) -> int:
-        """Load any mix of local folders and individual `.pdf` files (e.g. from Windows Explorer or in-app context menus)."""
+        """Load any mix of local folders and individual `.pdf` files (e.g. from Windows Explorer or in-app context menus).
+
+        Folders automatically skip already-standardized PDFs (`select_only_unrenamed=True`) so the user only
+        deals with un-renamed files; explicitly picked individual PDFs are always kept selected.
+        """
         rec = self.chk_recursive.isChecked() if recursive is None else bool(recursive)
-        collected: list[Path] = []
+        folder_pdfs: list[Path] = []
+        explicit_pdfs: list[Path] = []
         single_folder: Path | None = None
         folder_count = 0
         for raw in paths:
@@ -384,18 +431,65 @@ class AdHocRenameDialog(QDialog):
                 if p.is_dir():
                     folder_count += 1
                     single_folder = p
-                    collected.extend(discover_pdfs_in_folder(p, recursive=rec))
+                    folder_pdfs.extend(discover_pdfs_in_folder(p, recursive=rec))
                 elif p.suffix.lower() == ".pdf" and _is_file_safe(p):
-                    collected.append(p)
+                    explicit_pdfs.append(p)
             except OSError:
                 continue
-        count = self.add_files(collected, replace=not append)
-        if folder_count == 1 and single_folder is not None and len(paths) == 1:
-            self._last_browse_dir = str(single_folder)
-            self.lbl_source.setText(f"Thư mục: {single_folder} ({count} PDF)")
-        elif count > 0:
-            self.lbl_source.setText(f"Đã nạp {count} file PDF từ vùng chọn")
+
+        if not append:
+            self._items.clear()
+            self._extracted_keys.clear()
+            self._preview_item_idx = -1
+
+        if folder_pdfs:
+            self.add_files(folder_pdfs, replace=False, select_only_unrenamed=True)
+        if explicit_pdfs:
+            self.add_files(explicit_pdfs, replace=False, select_only_unrenamed=False)
+
+        count = len(self._items)
+        if folder_count > 0 and not explicit_pdfs:
+            unrenamed = sum(1 for it in self._items if not it.already_standardized)
+            already_std = count - unrenamed
+            self.chk_only_unrenamed.blockSignals(True)
+            self.chk_only_unrenamed.setChecked(unrenamed > 0 and already_std > 0)
+            self.chk_only_unrenamed.blockSignals(False)
+            self._populate_table()
+            if self._visible_indices and self._preview_item_idx < 0:
+                self._preview_row(0)
+            if folder_count == 1 and single_folder is not None and len(paths) == 1:
+                self._last_browse_dir = str(single_folder)
+                self.lbl_source.setText(self._format_folder_source_summary(single_folder))
+        elif explicit_pdfs:
+            self.chk_only_unrenamed.blockSignals(True)
+            self.chk_only_unrenamed.setChecked(False)
+            self.chk_only_unrenamed.blockSignals(False)
+            self._populate_table()
+            if self._visible_indices and self._preview_item_idx < 0:
+                self._preview_row(0)
+            self.lbl_source.setText(f"Đã nạp {count} file PDF được chọn")
         return count
+
+    def schedule_auto_extract(self, *, delay_ms: int = 350) -> None:
+        """Automatically start proposing names for newly loaded selected files after a brief coalesce delay."""
+        if not any(it.selected for it in self._items):
+            return
+        self._auto_extract_timer.start(max(50, int(delay_ms)))
+
+    def _run_scheduled_auto_extract(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._auto_extract_timer.start(450)
+            return
+        pending = [
+            i
+            for i, it in enumerate(self._items)
+            if it.selected and str(it.file_path).lower() not in self._extracted_keys
+        ]
+        if not pending:
+            return
+        cfg = self.settings_service.get_config()
+        use_ai = bool(cfg.ai.enabled and cfg.ai.has_any_active_provider())
+        self._start_extraction(use_ai=use_ai, indices=pending)
 
     def _sync_win_context_menu_button(self) -> None:
         if os.name != "nt":
@@ -432,9 +526,10 @@ class AdHocRenameDialog(QDialog):
 
     def _show_table_context_menu(self, pos: object) -> None:
         row = self.tbl_files.rowAt(pos.y())  # type: ignore[attr-defined]
-        if not (0 <= row < len(self._items)):
+        if not (0 <= row < len(self._visible_indices)):
             return
-        item = self._items[row]
+        item_idx = self._visible_indices[row]
+        item = self._items[item_idx]
         menu = QMenu(self)
         act_ai = menu.addAction("✨ Trích xuất lại & Đề xuất tên (AI) cho dòng này")
         act_local = menu.addAction("⚡ Đề xuất nhanh (Text/OCR) cho dòng này")
@@ -448,9 +543,9 @@ class AdHocRenameDialog(QDialog):
         if chosen is None:
             return
         if chosen == act_ai:
-            self._start_extraction(use_ai=True, indices=[row])
+            self._start_extraction(use_ai=True, indices=[item_idx])
         elif chosen == act_local:
-            self._start_extraction(use_ai=False, indices=[row])
+            self._start_extraction(use_ai=False, indices=[item_idx])
         elif chosen == act_toggle:
             item.selected = not item.selected
             self.tbl_files.blockSignals(True)
@@ -493,8 +588,11 @@ class AdHocRenameDialog(QDialog):
             self.add_files(paths, replace=False)
 
     def _clear_all(self) -> None:
+        self._auto_extract_timer.stop()
         self._items.clear()
-        self._preview_row_idx = -1
+        self._visible_indices.clear()
+        self._extracted_keys.clear()
+        self._preview_item_idx = -1
         self.lbl_source.setText("Chưa chọn thư mục / file nào.")
         self.lbl_pv_img.setPixmap(QPixmap())
         self.lbl_pv_img.setText("Chọn một tệp bên trái để xem trước trang PDF.")
@@ -505,10 +603,16 @@ class AdHocRenameDialog(QDialog):
     # Table rendering & editing
     # ------------------------------------------------------------------
     def _populate_table(self) -> None:
+        only_unrenamed = self.chk_only_unrenamed.isChecked()
+        self._visible_indices = [
+            i
+            for i, it in enumerate(self._items)
+            if (not only_unrenamed) or (not it.already_standardized) or it.will_change
+        ]
         self.tbl_files.blockSignals(True)
-        self.tbl_files.setRowCount(len(self._items))
-        for r, item in enumerate(self._items):
-            self._write_row(r, item)
+        self.tbl_files.setRowCount(len(self._visible_indices))
+        for table_row, item_idx in enumerate(self._visible_indices):
+            self._write_row(table_row, self._items[item_idx])
         self.tbl_files.blockSignals(False)
         self._update_counters()
 
@@ -525,6 +629,8 @@ class AdHocRenameDialog(QDialog):
         it_orig = QTableWidgetItem(item.file_path.name)
         it_orig.setToolTip(str(item.file_path))
         it_orig.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        if item.already_standardized and not item.will_change:
+            it_orig.setForeground(QColor("#64748B"))
         self.tbl_files.setItem(row, self.COL_ORIGINAL, it_orig)
 
         it_tgt = QTableWidgetItem(item.proposed_name or item.file_path.name)
@@ -547,14 +653,16 @@ class AdHocRenameDialog(QDialog):
         if item.error_message:
             it_src.setToolTip(item.error_message)
             it_src.setForeground(QColor("#B91C1C"))
+        elif item.already_standardized and not item.will_change:
+            it_src.setForeground(QColor("#15803D"))
         self.tbl_files.setItem(row, self.COL_SOURCE, it_src)
 
     def _on_table_item_changed(self, tbl_item: QTableWidgetItem) -> None:
         row = tbl_item.row()
         col = tbl_item.column()
-        if not (0 <= row < len(self._items)):
+        if not (0 <= row < len(self._visible_indices)):
             return
-        item = self._items[row]
+        item = self._items[self._visible_indices[row]]
         if col == self.COL_CHECK:
             item.selected = tbl_item.checkState() == Qt.CheckState.Checked
             self._preview_row(row)
@@ -575,9 +683,9 @@ class AdHocRenameDialog(QDialog):
     def _set_all_selected(self, checked: bool) -> None:
         self.tbl_files.blockSignals(True)
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        for r, item in enumerate(self._items):
-            item.selected = checked
-            it = self.tbl_files.item(r, self.COL_CHECK)
+        for table_row, item_idx in enumerate(self._visible_indices):
+            self._items[item_idx].selected = checked
+            it = self.tbl_files.item(table_row, self.COL_CHECK)
             if it is not None:
                 it.setCheckState(state)
         self.tbl_files.blockSignals(False)
@@ -585,14 +693,18 @@ class AdHocRenameDialog(QDialog):
 
     def _update_counters(self) -> None:
         total = len(self._items)
+        shown = len(self._visible_indices)
+        hidden_std = max(0, total - shown)
         selected = [it for it in self._items if it.selected]
         will_change = [it for it in selected if it.will_change]
         busy = self._worker is not None and self._worker.isRunning()
-        self.lbl_status.setText(
-            f"Đã nạp {total} tệp · Đã tích {len(selected)} · {len(will_change)} tệp sẽ đổi tên"
-            if total > 0
-            else "Hãy chọn 1 thư mục bất kỳ hoặc các file PDF để bắt đầu."
-        )
+        if total > 0:
+            hidden_note = f" (đã ẩn {hidden_std} file đã chuẩn)" if hidden_std > 0 else ""
+            self.lbl_status.setText(
+                f"Hiển thị {shown}/{total} tệp{hidden_note} · Đã tích {len(selected)} · {len(will_change)} tệp sẽ đổi tên"
+            )
+        else:
+            self.lbl_status.setText("Hãy chọn 1 thư mục bất kỳ hoặc các file PDF để bắt đầu.")
         self.btn_extract_ai.setEnabled(len(selected) > 0 and not busy)
         self.btn_extract_local.setEnabled(len(selected) > 0 and not busy)
         self.btn_execute.setText(f"✓ Đổi tên các file đã chọn ({len(will_change)})")
@@ -612,6 +724,9 @@ class AdHocRenameDialog(QDialog):
                 self, "Chưa chọn tệp", "Vui lòng tích chọn ít nhất 1 tệp PDF để trích xuất & đề xuất tên."
             )
             return
+        for idx in indices:
+            if 0 <= idx < len(self._items):
+                self._extracted_keys.add(str(self._items[idx].file_path).lower())
         self.progress_bar.setRange(0, len(indices))
         self.progress_bar.setValue(0)
         self.progress_bar.setFormat("Đang khởi chạy trích xuất...")
@@ -640,10 +755,15 @@ class AdHocRenameDialog(QDialog):
             self._worker.request_stop()
             self.btn_stop_extract.setEnabled(False)
 
-    def _on_worker_item_updated(self, row: int) -> None:
-        if 0 <= row < len(self._items):
+    def _on_worker_item_updated(self, item_idx: int) -> None:
+        if 0 <= item_idx < len(self._items):
+            try:
+                table_row = self._visible_indices.index(item_idx)
+            except ValueError:
+                self._update_counters()
+                return
             self.tbl_files.blockSignals(True)
-            self._write_row(row, self._items[row])
+            self._write_row(table_row, self._items[item_idx])
             self.tbl_files.blockSignals(False)
             self._update_counters()
 
@@ -668,13 +788,14 @@ class AdHocRenameDialog(QDialog):
     # Standalone PDF preview
     # ------------------------------------------------------------------
     def _preview_row(self, row: int) -> None:
-        if not (0 <= row < len(self._items)):
+        if not (0 <= row < len(self._visible_indices)):
             return
-        if row == self._preview_row_idx and self._preview_pixmap is not None:
+        item_idx = self._visible_indices[row]
+        if item_idx == self._preview_item_idx and self._preview_pixmap is not None:
             return
-        self._preview_row_idx = row
+        self._preview_item_idx = item_idx
         self._preview_page = 1
-        item = self._items[row]
+        item = self._items[item_idx]
         self._preview_page_count = max(1, int(item.page_count or 1))
         self._render_preview_page(item.file_path, 1)
 
@@ -719,21 +840,21 @@ class AdHocRenameDialog(QDialog):
         self._preview_slot.submit(_work, _done)
 
     def _pv_prev_page(self) -> None:
-        if 0 <= self._preview_row_idx < len(self._items) and self._preview_page > 1:
+        if 0 <= self._preview_item_idx < len(self._items) and self._preview_page > 1:
             self._preview_page -= 1
-            self._render_preview_page(self._items[self._preview_row_idx].file_path, self._preview_page)
+            self._render_preview_page(self._items[self._preview_item_idx].file_path, self._preview_page)
 
     def _pv_next_page(self) -> None:
         if (
-            0 <= self._preview_row_idx < len(self._items)
+            0 <= self._preview_item_idx < len(self._items)
             and self._preview_page < self._preview_page_count
         ):
             self._preview_page += 1
-            self._render_preview_page(self._items[self._preview_row_idx].file_path, self._preview_page)
+            self._render_preview_page(self._items[self._preview_item_idx].file_path, self._preview_page)
 
     def _pv_open_external(self) -> None:
-        if 0 <= self._preview_row_idx < len(self._items):
-            self.doc_service.open_pdf_external(self._items[self._preview_row_idx].file_path)
+        if 0 <= self._preview_item_idx < len(self._items):
+            self.doc_service.open_pdf_external(self._items[self._preview_item_idx].file_path)
 
     # ------------------------------------------------------------------
     # Rename execution & Undo
@@ -810,6 +931,9 @@ class AdHocRenameDialog(QDialog):
             if old_p is not None and _is_file_safe(old_p):
                 item.file_path = old_p
                 item.proposed_name = old_p.name
+                item.already_standardized = False
+                item.selected = True
+                item.source_info = "↶ Đã khôi phục tên gốc"
         self._last_renamed_batch.clear()
         if restored > 0:
             self.files_renamed.emit()
@@ -823,6 +947,7 @@ class AdHocRenameDialog(QDialog):
         return restored, errors
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        self._auto_extract_timer.stop()
         if self._worker is not None and self._worker.isRunning():
             self._worker.request_stop()
             self._worker.wait(3000)

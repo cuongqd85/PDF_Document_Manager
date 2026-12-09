@@ -557,11 +557,13 @@ def _launch_adhoc_rename_gui(
     doc_svc = DocumentService(ctx.db)
     dlg = AdHocRenameDialog(doc_svc, settings_svc)
     dlg.load_mixed_paths(list(raw_paths), append=True)
+    dlg.schedule_auto_extract(delay_ms=400)
 
     bridge = _IpcPathBridge(dlg)
 
     def _on_incoming_paths(more_paths: list[str]) -> None:
         dlg.load_mixed_paths(more_paths, append=True)
+        dlg.schedule_auto_extract(delay_ms=400)
         dlg.raise_()
         dlg.activateWindow()
 

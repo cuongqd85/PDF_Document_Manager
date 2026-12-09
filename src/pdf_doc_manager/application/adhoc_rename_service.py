@@ -20,6 +20,7 @@ from pdf_doc_manager.application.file_renamer import (
     fit_filename_to_path_limit,
     is_contract_or_minutes_doc,
     is_design_or_survey_dossier_doc,
+    is_standardized_filename,
     is_technical_dossier_doc,
 )
 from pdf_doc_manager.application.rename_history_service import (
@@ -68,6 +69,7 @@ class AdHocFileItem:
     proposed_name: str = ""
     source_info: str = ""
     selected: bool = True
+    already_standardized: bool = False
     error_message: str = ""
 
     @property
@@ -140,8 +142,15 @@ class AdHocRenameService:
         self,
         file_paths: Sequence[Path | str],
         rename_config: AutoRenameConfig,
+        *,
+        select_only_unrenamed: bool = False,
     ) -> list[AdHocFileItem]:
-        """Build `AdHocFileItem` list from arbitrary PDF paths, auto-hydrating metadata from SQLite if tracked."""
+        """Build `AdHocFileItem` list from arbitrary PDF paths, auto-hydrating metadata from SQLite if tracked.
+
+        When `select_only_unrenamed=True` (typical when opening a whole folder), files whose filename is already
+        standardized are automatically marked `already_standardized=True`, left unchecked (`selected=False`),
+        and sorted below un-renamed files so the user never has to manually sift through already-renamed files.
+        """
         items: list[AdHocFileItem] = []
         seen: set[str] = set()
         for raw_p in file_paths:
@@ -153,6 +162,7 @@ class AdHocRenameService:
                 continue
             seen.add(key)
 
+            already_std = is_standardized_filename(clean_p.name)
             db_doc = self.doc_repo.get_by_path(str(clean_p))
             if db_doc is not None:
                 item = AdHocFileItem(
@@ -165,15 +175,33 @@ class AdHocRenameService:
                     doc_number=db_doc.doc_number,
                     issuer_name=db_doc.issuer_name,
                     summary=db_doc.summary,
-                    source_info=f"Từ CSDL · {db_doc.doc_type or 'Chưa phân loại'}",
+                    already_standardized=already_std,
+                    selected=(not already_std) if select_only_unrenamed else True,
+                    source_info=(
+                        "✔ Đã chuẩn (bỏ qua)"
+                        if (already_std and select_only_unrenamed)
+                        else f"Từ CSDL · {db_doc.doc_type or 'Chưa phân loại'}"
+                    ),
                 )
             else:
                 item = AdHocFileItem(
                     file_path=clean_p,
-                    source_info="Chưa trích xuất · Bấm Trích xuất & Đề xuất",
+                    already_standardized=already_std,
+                    selected=(not already_std) if select_only_unrenamed else True,
+                    source_info=(
+                        "✔ Đã chuẩn (bỏ qua)"
+                        if (already_std and select_only_unrenamed)
+                        else "Chưa đổi tên · Sẵn sàng trích xuất"
+                    ),
                 )
-            item.proposed_name = self.build_proposal(item, rename_config)
+            item.proposed_name = (
+                clean_p.name
+                if (already_std and select_only_unrenamed)
+                else self.build_proposal(item, rename_config)
+            )
             items.append(item)
+        if select_only_unrenamed:
+            items.sort(key=lambda it: (1 if it.already_standardized else 0, it.file_path.name.lower()))
         return items
 
     def extract_and_propose_item(
@@ -341,6 +369,9 @@ class AdHocRenameService:
                 dest = outcome.dest_path
                 item.file_path = dest
                 item.proposed_name = dest.name
+                item.already_standardized = True
+                item.selected = False
+                item.source_info = "✔ Đã đổi tên xong"
                 renamed_pairs.append((src, dest, item.db_doc_id))
 
                 if item.db_doc_id is not None:

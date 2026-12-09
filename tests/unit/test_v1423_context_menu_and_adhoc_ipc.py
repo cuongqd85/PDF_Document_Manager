@@ -278,3 +278,111 @@ def test_in_app_context_menus_and_settings_toggle(qapp: QApplication, tmp_path: 
     set_v.close()
 
     db.close(final=True)
+
+
+# ---------------------------------------------------------------------------
+# 5. Smart un-renamed filtering when opening a folder (skip already-standardized files)
+# ---------------------------------------------------------------------------
+def test_folder_load_skips_already_standardized_files_and_direct_subset_rename(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    _cfg, db, doc_svc, settings_svc = _make_db_env(tmp_path)
+    mix_dir = tmp_path / "MixedFolder"
+    std1 = _make_pdf(mix_dir / "HSTKKT_QI_Thuyet-minh-chung.pdf")
+    std2 = _make_pdf(mix_dir / "260722_CV_2591-BQLDA_Tinh-hinh-GPMB.pdf")
+    raw1 = _make_pdf(mix_dir / "scan_chua_doi_01.pdf")
+    raw2 = _make_pdf(mix_dir / "2024-11-01_HSTK_KhongSo_Cau_vuot.pdf")
+
+    dlg = AdHocRenameDialog(doc_svc, settings_svc)
+    try:
+        total = dlg.load_mixed_paths([mix_dir], append=False)
+        assert total == 4
+        # Folder has both already-standardized & un-renamed files -> auto-filter ON!
+        assert dlg.chk_only_unrenamed.isChecked() is True
+        assert dlg.tbl_files.rowCount() == 2
+        visible_names = {
+            dlg.tbl_files.item(r, dlg.COL_ORIGINAL).text() for r in range(dlg.tbl_files.rowCount())
+        }
+        assert visible_names == {raw1.name, raw2.name}
+        selected_names = {it.file_path.name for it in dlg._items if it.selected}
+        assert selected_names == {raw1.name, raw2.name}
+
+        # Unchecking filter shows all 4, while already-standardized files remain unchecked
+        dlg.chk_only_unrenamed.setChecked(False)
+        assert dlg.tbl_files.rowCount() == 4
+        assert {it.file_path.name for it in dlg._items if it.already_standardized} == {
+            std1.name,
+            std2.name,
+        }
+
+        # Explicit individual file pick keeps all chosen files visible & selected
+        dlg.load_mixed_paths([std1, raw1], append=False)
+        assert dlg.chk_only_unrenamed.isChecked() is False
+        assert dlg.tbl_files.rowCount() == 2
+        assert all(it.selected for it in dlg._items)
+        dlg._wait_preview_idle()
+    finally:
+        dlg.close()
+
+    # RenameView direct subset rename renames ONLY explicitly targeted docs
+    folder_repo = FolderRepository(db)
+    doc_repo = DocumentRepository(db)
+    wf = folder_repo.ensure_folder(WatchedFolder(path=str(mix_dir), display_name="Mix"))
+    assert wf.id is not None
+    id1 = doc_repo.upsert_document(
+        DocumentRecord(
+            folder_id=wf.id,
+            folder_path=str(mix_dir),
+            relative_path=raw1.name,
+            file_path=str(raw1),
+            file_name=raw1.name,
+            file_size=raw1.stat().st_size,
+            mtime_ns=raw1.stat().st_mtime_ns,
+            sha256="1" * 64,
+            page_count=1,
+            pdf_type=PdfType.SCANNED,
+            file_sync_state=FileSyncState.READY,
+            doc_type="Công văn",
+            issue_date="2026-07-22",
+            doc_number="101/CV-BQL",
+            summary="Bao cao tien do",
+        )
+    )
+    id2 = doc_repo.upsert_document(
+        DocumentRecord(
+            folder_id=wf.id,
+            folder_path=str(mix_dir),
+            relative_path=raw2.name,
+            file_path=str(raw2),
+            file_name=raw2.name,
+            file_size=raw2.stat().st_size,
+            mtime_ns=raw2.stat().st_mtime_ns,
+            sha256="2" * 64,
+            page_count=1,
+            pdf_type=PdfType.SCANNED,
+            file_sync_state=FileSyncState.READY,
+            doc_type="Thiết kế kỹ thuật",
+            summary="Cau vuot song",
+        )
+    )
+    rec1 = doc_repo.get_by_id(id1)
+    rec2 = doc_repo.get_by_id(id2)
+    assert rec1 is not None and rec2 is not None
+
+    rv = RenameView(doc_svc, settings_svc)
+    try:
+        rv._all_documents = [rec1, rec2]
+        rv._documents = [rec1, rec2]
+        # Even if both are checked, passing docs=[rec1] renames ONLY rec1
+        rv._check_state = {int(id1): True, int(id2): True}
+        ok_n, skip_n, errs = rv.execute_selected(
+            silent=True, confirm=False, docs=[rec1], include_protected=True
+        )
+        assert ok_n == 1 and skip_n == 0 and errs == []
+        assert not raw1.exists()
+        assert raw2.exists()
+    finally:
+        rv.shutdown_async()
+        rv.close()
+
+    db.close(final=True)

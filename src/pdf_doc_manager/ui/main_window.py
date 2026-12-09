@@ -1376,7 +1376,7 @@ class MainWindow(QMainWindow):
             self.lbl_status_summary.setText(res.message)
 
     def open_adhoc_rename_for_paths(self, paths: list[str]) -> None:
-        """Open `AdHocRenameDialog` pre-loaded with selected PDF file paths / folders."""
+        """Open `AdHocRenameDialog` pre-loaded with selected PDF file paths / folders and auto-propose names."""
         from pdf_doc_manager.ui.widgets.adhoc_rename_dialog import AdHocRenameDialog
 
         dlg = AdHocRenameDialog(
@@ -1387,6 +1387,7 @@ class MainWindow(QMainWindow):
         )
         if paths:
             dlg.load_mixed_paths(paths, append=True)
+            dlg.schedule_auto_extract(delay_ms=120)
         dlg.files_renamed.connect(self._on_data_mutated)
         dlg.exec()
 

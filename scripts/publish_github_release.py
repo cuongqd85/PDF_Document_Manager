@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.23.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.24.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.23"
-RELEASE_TITLE = "PDF Document Manager v1.4.23 (Menu chuột phải Windows Explorer & trong ứng dụng — Rà soát, trích xuất lại & Đề xuất đổi tên)"
+TAG_NAME = "v1.4.24"
+RELEASE_TITLE = "PDF Document Manager v1.4.24 (Tự lọc chỉ hiện file chưa đổi tên & Tự động đề xuất ngay khi chuột phải)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,20 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.22` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.23` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.23 (Menu chuột phải Windows Explorer & trong ứng dụng — Rà soát, trích xuất lại & Đề xuất đổi tên)\n\n"
-        "**Mới trong v1.4.23:**\n"
+        "## PDF Document Manager v1.4.24 (Tự lọc chỉ hiện file chưa đổi tên & Tự động đề xuất ngay khi chuột phải)\n\n"
+        "**Mới trong v1.4.24:**\n"
+        "- **Tự động lọc bỏ file đã chuẩn — chỉ tập trung vào đúng các file CHƯA ĐỔI TÊN (tránh phải rà soát lại hàng loạt):**\n"
+        "  - Khi mở hoặc chuột phải vào một **thư mục bất kỳ** (trong Windows Explorer hoặc nút `📂 Chọn thư mục bất kỳ...`), hộp thoại tự nhận diện các file đã có tên chuẩn (`HSTKKT_...`, `TKBVTC_...`, `BCKS_...`, `260722_CV_...`, `PLHD_...`, `BBLV_...`), **tự ẩn và bỏ tích** toàn bộ file đã chuẩn — chỉ giữ lại & tích sẵn đúng các file chưa đổi tên (có ô tích **`Chỉ hiện file chưa đổi tên`** để bật/tắt bất cứ lúc nào).\n"
+        "- **Tự động trích xuất & đề xuất tên ngay tức thì khi chuột phải chọn file (không cần bấm thêm bước):**\n"
+        "  - Khi bạn thấy 1 hoặc vài file chưa đổi tên và **chuột phải → Rà soát, trích xuất lại & Đề xuất đổi tên...** (từ Windows Explorer hoặc từ Danh mục / Review / Đổi tên), hộp thoại tự chạy đề xuất tên chuẩn ngay khi mở (sau 0.4 giây gom đủ các file chọn trong Explorer) — bạn chỉ cần xem nhanh và bấm **`✓ Đổi tên`**.\n"
+        "- **Đổi tên trực tiếp riêng đúng N tệp đang chuột phải trong tab Đổi tên & Lưu trữ:**\n"
+        "  - Chuột phải vào 1 hoặc vài dòng chưa đổi tên → **`✓ Đổi tên ngay N tệp này`** để đổi tên đúng các file đó ngay lập tức mà không đụng đến các dòng khác trong bảng.\n\n"
+        "**Từ v1.4.23:**\n"
         "- **Tích hợp Menu chuột phải trực tiếp trên Windows Explorer (không cần quyền Admin — HKCU):**\n"
         "  - Bật/tắt 1 chạm ngay trong **Cài đặt → Menu chuột phải Windows** hoặc nút **`🖱️ Gắn chuột phải Windows`** trên hộp thoại đổi tên trực tiếp.\n"
         "  - Khi chọn **1 file PDF**, **nhiều file PDF cùng lúc**, **1 thư mục**, hoặc chuột phải vào **nền trống của thư mục** trong Windows Explorer → chọn **`PDF Document Manager — Trích xuất lại & Đề xuất đổi tên...`**.\n"
@@ -539,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Add Windows Explorer & In-App Right-Click Context Menus for Re-extract & Propose Rename (with multi-file loopback IPC)",
+            "message": f"Release {TAG_NAME}: Auto-filter un-renamed files, auto-propose on right-click, and direct subset rename in RenameView",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

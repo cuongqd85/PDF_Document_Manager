@@ -1701,20 +1701,28 @@ class RenameView(QWidget):
                 QMessageBox.information(self, "Hoàn tất phân loại thông minh", msg)
         return filed, skipped, errors
 
-    def build_plan_items(self, *, include_protected: bool = False) -> list[FileOperationPlanItem]:
-        """Collect ALL checked documents (every page) with edited names & chosen archive folders.
+    def build_plan_items(
+        self,
+        *,
+        include_protected: bool = False,
+        docs: list[DocumentRecord] | None = None,
+    ) -> list[FileOperationPlanItem]:
+        """Collect ALL checked documents (every page) or explicit `docs` with edited names & archive folders.
 
         Already-standardized files are excluded in In-place mode unless the user explicitly
         enabled 'Cho phép đổi lại tên file đã đúng chuẩn' (or `include_protected=True`).
         """
         rcfg = self._active_rename_config()
+        source_docs = self.selected_documents_all_pages() if docs is None else docs
         items: list[FileOperationPlanItem] = []
-        for doc in self.selected_documents_all_pages():
+        for doc in source_docs:
+            if doc.id is None:
+                continue
             if not include_protected and self._is_protected(doc):
                 continue
             items.append(
                 FileOperationPlanItem(
-                    doc_id=int(doc.id),  # type: ignore[arg-type]
+                    doc_id=int(doc.id),
                     source_path=Path(doc.file_path),
                     target_filename=self._target_for(doc, rcfg),
                     archive_subfolder=self._archive_for(doc),
@@ -1752,14 +1760,19 @@ class RenameView(QWidget):
         return reply == QMessageBox.StandardButton.Yes
 
     def execute_selected(
-        self, *, silent: bool = False, confirm: bool | None = None
+        self,
+        *,
+        silent: bool = False,
+        confirm: bool | None = None,
+        docs: list[DocumentRecord] | None = None,
+        include_protected: bool = False,
     ) -> tuple[int, int, list[str]]:
-        """Run selected rename / copy / Ban QLDA archive operations across ALL pages.
+        """Run selected rename / copy / Ban QLDA archive operations across ALL pages (or explicit `docs`).
 
         Always asks for explicit confirmation in interactive mode, shows progress for large
         batches, and tags every audit row with a batch id so the run can be undone.
         """
-        plan = self.build_plan_items()
+        plan = self.build_plan_items(include_protected=include_protected, docs=docs)
         if not plan:
             if not silent:
                 QMessageBox.information(
@@ -1957,8 +1970,8 @@ class RenameView(QWidget):
         act_adhoc = menu.addAction(
             f"✨ Rà soát, trích xuất lại & Đề xuất đổi tên ({n_sel} tệp)..."
         )
-        act_execute = menu.addAction(f"✓ Thực thi đổi tên ngay các tệp đã tích")
-        act_execute.setEnabled(self.btn_execute.isEnabled())
+        act_execute = menu.addAction(f"✓ Đổi tên ngay {n_sel} tệp này")
+        act_execute.setEnabled(bool(targets))
         menu.addSeparator()
         is_chk = self._is_checked(doc)
         act_toggle = menu.addAction("☐ Bỏ tích dòng này" if is_chk else "☑ Tích chọn dòng này")
@@ -1971,9 +1984,9 @@ class RenameView(QWidget):
             return
         if chosen == act_adhoc:
             paths = [d.file_path for d in targets if d.file_path]
-            self.open_adhoc_rename_dialog(initial_paths=paths)
+            self.open_adhoc_rename_dialog(initial_paths=paths, auto_extract=True)
         elif chosen == act_execute:
-            self.execute_selected()
+            self.execute_selected(docs=targets, include_protected=True)
         elif chosen == act_toggle and doc.id is not None:
             new_state = not is_chk
             self._check_state[int(doc.id)] = new_state
@@ -1995,7 +2008,10 @@ class RenameView(QWidget):
                 QMessageBox.warning(self, "Không thể mở PDF", msg)
 
     def open_adhoc_rename_dialog(
-        self, *, initial_paths: list[Path | str] | None = None
+        self,
+        *,
+        initial_paths: list[Path | str] | None = None,
+        auto_extract: bool = False,
     ) -> None:
         """Open interactive dialog to browse ANY local folder/PDF files, re-extract proposals, and rename safely."""
         from pdf_doc_manager.ui.widgets.adhoc_rename_dialog import AdHocRenameDialog
@@ -2008,6 +2024,8 @@ class RenameView(QWidget):
         )
         if initial_paths:
             dlg.load_mixed_paths(initial_paths, append=True)
+            if auto_extract:
+                dlg.schedule_auto_extract(delay_ms=120)
         dlg.files_renamed.connect(self._on_smart_filing_files_changed)
         dlg.exec()
 
