@@ -11,6 +11,12 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from pdf_doc_manager.application.file_renamer import (
+    _copy_file_safe,
+    _is_file_safe,
+    _lp,
+    _makedirs_safe,
+    _move_file_safe,
+    _stat_safe,
     _unique_destination,
     build_standardized_filename,
 )
@@ -120,6 +126,11 @@ DEFAULT_SUBFOLDER_ROUTING_RULES: tuple[dict[str, Any], ...] = (
         "display_label": SMART_PROJECT_SUBFOLDER_LABELS["02_Thiet_ke_Du_toan_Tham_dinh"],
         "doc_types": [
             "Hồ sơ thiết kế",
+            "Thiết kế kỹ thuật",
+            "Thiết kế bản vẽ thi công",
+            "Thiết kế cơ sở",
+            "Thuyết minh",
+            "Bản tính",
             "Bản vẽ",
             "Chỉ dẫn kỹ thuật",
             "Dự toán / Bảng giá",
@@ -136,11 +147,14 @@ DEFAULT_SUBFOLDER_ROUTING_RULES: tuple[dict[str, Any], ...] = (
             "thẩm định",
             "thẩm tra",
             "khảo sát",
+            "hstkkt",
             "tkkt",
             "tkbvtc",
             "tkcs",
             "bvtc",
             "chỉ dẫn kỹ thuật",
+            "bảng tính",
+            "bản tính",
         ],
         "priority": 20,
     },
@@ -889,7 +903,7 @@ class ProjectOrganizerService:
                 message="Văn bản đang ở hàng đợi Chờ AI (PENDING_AI) — hoãn đổi tên & xếp thư mục để tránh sai lệch.",
             )
 
-        if not src_path.is_file():
+        if not _is_file_safe(src_path):
             return SmartFilingOutcome(
                 document_id=doc.id,
                 status="ERROR",
@@ -975,11 +989,11 @@ class ProjectOrganizerService:
 
         try:
             if norm_action == "COPY":
-                if os.path.normcase(str(src_path.resolve())) != os.path.normcase(str(dest_path.resolve())):
-                    shutil.copy2(str(src_path), str(dest_path))
+                if os.path.normcase(os.path.abspath(str(src_path))) != os.path.normcase(os.path.abspath(str(dest_path))):
+                    _copy_file_safe(src_path, dest_path)
             else:
-                if os.path.normcase(str(src_path.resolve())) != os.path.normcase(str(dest_path.resolve())):
-                    shutil.move(str(src_path), str(dest_path))
+                if os.path.normcase(os.path.abspath(str(src_path))) != os.path.normcase(os.path.abspath(str(dest_path))):
+                    _move_file_safe(src_path, dest_path)
         except OSError as exc:
             return SmartFilingOutcome(
                 document_id=doc.id,
@@ -1178,18 +1192,18 @@ class ProjectOrganizerService:
         restored_target = src_orig
         try:
             if action == "COPY":
-                if dest_cur.is_file():
-                    dest_cur.unlink()
+                if _is_file_safe(dest_cur):
+                    os.unlink(_lp(dest_cur))
             else:
-                if not dest_cur.is_file():
+                if not _is_file_safe(dest_cur):
                     return UndoMoveOutcome(
                         ok=False,
                         history_id=history_id,
                         message=f"Không tìm thấy tệp hiện tại để hoàn tác: {dest_cur}",
                     )
-                src_orig.parent.mkdir(parents=True, exist_ok=True)
+                _makedirs_safe(src_orig.parent)
                 restored_target = _unique_destination(src_orig.parent, src_orig.name, dest_cur)
-                shutil.move(str(dest_cur), str(restored_target))
+                _move_file_safe(dest_cur, restored_target)
         except OSError as exc:
             return UndoMoveOutcome(
                 ok=False,
@@ -1202,8 +1216,8 @@ class ProjectOrganizerService:
 
         if action == "MOVE" and doc_id is not None:
             doc = self.doc_repo.get_by_id(int(doc_id))
-            if doc is not None and restored_target.is_file():
-                st = restored_target.stat()
+            if doc is not None and _is_file_safe(restored_target):
+                st = _stat_safe(restored_target)
                 folder = self.folder_repo.get_by_id(doc.folder_id)
                 rel_path = restored_target.name
                 if folder is not None:

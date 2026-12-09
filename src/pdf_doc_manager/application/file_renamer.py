@@ -15,6 +15,7 @@ import hashlib
 import os
 import re
 import shutil
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -47,6 +48,10 @@ from pdf_doc_manager.infrastructure.extraction.normalizer import (
     strip_accents,
     to_matching_upper,
 )
+from pdf_doc_manager.infrastructure.watcher.win_fs_utils import (
+    strip_windows_long_path_prefix,
+    to_windows_long_path,
+)
 
 # Matches both legacy ISO (`2026-07-22_CV_...`) and compact Option A (`260722_CV_...`, `20260722_...`, `26.07.22_...`).
 # Deliberately EXCLUDES placeholder `0000-00-00` from valid standardized filenames so legacy
@@ -68,10 +73,90 @@ _STANDARD_DATE_PREFIX = (
     r"\d{2}\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])"
     r")"
 )
+_DESIGN_STAGE_PREFIXES_RE = r"(?:HSTKKT|TKBVTC|TKCS|HSTK|BCNCKT|BCNCTKT|BCKTKT|BCKS|KS|CDKT|BV|BT|DT)"
+_CONSULTANT_ARCHIVE_CODE_RE = re.compile(
+    r"^(?:\d{2,4}-[A-Za-z]{2,8}-\d{2,5}(?:-[A-Za-z0-9\.]{1,8})*|"
+    r"[A-Za-z]{3,8}-\d{2,5}(?:-[A-Za-z0-9\.]{1,8})+|"
+    r"[A-Za-z]{3,8}\d{1,4}-\d{1,5}(?:-[A-Za-z0-9\.]{1,8})*)$",
+    re.IGNORECASE,
+)
+_LEGACY_KHONGSO_RE = re.compile(r"(?:^|[_\-\s\.])KhongSo(?=$|[_\-\s\.])", re.IGNORECASE)
+_LEGACY_PVB_EMBEDDED_RE = re.compile(r"(?:[_\-]PVB(?:[_\-\.]|$))", re.IGNORECASE)
+_LEGACY_DATED_DESIGN_RE = re.compile(
+    rf"^{_STANDARD_DATE_PREFIX_VALID}[_ ](?:HSTK|HSTKKT|TKKT|TKBVTC|TKCS|BCKS|KS|BCNCKT|BCNCTKT|BCKTKT|BV|CDKT|BT|DT|HS)[_ ]",
+    re.IGNORECASE,
+)
+_LEGACY_UNOPTIMIZED_DESIGN_STEM_RE = re.compile(
+    r"^(?:HSTK|BV)[_ ](?:Ho[\-_ ]so[\-_ ]thiet[\-_ ]ke|Thiet[\-_ ]ke[\-_ ](?:ky[\-_ ]thuat|ban[\-_ ]ve[\-_ ]thi[\-_ ]cong|co[\-_ ]so)|"
+    r"Buoc[\-_ ]thiet[\-_ ]ke|Quyen[\-_ ])",
+    re.IGNORECASE,
+)
 _STANDARD_FILENAME_RE = re.compile(
     rf"^(?:{_STANDARD_DATE_PREFIX_VALID}_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?)|"
     rf"{_STANDARD_DATE_PREFIX_VALID} (?:[A-Z]{{2,6}} )?\d{{1,6}}-[A-Z0-9\-\.]{{2,30}} [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?)|"
-    rf"(?:PLHD|HD)_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?))$",
+    rf"(?:PLHD|HD)_[A-Za-z0-9\-\.]{{1,40}}_[^\s]+\.(?:pdf|docx?)|"
+    rf"{_DESIGN_STAGE_PREFIXES_RE}_[A-Za-z0-9][A-Za-z0-9\-\.]*(?:_[A-Za-z0-9][A-Za-z0-9\-\.]*)*\.(?:pdf|docx?)|"
+    rf"{_DESIGN_STAGE_PREFIXES_RE} [A-Za-z0-9][A-Za-z0-9\- ]+\.(?:pdf|docx?))$",
+)
+
+_DESIGN_DOSSIER_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
+    {
+        "HO SO THIET KE",
+        "HO SO THIET KE KY THUAT",
+        "HO SO THIET KE BAN VE THI CONG",
+        "HO SO THIET KE CO SO",
+        "THIET KE KY THUAT",
+        "THIET KE BAN VE THI CONG",
+        "THIET KE CO SO",
+        "THUYET MINH THIET KE",
+        "THUYET MINH",
+        "BAN VE",
+        "BAN VE THIET KE",
+        "BAN VE THI CONG",
+        "CHI DAN KY THUAT",
+        "BAN TINH",
+        "BANG TINH",
+        "BAN TINH KET CAU",
+        "DU TOAN",
+        "DU TOAN / BANG GIA",
+        "BANG GIA",
+    }
+)
+_SURVEY_DOSSIER_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
+    {
+        "BAO CAO KHAO SAT",
+        "HO SO KHAO SAT",
+        "KHAO SAT",
+        "KHAO SAT DIA CHAT",
+        "KHAO SAT DIA HINH",
+        "KHAO SAT THUY VAN",
+        "NHIEM VU KHAO SAT",
+    }
+)
+_FEASIBILITY_DOSSIER_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
+    {
+        "BAO CAO NGHIEN CUU KHA THI",
+        "BAO CAO NGHIEN CUU TIEN KHA THI",
+        "BAO CAO KINH TE - KY THUAT",
+        "BAO CAO KINH TE KY THUAT",
+    }
+)
+_DESIGN_GENERIC_FALLBACK_TYPES: frozenset[str] = frozenset(
+    {"", "HS", "HO SO", "VB", "VAN BAN", "PHI VAN BAN"}
+)
+_DESIGN_CONTENT_CUE_RE = re.compile(
+    r"(?:HO[\s_\-]+SO[\s_\-]+THIET[\s_\-]+KE|"
+    r"THIET[\s_\-]+KE[\s_\-]+(?:KY[\s_\-]+THUAT|BAN[\s_\-]+VE[\s_\-]+THI[\s_\-]+CONG|CO[\s_\-]+SO)|"
+    r"CHI[\s_\-]+DAN[\s_\-]+KY[\s_\-]+THUAT|"
+    r"BAN[G]?[\s_\-]+TINH[\s_\-]+KET[\s_\-]+CAU|"
+    r"(?:^|[^A-Z0-9])(?:HSTKKT|TKBVTC|TKKT|TKCS|HSTK|BVTC|CDKT)(?:[^A-Z0-9]|$))",
+    re.IGNORECASE,
+)
+_SURVEY_CONTENT_CUE_RE = re.compile(
+    r"(?:BAO[\s_\-]+CAO[\s_\-]+KHAO[\s_\-]+SAT|HO[\s_\-]+SO[\s_\-]+KHAO[\s_\-]+SAT|"
+    r"KHAO[\s_\-]+SAT[\s_\-]+(?:DIA[\s_\-]+CHAT|DIA[\s_\-]+HINH|THUY[\s_\-]+VAN)|"
+    r"(?:^|[^A-Z0-9])(?:BCKS|KS)(?:[^A-Z0-9]|$))",
+    re.IGNORECASE,
 )
 
 _CONTRACT_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
@@ -100,13 +185,63 @@ _CONTRACT_MINUTES_FILENAME_RE = re.compile(
 
 _TECHNICAL_DOSSIER_FILENAME_RE = re.compile(
     r"(?:^|[^A-Z0-9])(?:"
-    r"BCNCKT|BCNCTKT|BCKTKT|BCKS|BCTT|HSTK|TKCS|TKKT|TKBVTC|BVTC|BTD|CDKT|HSMT|HSDT|BPTC|"
+    r"BCNCKT|BCNCTKT|BCKTKT|BCKS|BCTT|HSTK|HSTKKT|TKCS|TKKT|TKBVTC|BVTC|BTD|CDKT|HSMT|HSDT|BPTC|"
     r"BV|DT|TM|BT|"
-    r"THUYET[\-_ ]?MINH|BAN[\-_ ]?TINH|BAN[\-_ ]?VE|DU[\-_ ]?TOAN|TIEN[\-_ ]?DO|"
-    r"KHAO[\-_ ]?SAT|THAM[\-_ ]?TRA|TAP[\-_ ]?(?:I|II|III|IV|V|\d+)"
+    r"THUYET[\-_ ]?MINH|BAN[G]?[\-_ ]?TINH|BAN[\-_ ]?VE|DU[\-_ ]?TOAN|TIEN[\-_ ]?DO|"
+    r"KHAO[\-_ ]?SAT|THAM[\-_ ]?TRA|TAP[\-_ ]?(?:I|II|III|IV|V|\d+)|QUYEN[\-_ ]?(?:I|II|III|IV|V|\d+)"
     r")(?:[^A-Z0-9]|$)",
     re.IGNORECASE,
 )
+
+
+def is_design_dossier_doc(
+    doc_type: str | None = None,
+    summary: str | None = None,
+    file_name: str | Path | None = None,
+) -> bool:
+    """Return True for design dossiers (HSTKKT, TKBVTC, TKCS, Bản vẽ, Chỉ dẫn kỹ thuật, Bảng tính, Dự toán)."""
+    up_type = to_matching_upper(doc_type or "")
+    if up_type in _DESIGN_DOSSIER_DOC_TYPE_UPPERS:
+        return True
+    if up_type in _DESIGN_GENERIC_FALLBACK_TYPES:
+        probe = to_matching_upper(
+            f"{summary or ''} {Path(str(file_name)).stem if file_name else ''}"
+        )
+        if probe and _DESIGN_CONTENT_CUE_RE.search(probe):
+            return True
+    return False
+
+
+def is_survey_dossier_doc(
+    doc_type: str | None = None,
+    summary: str | None = None,
+    file_name: str | Path | None = None,
+) -> bool:
+    """Return True for engineering survey dossiers (Báo cáo khảo sát / Hồ sơ khảo sát / BCKS / KS)."""
+    up_type = to_matching_upper(doc_type or "")
+    if up_type in _SURVEY_DOSSIER_DOC_TYPE_UPPERS:
+        return True
+    if up_type in _DESIGN_GENERIC_FALLBACK_TYPES:
+        probe = to_matching_upper(
+            f"{summary or ''} {Path(str(file_name)).stem if file_name else ''}"
+        )
+        if probe and _SURVEY_CONTENT_CUE_RE.search(probe):
+            return True
+    return False
+
+
+def is_design_or_survey_dossier_doc(
+    doc_type: str | None = None,
+    summary: str | None = None,
+    file_name: str | Path | None = None,
+) -> bool:
+    """Return True for design, survey, or feasibility dossiers (HSTKKT, TKBVTC, TKCS, BCKS, BCNCKT, BCKTKT)."""
+    up_type = to_matching_upper(doc_type or "")
+    if up_type in _FEASIBILITY_DOSSIER_DOC_TYPE_UPPERS:
+        return True
+    return is_design_dossier_doc(doc_type, summary, file_name) or is_survey_dossier_doc(
+        doc_type, summary, file_name
+    )
 
 
 def is_technical_dossier_doc(
@@ -158,11 +293,50 @@ def is_contract_or_minutes_doc(
 
 
 def is_standardized_filename(file_name: str | Path) -> bool:
-    """Return True if `file_name` matches a standardized naming format (YYMMDD / YYYYMMDD / YYYY-MM-DD / YY.MM.DD)."""
+    """Return True if `file_name` matches a current standardized naming format.
+
+    Rejects legacy `KhongSo`/`PVB` placeholders, dated design/survey dossiers (`241105_HSTK_...`,
+    `240422_BCKS_...`, `2024-01-01_HSTK_...`), design/survey dossiers with leading consultant archive codes
+    (`HSTK_24-HECO-045-H.C_...`, `HSTK_CTTH01-16_...`), and unoptimized legacy `HSTK_Ho-so-thiet-ke...` /
+    `HSTK_Quyen-ii-4...` stems so they stay eligible for clean re-standardization.
+    """
     name = Path(str(file_name)).name
     if not name:
         return False
-    return bool(_STANDARD_FILENAME_RE.match(name))
+    if _LEGACY_KHONGSO_RE.search(name):
+        return False
+    if _LEGACY_PVB_EMBEDDED_RE.search(name):
+        return False
+    if _LEGACY_DATED_DESIGN_RE.match(name):
+        return False
+    if _LEGACY_UNOPTIMIZED_DESIGN_STEM_RE.match(name):
+        return False
+    if not _STANDARD_FILENAME_RE.match(name):
+        return False
+    stem = Path(name).stem
+    parts = stem.split("_")
+    if (
+        len(parts) >= 3
+        and parts[0].upper()
+        in {
+            "HSTKKT",
+            "TKBVTC",
+            "TKCS",
+            "HSTK",
+            "BCNCKT",
+            "BCNCTKT",
+            "BCKTKT",
+            "BCKS",
+            "KS",
+            "CDKT",
+            "BV",
+            "BT",
+            "DT",
+        }
+        and _CONSULTANT_ARCHIVE_CODE_RE.match(parts[1])
+    ):
+        return False
+    return True
 
 
 def is_document_renamed(
@@ -209,13 +383,31 @@ def _strip_standard_prefix(stem: str, *, doc_type_code: str | None = None) -> st
     """Strip a previously-generated `DATE_TYPE_NUMBER_` or repeated `TYPE_` prefix from a filename stem.
 
     Used only as the summary fallback so re-standardizing `2026-11-20_VB_KhongSo_BC_Nguon_tien`,
-    `BC_PL10`, or legacy `VB_VB-VB-885-GN-dot-3` never embeds the stale date/type/number repeatedly.
+    `241105_HSTK_24-HECO-045-H.C_Quyen-ii-1-...`, `0000-00-00_PVB_KhongSo_...`, or legacy
+    `VB_VB-VB-885-GN-dot-3` never embeds stale date/type/number/KhongSo prefixes repeatedly.
     """
     raw = (stem or "").strip()
     if not raw:
         return raw
-    known_codes = {c.upper() for c in _DOC_TYPE_CODE_MAP.values()} | {"VB"}
+    known_codes = {c.upper() for c in _DOC_TYPE_CODE_MAP.values()} | {
+        "VB",
+        "HS",
+        "PVB",
+        "HSTKKT",
+        "TKKT",
+        "BVTC",
+    }
     target_code = (doc_type_code or "").strip().upper()
+
+    def _is_removable_doc_num_part(part: str) -> bool:
+        up_p = part.upper()
+        if up_p in ("KHONGSO", "PVB"):
+            return True
+        if re.fullmatch(r"\d{1,6}-[A-Za-z0-9\-\.]+", part):
+            return True
+        if _CONSULTANT_ARCHIVE_CODE_RE.match(part):
+            return True
+        return False
 
     m = _LEADING_STD_DATE_RE.match(raw)
     if m:
@@ -226,16 +418,13 @@ def _strip_standard_prefix(stem: str, *, doc_type_code: str | None = None) -> st
             first_code = parts[0].upper()
             while len(parts) > 1 and parts[0].upper() == first_code:
                 parts = parts[1:]
-        if len(parts) > 1 and (
-            parts[0].upper() == "KHONGSO"
-            or re.fullmatch(r"\d{1,6}-[A-Za-z0-9\-\.]+", parts[0])
-        ):
+        while len(parts) > 1 and _is_removable_doc_num_part(parts[0]):
             parts = parts[1:]
         cleaned = "_".join(parts).strip("_- ")
         return cleaned or raw
 
     # No date prefix: strip consecutive leading known doc-type codes (including stale/repeated codes
-    # like `BCKS_BCKS-BCKS-BCKS-Tap-II-...` even when the newly classified `target_code` changed).
+    # like `BCKS_BCKS-BCKS-BCKS-Tap-II-...` or `HSTK_24-HECO-045-H.C_Quyen-ii-4-...`).
     all_codes = sorted(
         (known_codes | ({target_code} if target_code else set()) | {"PVB", "KHONGSO"}),
         key=len,
@@ -246,7 +435,11 @@ def _strip_standard_prefix(stem: str, *, doc_type_code: str | None = None) -> st
         pat = re.compile(rf"^(?:(?:{codes_alt})[_\-\s]+)+", re.IGNORECASE)
         stripped = pat.sub("", raw).strip("_- ")
         if stripped:
-            return stripped
+            parts = [p for p in re.split(r"[_ ]+", stripped) if p]
+            while len(parts) > 1 and _is_removable_doc_num_part(parts[0]):
+                parts = parts[1:]
+            cleaned = "_".join(parts).strip("_- ")
+            return cleaned or stripped
     return raw
 
 
@@ -261,6 +454,12 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "BAO CAO KINH TE - KY THUAT": "BCKTKT",
     "BAO CAO KINH TE KY THUAT": "BCKTKT",
     "BAO CAO KHAO SAT": "BCKS",
+    "HO SO KHAO SAT": "BCKS",
+    "KHAO SAT": "BCKS",
+    "KHAO SAT DIA CHAT": "BCKS",
+    "KHAO SAT DIA HINH": "BCKS",
+    "KHAO SAT THUY VAN": "BCKS",
+    "NHIEM VU KHAO SAT": "BCKS",
     "BAO CAO THAM TRA": "BCTT",
     "BIEN BAN": "BB",
     "BIEN BAN LAM VIEC": "BBLV",
@@ -290,12 +489,16 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "HO SO DU THAU": "HSDT",
     "HO SO MOI THAU": "HSMT",
     "HO SO THIET KE": "HSTK",
+    "HO SO THIET KE KY THUAT": "HSTKKT",
+    "HO SO THIET KE BAN VE THI CONG": "TKBVTC",
+    "HO SO THIET KE CO SO": "TKCS",
     "THIET KE CO SO": "TKCS",
-    "THIET KE KY THUAT": "TKKT",
+    "THIET KE KY THUAT": "HSTKKT",
     "THIET KE BAN VE THI CONG": "TKBVTC",
     "THUYET MINH THIET KE": "HSTK",
     "THUYET MINH": "TM",
     "BAN TINH": "BT",
+    "BANG TINH": "BT",
     "BAN TINH KET CAU": "BT",
     "BANG TIEN DO": "BTD",
     "TIEN DO THI CONG": "BTD",
@@ -447,13 +650,15 @@ _MINUTES_WITH_PARTY_RE = re.compile(
 )
 _PRESERVE_UPPER_ACRONYMS: frozenset[str] = frozenset(
     {
-        "GPMB", "TKKT", "TKBVTC", "TKCS", "BPTC", "HSMT", "HSDT", "HSTK", "BCNCKT", "BCNCTKT", "BCKTKT",
-        "BCKS", "BCTT", "BQLDA", "BQLDADS",
+        "GPMB", "TKKT", "HSTKKT", "TKBVTC", "TKCS", "BPTC", "HSMT", "HSDT", "HSTK", "BCNCKT", "BCNCTKT", "BCKTKT",
+        "BCKS", "BCTT", "BQLDA", "BQLDADS", "CDKT",
         "TVGS", "TVTK", "TVTT", "UBND", "HDND", "BXD", "BGTVT", "BTC", "KBNN", "CDS",
         "CDSVN", "VAT", "BIM", "CAD", "FIDIC", "RAMS", "SLA", "VPB", "BIDV",
         "VCB", "MB", "ACB", "TCB", "SHB", "TPB", "TEDI", "QD", "CV", "BB", "BBLV",
         "BBNT", "BBBG", "BBKT", "BBH", "HD", "PLHD", "PL", "BC", "TB", "GM", "KH",
         "XL", "TV", "NT", "NH", "KM", "BCTC", "TGDA", "CLVH", "VN", "QLCL", "TM", "BT", "BV", "BTD", "DT",
+        "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X",
+        "QI", "QII", "QIII", "QIV", "QV", "QVI", "QVII", "QVIII", "QIX", "QX",
     }
 )
 _DANGLING_TAIL_WORDS: frozenset[str] = frozenset(
@@ -528,6 +733,264 @@ def _resolve_minutes_code(
     if "BIEN BAN HOP" in probe or "HOP GIAO BAN" in probe or "BBH" in probe:
         return "BBH"
     return "BB"
+
+
+_DESIGN_STEP_EXPLICIT_TKBVTC_RE = re.compile(
+    r"\bBUOC\s*[:\-]?\s*(?:HO\s+SO\s+)?(?:THIET\s+KE\s+|TK\s+)?(?:BAN\s+VE\s+THI\s+CONG|TKBVTC|BVTC)\b"
+)
+_DESIGN_STEP_EXPLICIT_TKKT_RE = re.compile(
+    r"\bBUOC\s*[:\-]?\s*(?:HO\s+SO\s+)?(?:THIET\s+KE\s+KY\s+THUAT|HSTKKT|TKKT)\b"
+)
+_DESIGN_STEP_EXPLICIT_TKCS_RE = re.compile(
+    r"\bBUOC\s*[:\-]?\s*(?:HO\s+SO\s+)?(?:THIET\s+KE\s+CO\s+SO|HSTKCS|TKCS)\b"
+)
+_DESIGN_TKBVTC_RE = re.compile(
+    r"(?:THIET\s+KE\s+BAN\s+VE\s+THI\s+CONG|TK\s+BAN\s+VE\s+THI\s+CONG|BAN\s+VE\s+THI\s+CONG|"
+    r"(?:^|[^A-Z0-9])(?:HSTKBVTC|TKBVTC|BVTC)(?:[^A-Z0-9]|$))"
+)
+_DESIGN_TKKT_RE = re.compile(
+    r"(?:THIET\s+KE\s+KY\s+THUAT|(?:^|[^A-Z0-9])(?:HSTKKT|TKKT)(?:[^A-Z0-9]|$))"
+)
+_DESIGN_TKCS_RE = re.compile(
+    r"(?:THIET\s+KE\s+CO\s+SO|(?:^|[^A-Z0-9])(?:HSTKCS|TKCS)(?:[^A-Z0-9]|$))"
+)
+
+_DESIGN_QUYEN_RE = re.compile(
+    r"(?:^|[\s_\-:,\(\[]+)"
+    r"(?:"
+    r"Quyen[\s_\-\.:]+(?P<qnum>(?:(?:IX|IV|V?I{1,3}|X)|\d{1,2}[A-Za-z]?)(?:[\.\-/]\d{1,2}[A-Za-z]?){0,2})"
+    r"|Q\.?(?P<qshort>(?:IX|IV|V?I{1,3}|X|\d{1,2}[A-Za-z]?)(?:[\.\-/]\d{1,2}[A-Za-z]?){0,2})"
+    r")"
+    r"(?=$|[\s_\-:,\.\)\]]+)",
+    re.IGNORECASE,
+)
+_DESIGN_TAP_RE = re.compile(
+    r"(?:^|[\s_\-:,\(\[]+)"
+    r"Tap[\s_\-\.:]+(?P<tnum>(?:IX|IV|V?I{1,3}|X|\d{1,2}[A-Za-z]?)(?:[\.\-/]\d{1,2}[A-Za-z]?){0,1})"
+    r"(?=$|[\s_\-:,\.\)\]]+)",
+    re.IGNORECASE,
+)
+_DESIGN_INLINE_CODE_NOISE_RE = re.compile(
+    r"\b(?:\d{2,4}-[A-Za-z]{2,8}-\d{2,5}(?:-[A-Za-z0-9\.]{1,8})*|"
+    r"[A-Za-z]{3,8}-\d{2,5}(?:-[A-Za-z0-9\.]{1,8})+|"
+    r"[A-Za-z]{3,8}\d{1,4}-\d{1,5}(?:-[A-Za-z0-9\.]{1,8})*)\b",
+    re.IGNORECASE,
+)
+_STRAY_PLACEHOLDER_TOKEN_RE = re.compile(r"\b(?:KhongSo|PVB)\b", re.IGNORECASE)
+_DESIGN_PAREN_STEP_RE = re.compile(
+    r"\(\s*(?:Buoc\s*[:\-]?\s*)?(?:Ho\s+so\s+)?(?:"
+    r"Thiet\s+ke\s+(?:ban\s+ve\s+thi\s+cong|ky\s+thuat|co\s+so)|"
+    r"TK\s+ban\s+ve\s+thi\s+cong|Ban\s+ve\s+thi\s+cong|"
+    r"HSTKKT|TKBVTC|TKKT|TKCS|BVTC|HSTK"
+    r")\s*\)",
+    re.IGNORECASE,
+)
+_DESIGN_BUOC_PHRASE_RE = re.compile(
+    r"(?:^|[\s\-–—:,;]+)(?:Buoc\s*[:\-]?\s*)(?:Ho\s+so\s+)?(?:"
+    r"Thiet\s+ke\s+(?:ban\s+ve\s+thi\s+cong|ky\s+thuat|co\s+so)|"
+    r"TK\s+ban\s+ve\s+thi\s+cong|Ban\s+ve\s+thi\s+cong|"
+    r"HSTKKT|TKBVTC|TKKT|TKCS|BVTC|HSTK"
+    r")\b",
+    re.IGNORECASE,
+)
+_DESIGN_STAGE_BOILERPLATE_RE = re.compile(
+    r"\b(?:"
+    r"Ho\s+so\s+thiet\s+ke\s+(?:buoc\s+)?(?:thiet\s+ke\s+)?(?:ban\s+ve\s+thi\s+cong|ky\s+thuat|co\s+so)|"
+    r"Ho\s+so\s+thiet\s+ke|"
+    r"Thiet\s+ke\s+ban\s+ve\s+thi\s+cong|"
+    r"TK\s+ban\s+ve\s+thi\s+cong|"
+    r"Thiet\s+ke\s+ky\s+thuat|"
+    r"Thiet\s+ke\s+co\s+so|"
+    r"HSTKKT|TKBVTC|TKKT|TKCS|HSTK|BVTC"
+    r")\b",
+    re.IGNORECASE,
+)
+_DESIGN_DRAWING_BOILERPLATE_RE = re.compile(
+    r"\bBan\s+ve\s+(?:thiet\s+ke|thi\s+cong)\b",
+    re.IGNORECASE,
+)
+_DESIGN_LEAD_FILLER_RE = re.compile(
+    r"^(?:Hang\s+muc|Du\s+an|Cong\s+trinh)\s*[:\.\-]?\s*",
+    re.IGNORECASE,
+)
+_DESIGN_PAREN_PROJECT_RE = re.compile(
+    r"\(\s*(?:Thuoc\s+)?(?:Du\s+an|Cong\s+trinh)\b[^\)]*\)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_vol_number(raw_num: str) -> str:
+    segs = [s.strip().upper() for s in re.split(r"[\.\-/_]+", raw_num or "") if s.strip()]
+    return "-".join(segs)
+
+
+def _resolve_design_stage_code(
+    doc_type: str | None,
+    summary: str | None,
+    fallback_stem: str = "",
+) -> str:
+    """Resolve concise design stage prefix (`HSTKKT`, `TKBVTC`, `TKCS`, or fallback `HSTK`/`CDKT`/`BT`/`BV`/`DT`)."""
+    up_type = to_matching_upper(doc_type or "")
+    up_sum = to_matching_upper(summary or "")
+    up_fb = to_matching_upper((fallback_stem or "").replace("_", " ").replace("-", " "))
+
+    # 1. Explicit "Bước: ..." clause in summary or filename has highest fidelity
+    for txt in (up_sum, up_fb):
+        if not txt:
+            continue
+        if _DESIGN_STEP_EXPLICIT_TKBVTC_RE.search(txt):
+            return "TKBVTC"
+        if _DESIGN_STEP_EXPLICIT_TKKT_RE.search(txt):
+            return "HSTKKT"
+        if _DESIGN_STEP_EXPLICIT_TKCS_RE.search(txt):
+            return "TKCS"
+
+    # 2. Explicit stage in doc_type itself
+    if up_type in ("THIET KE BAN VE THI CONG", "HO SO THIET KE BAN VE THI CONG"):
+        return "TKBVTC"
+    if up_type in ("THIET KE KY THUAT", "HO SO THIET KE KY THUAT"):
+        return "HSTKKT"
+    if up_type in ("THIET KE CO SO", "HO SO THIET KE CO SO"):
+        return "TKCS"
+
+    # 3. General stage mention in summary, then fallback stem
+    for txt in (up_sum, up_fb):
+        if not txt:
+            continue
+        if _DESIGN_TKBVTC_RE.search(txt):
+            return "TKBVTC"
+        if _DESIGN_TKKT_RE.search(txt):
+            return "HSTKKT"
+        if _DESIGN_TKCS_RE.search(txt):
+            return "TKCS"
+
+    # 4. No design stage mentioned -> clean type code
+    if up_type == "CHI DAN KY THUAT":
+        return "CDKT"
+    if up_type in ("BAN TINH", "BANG TINH", "BAN TINH KET CAU"):
+        return "BT"
+    if up_type in ("DU TOAN", "DU TOAN / BANG GIA", "BANG GIA"):
+        return "DT"
+    if up_type in ("BAN VE", "BAN VE THIET KE", "BAN VE THI CONG"):
+        return "BV"
+    if up_type == "THUYET MINH" and "THIET KE" not in f"{up_sum} {up_fb}":
+        return "TM"
+    return "HSTK"
+
+
+def _extract_design_volume_tag(text: str | None) -> tuple[str, str]:
+    """Extract compact volume/book tag (`QI`, `QII-1`, `Tap-I`, `Tap-II-Q1`) and return `(tag, remaining_text)`."""
+    ascii_txt = strip_accents(text or "").strip()
+    if not ascii_txt:
+        return "", ""
+
+    q_num = ""
+    t_num = ""
+    work = ascii_txt
+
+    m_q = _DESIGN_QUYEN_RE.search(work)
+    if m_q:
+        raw_q = m_q.group("qnum") or m_q.group("qshort") or ""
+        # Require uppercase Q for shorthand (`QI`, `QII-1`, `Q1`) so lowercase prose words never misfire
+        if m_q.group("qshort") and "Q" not in m_q.group(0):
+            m_q = None
+        else:
+            q_num = _normalize_vol_number(raw_q)
+            work = (work[: m_q.start()] + " " + work[m_q.end() :]).strip()
+
+    m_t = _DESIGN_TAP_RE.search(work)
+    if m_t:
+        t_num = _normalize_vol_number(m_t.group("tnum") or "")
+        work = (work[: m_t.start()] + " " + work[m_t.end() :]).strip()
+
+    tag = ""
+    if t_num and q_num:
+        if q_num == t_num or q_num.startswith(f"{t_num}-"):
+            tag = f"Q{q_num}"
+        else:
+            tag = f"Tap-{t_num}-Q{q_num}"
+    elif q_num:
+        tag = f"Q{q_num}"
+    elif t_num:
+        tag = f"Tap-{t_num}"
+
+    work = re.sub(r"\s+", " ", work).strip(" _-:;,./")
+    return tag, work
+
+
+def _clean_design_content_summary(
+    text: str | None,
+    *,
+    stage_code: str,
+    has_volume_tag: bool,
+) -> str:
+    """Strip redundant stage/drawing/project boilerplate from a design dossier title while keeping core items."""
+    ascii_txt = strip_accents(text or "").strip()
+    if not ascii_txt:
+        return ""
+    ascii_txt = _SUMMARY_LEAD_RE.sub("", ascii_txt).strip()
+    ascii_txt = _DESIGN_INLINE_CODE_NOISE_RE.sub(" ", ascii_txt)
+    ascii_txt = _STRAY_PLACEHOLDER_TOKEN_RE.sub(" ", ascii_txt)
+    ascii_txt = _DESIGN_PAREN_STEP_RE.sub(" ", ascii_txt)
+    ascii_txt = _DESIGN_PAREN_PROJECT_RE.sub(" ", ascii_txt)
+    ascii_txt = _DESIGN_BUOC_PHRASE_RE.sub(" ", ascii_txt)
+    # Normalize separators to spaces so multi-word regexes also match hyphen/underscore stems
+    work = re.sub(r"[_\-\s]+", " ", ascii_txt).strip(" :;,./")
+
+    def _word_count(s: str) -> int:
+        return len([w for w in re.split(r"[^A-Za-z0-9]+", s) if w])
+
+    # Remove redundant stage phrases (e.g. "Ho so thiet ke", "Thiet ke ky thuat", "TKBVTC")
+    no_stage = _DESIGN_STAGE_BOILERPLATE_RE.sub(" ", work)
+    no_stage = re.sub(r"\s+", " ", no_stage).strip(" :;,./")
+    if _word_count(no_stage) >= 1:
+        work = no_stage
+    else:
+        return ""
+
+    # Remove redundant "Ban ve thiet ke" / "Ban ve thi cong" (or leading "Ban ve" when volume tag / BV already sets context)
+    if has_volume_tag or stage_code == "BV":
+        cand = _DESIGN_DRAWING_BOILERPLATE_RE.sub(" ", work)
+        cand = re.sub(r"\s+", " ", cand).strip(" :;,./")
+        if _word_count(cand) >= 2:
+            work = cand
+        cand2 = re.sub(r"^Ban\s+ve\s+", "", work, flags=re.IGNORECASE).strip(" :;,./")
+        if _word_count(cand2) >= 2:
+            work = cand2
+    else:
+        work = _DESIGN_DRAWING_BOILERPLATE_RE.sub("Ban ve", work)
+        work = re.sub(r"\s+", " ", work).strip(" :;,./")
+
+    # Strip redundant leading "Chi dan ky thuat" ONLY when stage_code itself is CDKT and substantive item remains
+    if stage_code == "CDKT":
+        cand = re.sub(r"^Chi\s+dan\s+ky\s+thuat\s*", "", work, flags=re.IGNORECASE).strip(" :;,./")
+        if _word_count(cand) >= 2:
+            work = cand
+    elif stage_code == "BT":
+        cand = re.sub(r"^Ban[g]?\s+tinh\s*", "", work, flags=re.IGNORECASE).strip(" :;,./")
+        if _word_count(cand) >= 2:
+            work = cand
+
+    # Strip leading generic wrappers ("Hang muc:", "Du an ...", "Cong trinh ...") when item name remains
+    for _ in range(2):
+        cand = _DESIGN_LEAD_FILLER_RE.sub("", work).strip(" :;,./")
+        if cand != work and _word_count(cand) >= 2:
+            work = cand
+        else:
+            break
+
+    # Strip trailing "thuoc du an ..." / "cua du an ..."
+    cand_proj = _PROJECT_TAIL_STRIP_RE.sub("", work).strip(" :;,./")
+    if _word_count(cand_proj) >= 2:
+        work = cand_proj
+
+    # Clean dangling standalone "buoc" left after stage stripping
+    cand_buoc = re.sub(r"(?:^|\s)buoc(?:\s|$)", " ", work, flags=re.IGNORECASE)
+    cand_buoc = re.sub(r"\s+", " ", cand_buoc).strip(" :;,./")
+    if _word_count(cand_buoc) >= 1:
+        work = cand_buoc
+
+    return work.strip(" :;,./")
 
 
 def _shorten_contract_party(raw_party: str) -> str:
@@ -708,10 +1171,17 @@ def _slug_summary(
             ascii_txt = trimmed_proj
     if not ascii_txt:
         ascii_txt = strip_accents(fallback_stem or "").strip()
+    ascii_txt = _STRAY_PLACEHOLDER_TOKEN_RE.sub(" ", ascii_txt).strip()
     words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_txt) if w]
     if not words:
         return "Van-ban" if sep == "-" else ("Van ban" if sep == " " else "Van_ban")
     words = _normalize_summary_word_casing(words)
+    # Restore uppercase Roman numerals (`Tap-viii` -> `Tap-VIII`, `Quyen-ii` -> `Quyen-II`, `Phan-iii` -> `Phan-III`)
+    _roman_set = {"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"}
+    _roman_leads = {"tap", "quyen", "phan", "muc", "luc", "chuong", "goi"}
+    for idx in range(1, len(words)):
+        if words[idx - 1].lower() in _roman_leads and words[idx].upper() in _roman_set:
+            words[idx] = words[idx].upper()
     limit_words = max(3, int(max_words or 8))
     selected = words[:limit_words]
     if selected:
@@ -1030,6 +1500,135 @@ def build_standardized_filename(
             candidate = f"{joined}{ext}"
             return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
 
+    # Smart Design Dossier (HSTKKT / TKBVTC / TKCS / Bản vẽ / Chỉ dẫn kỹ thuật / Bảng tính / Dự toán) naming:
+    # Omit date & KhongSo/consultant codes; lead with concise stage (HSTKKT / TKBVTC) + volume tag (QI, QII-1...) + core item.
+    if not eff_template and is_design_dossier_doc(doc_type, summary, orig_path.name):
+        stage_code = _resolve_design_stage_code(doc_type, summary, stem_fallback)
+        raw_content_src = (summary or "").strip() or stem_fallback
+        volume_tag, stripped_vol_txt = _extract_design_volume_tag(raw_content_src)
+        if not volume_tag and summary and stem_fallback:
+            volume_tag, _ = _extract_design_volume_tag(stem_fallback)
+        cleaned_content = _clean_design_content_summary(
+            stripped_vol_txt,
+            stage_code=stage_code,
+            has_volume_tag=bool(volume_tag),
+        )
+        if not cleaned_content and summary and stem_fallback:
+            fb_vol, fb_rest = _extract_design_volume_tag(stem_fallback)
+            if not volume_tag and fb_vol:
+                volume_tag = fb_vol
+            cleaned_content = _clean_design_content_summary(
+                fb_rest,
+                stage_code=stage_code,
+                has_volume_tag=bool(volume_tag),
+            )
+        if cleaned_content:
+            content_slug = _slug_summary(
+                cleaned_content,
+                "",
+                max_words=eff_max_words,
+                word_separator=eff_summary_sep,
+                doc_type_code=stage_code,
+            )
+        elif not volume_tag:
+            content_slug = _slug_summary(
+                "Ho so thiet ke",
+                "",
+                max_words=eff_max_words,
+                word_separator=eff_summary_sep,
+                doc_type_code=stage_code,
+            )
+        else:
+            content_slug = ""
+        fixed_parts = [p for p in (stage_code, volume_tag) if p]
+        if content_slug:
+            fixed_len = sum(len(p) for p in fixed_parts) + len(fixed_parts) + len(ext)
+            avail_summary = max(12, cap - fixed_len)
+            if len(content_slug) > avail_summary:
+                content_slug = _trim_on_word_boundary(content_slug, avail_summary) or stage_code
+            fixed_parts.append(content_slug)
+        joined = eff_field_sep.join(fixed_parts) if fixed_parts else (stage_code or "HSTK")
+        if len(joined) + len(ext) > cap:
+            joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
+        candidate = f"{joined}{ext}"
+        return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
+
+    # Smart Survey Dossier (Báo cáo khảo sát / Hồ sơ khảo sát — BCKS / KS) naming:
+    # Omit date & KhongSo/consultant codes; lead with BCKS + optional volume tag (QI, Tap-I...) + survey topic.
+    if not eff_template and is_survey_dossier_doc(doc_type, summary, orig_path.name):
+        stage_code = "BCKS"
+        raw_content_src = (summary or "").strip() or stem_fallback
+        volume_tag, stripped_vol_txt = _extract_design_volume_tag(raw_content_src)
+        if not volume_tag and summary and stem_fallback:
+            volume_tag, _ = _extract_design_volume_tag(stem_fallback)
+        cleaned_survey = strip_accents(stripped_vol_txt or "").strip()
+        cleaned_survey = _DESIGN_INLINE_CODE_NOISE_RE.sub(" ", cleaned_survey)
+        cleaned_survey = _STRAY_PLACEHOLDER_TOKEN_RE.sub(" ", cleaned_survey)
+        cleaned_survey = _DESIGN_PAREN_STEP_RE.sub(" ", cleaned_survey)
+        cleaned_survey = _DESIGN_PAREN_PROJECT_RE.sub(" ", cleaned_survey)
+        cleaned_survey = _DESIGN_BUOC_PHRASE_RE.sub(" ", cleaned_survey)
+        cleaned_survey = re.sub(r"[_\-\s]+", " ", cleaned_survey).strip(" :;,./")
+        dedup_survey = re.sub(
+            r"^(?:Bao\s+cao\s+khao\s+sat|Ho\s+so\s+khao\s+sat|BCKS|KS)\s*[:\.\-]?\s*",
+            "",
+            cleaned_survey,
+            flags=re.IGNORECASE,
+        ).strip(" :;,./")
+        if len([w for w in re.split(r"[^A-Za-z0-9]+", dedup_survey) if w]) >= 2:
+            cleaned_survey = dedup_survey
+        cleaned_survey = _PROJECT_TAIL_STRIP_RE.sub("", cleaned_survey).strip(" :;,./")
+        content_slug = (
+            _slug_summary(
+                cleaned_survey,
+                stem_fallback,
+                max_words=eff_max_words,
+                word_separator=eff_summary_sep,
+                doc_type_code=stage_code,
+            )
+            if cleaned_survey or not volume_tag
+            else ""
+        )
+        fixed_parts = [p for p in (stage_code, volume_tag) if p]
+        if content_slug:
+            fixed_len = sum(len(p) for p in fixed_parts) + len(fixed_parts) + len(ext)
+            avail_summary = max(12, cap - fixed_len)
+            if len(content_slug) > avail_summary:
+                content_slug = _trim_on_word_boundary(content_slug, avail_summary) or stage_code
+            fixed_parts.append(content_slug)
+        joined = eff_field_sep.join(fixed_parts) if fixed_parts else stage_code
+        if len(joined) + len(ext) > cap:
+            joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
+        candidate = f"{joined}{ext}"
+        return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
+
+    # Smart Feasibility / Pre-FS / Economic-Technical Dossier (BCNCKT / BCNCTKT / BCKTKT) naming:
+    # Omit date & KhongSo/consultant codes while preserving Tap/Phu-luc structure in summary.
+    if not eff_template and up_doc_type in _FEASIBILITY_DOSSIER_DOC_TYPE_UPPERS:
+        lead_code = _slug_doc_type(doc_type)
+        cleaned_fs = strip_accents((summary or "").strip() or stem_fallback)
+        cleaned_fs = _DESIGN_INLINE_CODE_NOISE_RE.sub(" ", cleaned_fs)
+        cleaned_fs = _STRAY_PLACEHOLDER_TOKEN_RE.sub(" ", cleaned_fs)
+        cleaned_fs = re.sub(r"\s+", " ", cleaned_fs).strip(" :;,./")
+        fs_summary_slug = _slug_summary(
+            cleaned_fs,
+            stem_fallback,
+            max_words=eff_max_words,
+            word_separator=eff_summary_sep,
+            doc_type_code=lead_code,
+        )
+        fixed_parts = [lead_code]
+        if fs_summary_slug:
+            fixed_len = len(lead_code) + 1 + len(ext)
+            avail_summary = max(12, cap - fixed_len)
+            if len(fs_summary_slug) > avail_summary:
+                fs_summary_slug = _trim_on_word_boundary(fs_summary_slug, avail_summary) or lead_code
+            fixed_parts.append(fs_summary_slug)
+        joined = eff_field_sep.join(fixed_parts)
+        if len(joined) + len(ext) > cap:
+            joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
+        candidate = f"{joined}{ext}"
+        return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
+
     if eff_template:
         parsed_dt = _parse_iso_date_obj(issue_date)
         yyyy = parsed_dt.strftime("%Y") if parsed_dt else ("" if eff_omit_empty else "0000")
@@ -1162,9 +1761,25 @@ def resolve_ban_qlda_archive_subfolder(
         or "THAM TRA" in grp
         or "THAM DINH" in grp
         or dtype in (
+            "HO SO THIET KE",
+            "HO SO THIET KE KY THUAT",
+            "HO SO THIET KE BAN VE THI CONG",
+            "HO SO THIET KE CO SO",
+            "THIET KE KY THUAT",
+            "THIET KE BAN VE THI CONG",
+            "THIET KE CO SO",
+            "THUYET MINH THIET KE",
+            "THUYET MINH",
             "BAN VE",
+            "BAN VE THIET KE",
+            "BAN VE THI CONG",
             "CHI DAN KY THUAT",
+            "BAN TINH",
+            "BANG TINH",
+            "BAN TINH KET CAU",
+            "DU TOAN",
             "DU TOAN / BANG GIA",
+            "BANG GIA",
             "BAO CAO KHAO SAT",
             "BAO CAO THAM TRA",
         )
@@ -1178,14 +1793,124 @@ def resolve_ban_qlda_archive_subfolder(
     return BAN_QLDA_ARCHIVE_FOLDERS[0]
 
 
+def _lp(path: Path | str) -> str:
+    """Return Windows extended-length path (`\\\\?\\...`) for paths >= 240 chars so MAX_PATH (260) never breaks I/O."""
+    return to_windows_long_path(path)
+
+
+def _is_file_safe(path: Path | str) -> bool:
+    try:
+        return os.path.isfile(_lp(path))
+    except OSError:
+        return False
+
+
+def _path_exists_safe(path: Path | str) -> bool:
+    try:
+        return os.path.exists(_lp(path))
+    except OSError:
+        return False
+
+
+def _stat_safe(path: Path | str) -> os.stat_result:
+    return os.stat(_lp(path))
+
+
+def _makedirs_safe(path: Path | str) -> None:
+    os.makedirs(_lp(path), exist_ok=True)
+
+
+def _move_file_safe(src: Path, dest: Path) -> None:
+    lp_src = _lp(src)
+    lp_dest = _lp(dest)
+    try:
+        # os.rename is atomic on the same volume and never silently overwrites on Windows
+        os.rename(lp_src, lp_dest)
+    except OSError:
+        shutil.move(lp_src, lp_dest)
+
+
+def _copy_file_safe(src: Path, dest: Path) -> None:
+    shutil.copy2(_lp(src), _lp(dest))
+
+
+def _sha256_file_safe(path: Path | str) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with open(_lp(path), "rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def resolve_live_source_path(
+    source_path: Path | str,
+    *,
+    expected_sha256: str | None = None,
+    expected_size: int | None = None,
+    excluded_paths: set[str] | frozenset[str] | None = None,
+) -> Path | None:
+    """Resolve `source_path` safely on Windows (including >260-char paths, NFC/NFD accents, and optional SHA-256 sibling recovery)."""
+    clean_src = Path(strip_windows_long_path_prefix(str(source_path)))
+    if _is_file_safe(clean_src):
+        return clean_src
+
+    parent = clean_src.parent
+    if not _path_exists_safe(parent):
+        return None
+
+    target_nfc = unicodedata.normalize("NFC", clean_src.name).casefold()
+    excluded_norm = {
+        os.path.normcase(strip_windows_long_path_prefix(os.path.abspath(p)))
+        for p in (excluded_paths or ())
+    }
+    sha_want = (expected_sha256 or "").strip().lower()
+    size_candidates: list[Path] = []
+
+    try:
+        with os.scandir(_lp(parent)) as it:
+            for entry in it:
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                cand_path = Path(strip_windows_long_path_prefix(entry.path))
+                if unicodedata.normalize("NFC", entry.name).casefold() == target_nfc:
+                    return cand_path
+                if sha_want and entry.name.lower().endswith((".pdf", ".doc", ".docx")):
+                    cand_norm = os.path.normcase(strip_windows_long_path_prefix(os.path.abspath(str(cand_path))))
+                    if cand_norm in excluded_norm:
+                        continue
+                    try:
+                        st_sz = int(entry.stat().st_size)
+                    except OSError:
+                        continue
+                    if expected_size is None or st_sz == int(expected_size):
+                        size_candidates.append(cand_path)
+    except OSError:
+        return None
+
+    if sha_want and len(size_candidates) <= 64:
+        for cand_path in size_candidates:
+            if _sha256_file_safe(cand_path) == sha_want:
+                return cand_path
+    return None
+
+
 def _same_path_or_file(path_a: Path, path_b: Path) -> bool:
-    if os.path.normcase(os.path.abspath(str(path_a))) == os.path.normcase(
-        os.path.abspath(str(path_b))
+    if os.path.normcase(strip_windows_long_path_prefix(os.path.abspath(str(path_a)))) == os.path.normcase(
+        strip_windows_long_path_prefix(os.path.abspath(str(path_b)))
     ):
         return True
     try:
-        if path_a.exists() and path_b.exists():
-            return os.path.samefile(str(path_a), str(path_b))
+        if _path_exists_safe(path_a) and _path_exists_safe(path_b):
+            return os.path.samefile(_lp(path_a), _lp(path_b))
     except OSError:
         pass
     return False
@@ -1193,13 +1918,13 @@ def _same_path_or_file(path_a: Path, path_b: Path) -> bool:
 
 def _files_have_identical_content(path_a: Path, path_b: Path) -> bool:
     try:
-        if not (path_a.is_file() and path_b.is_file()):
+        if not (_is_file_safe(path_a) and _is_file_safe(path_b)):
             return False
-        if path_a.stat().st_size != path_b.stat().st_size:
+        if _stat_safe(path_a).st_size != _stat_safe(path_b).st_size:
             return False
         ha = hashlib.sha256()
         hb = hashlib.sha256()
-        with path_a.open("rb") as fa, path_b.open("rb") as fb:
+        with open(_lp(path_a), "rb") as fa, open(_lp(path_b), "rb") as fb:
             while True:
                 ca = fa.read(65536)
                 cb = fb.read(65536)
@@ -1221,11 +1946,11 @@ def _unique_destination(
     *,
     allow_numeric_suffix: bool = True,
 ) -> Path:
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    _makedirs_safe(dest_dir)
     cand = dest_dir / desired_name
     if _same_path_or_file(cand, source_path):
         return source_path
-    if not cand.exists():
+    if not _path_exists_safe(cand):
         return cand
     if not allow_numeric_suffix or _files_have_identical_content(cand, source_path):
         return source_path
@@ -1236,7 +1961,7 @@ def _unique_destination(
         alt = dest_dir / f"{stem}_{idx}{ext}"
         if _same_path_or_file(alt, source_path):
             return source_path
-        if not alt.exists():
+        if not _path_exists_safe(alt):
             return alt
         idx += 1
 
@@ -1271,16 +1996,21 @@ def execute_file_operation(
     target_root: Path | None = None,
     archive_action: str = "COPY",
 ) -> FileOperationOutcome:
-    """Execute one file rename, copy-to-folder, or Ban QLDA archive filing operation safely."""
-    src = Path(item.source_path)
-    if not src.is_file():
+    """Execute one file rename, copy-to-folder, or Ban QLDA archive filing operation safely (incl. Windows >260-char paths)."""
+    raw_src = Path(strip_windows_long_path_prefix(str(item.source_path)))
+    resolved_src = resolve_live_source_path(raw_src)
+    if resolved_src is None:
         return FileOperationOutcome(
             doc_id=item.doc_id,
-            source_path=src,
+            source_path=raw_src,
             dest_path=None,
             action="ERROR",
-            message=f"Không tìm thấy tệp gốc: {src}",
+            message=(
+                f"Không tìm thấy tệp gốc trên ổ đĩa (có thể đã bị xóa/di chuyển ngoài phần mềm — "
+                f"hãy bấm 'Quét lại thư mục'): {raw_src}"
+            ),
         )
+    src = resolved_src
 
     safe_name = sanitize_target_filename(item.target_filename, fallback_ext=src.suffix.lower() or ".pdf")
     mode = (save_mode or SAVE_MODE_IN_PLACE).strip().upper()
@@ -1322,7 +2052,7 @@ def _execute_file_operation_inner(
                 action="SKIPPED",
                 message="Tên tệp không đổi hoặc đã tồn tại bản trùng nội dung.",
             )
-        shutil.move(str(src), str(dest_path))
+        _move_file_safe(src, dest_path)
         return FileOperationOutcome(
             doc_id=item.doc_id,
             source_path=src,
@@ -1353,7 +2083,7 @@ def _execute_file_operation_inner(
                 action="SKIPPED",
                 message="Tệp đích trùng tệp nguồn.",
             )
-        shutil.copy2(str(src), str(dest_path))
+        _copy_file_safe(src, dest_path)
         return FileOperationOutcome(
             doc_id=item.doc_id,
             source_path=src,
@@ -1377,7 +2107,7 @@ def _execute_file_operation_inner(
                 message="Tệp đã nằm sẵn trong thư mục lưu trữ đích.",
             )
         if act == "MOVE":
-            shutil.move(str(src), str(dest_path))
+            _move_file_safe(src, dest_path)
             return FileOperationOutcome(
                 doc_id=item.doc_id,
                 source_path=src,
@@ -1386,7 +2116,7 @@ def _execute_file_operation_inner(
                 message=f"Đã di chuyển vào {sub}/{dest_path.name}",
                 db_path_changed=True,
             )
-        shutil.copy2(str(src), str(dest_path))
+        _copy_file_safe(src, dest_path)
         return FileOperationOutcome(
             doc_id=item.doc_id,
             source_path=src,
@@ -1417,12 +2147,12 @@ def rename_or_move_document(
 
     - When `rename_config.allows_auto()` is False (default) and `force_rename` is False,
       the original filename is strictly preserved.
-    - Anti-duplication: If `source_path.name` already matches `[YYYY-MM-DD]_[LoaiVB]_[SoVB]_...`,
+    - Anti-duplication: If `source_path.name` already matches a standardized pattern,
       it is NEVER renamed again and NEVER receives `_1`, `_2` suffixes.
     """
     cfg = rename_config or AutoRenameConfig()
-    src = Path(source_path)
-    dest_folder = Path(target_dir) if target_dir is not None else src.parent
+    src = Path(strip_windows_long_path_prefix(str(source_path)))
+    dest_folder = Path(strip_windows_long_path_prefix(str(target_dir))) if target_dir is not None else src.parent
     same_folder = os.path.normcase(os.path.abspath(str(dest_folder))) == os.path.normcase(
         os.path.abspath(str(src.parent))
     )
@@ -1435,13 +2165,13 @@ def rename_or_move_document(
             return src
         desired_name = src.name
         dest_cand = dest_folder / desired_name
-        dest_folder.mkdir(parents=True, exist_ok=True)
+        _makedirs_safe(dest_folder)
         if _same_path_or_file(dest_cand, src):
             return src
-        if dest_cand.exists():
+        if _path_exists_safe(dest_cand):
             # Never append _1, _2 onto an already-standardized file
             return src
-        shutil.move(str(src), str(dest_cand))
+        _move_file_safe(src, dest_cand)
         return dest_cand
 
     if should_rename:
@@ -1462,5 +2192,5 @@ def rename_or_move_document(
     if _same_path_or_file(dest_path, src):
         return src
 
-    shutil.move(str(src), str(dest_path))
+    _move_file_safe(src, dest_path)
     return dest_path

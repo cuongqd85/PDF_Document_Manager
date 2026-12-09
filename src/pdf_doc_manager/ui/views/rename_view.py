@@ -39,14 +39,18 @@ from PySide6.QtWidgets import (
 from pdf_doc_manager.application.document_service import DocumentFilter, DocumentService
 from pdf_doc_manager.application.file_renamer import (
     FileOperationPlanItem,
+    _is_file_safe,
+    _stat_safe,
     build_standardized_filename,
     execute_file_operation,
     fit_filename_to_path_limit,
     is_contract_or_minutes_doc,
+    is_design_or_survey_dossier_doc,
     is_document_renamed,
     is_document_unextracted,
     is_standardized_filename,
     resolve_ban_qlda_archive_subfolder,
+    resolve_live_source_path,
 )
 from pdf_doc_manager.application.rename_history_service import (
     RenameHistoryService,
@@ -221,8 +225,8 @@ class CustomNamingBuilderDialog(QDialog):
         vt.addWidget(chips_wrap)
         root.addWidget(gb_tpl)
 
-        # Live 3-sample preview
-        gb_prev = QGroupBox("3. Xem trước trực tiếp trên 3 loại hồ sơ mẫu")
+        # Live 4-sample preview
+        gb_prev = QGroupBox("3. Xem trước trực tiếp trên 4 loại hồ sơ mẫu")
         vp = QVBoxLayout(gb_prev)
         self.lbl_preview = QLabel("")
         self.lbl_preview.setWordWrap(True)
@@ -339,10 +343,20 @@ class CustomNamingBuilderDialog(QDialog):
             summary="Bảng tiến độ thi công tổng thể dự án cầu Sông Hồng",
             rename_config=cfg,
         )
+        s4 = build_standardized_filename(
+            "241105_HSTK_24-HECO-045-H.C_Quyen-ii-1-ban-ve-cau-vuot-song.pdf",
+            issue_date="2024-11-05",
+            doc_type="Thiết kế kỹ thuật",
+            doc_number="24-HECO-045-H.C",
+            issuer_name="Tư vấn thiết kế",
+            summary="Quyển II.1: Bản vẽ thiết kế cầu vượt sông (Bước thiết kế kỹ thuật)",
+            rename_config=cfg,
+        )
         self.lbl_preview.setText(
             f"1. Công văn:     {s1}\n"
             f"2. Quyết định:   {s2}\n"
-            f"3. Bảng tiến độ: {s3}"
+            f"3. Bảng tiến độ: {s3}\n"
+            f"4. Hồ sơ TK:     {s4}"
         )
 
 
@@ -730,6 +744,9 @@ class RenameView(QWidget):
         self.act_select_contracts_minutes = self.quick_select_menu.addAction(
             "📋 Chọn HĐ / PLHĐ / Biên bản (mọi trang)"
         )
+        self.act_select_design_dossiers = self.quick_select_menu.addAction(
+            "📐 Chọn Hồ sơ Thiết kế & Khảo sát — HSTKKT / TKBVTC / BCKS (mọi trang)"
+        )
         self.quick_select_menu.addSeparator()
         self.act_select_all_pages = self.quick_select_menu.addAction(
             "✓ Chọn tất cả (mọi trang)"
@@ -851,6 +868,9 @@ class RenameView(QWidget):
         self.act_select_unextracted.triggered.connect(self.select_unextracted_all_pages)
         self.act_select_contracts_minutes.triggered.connect(
             self.select_contracts_and_minutes_all_pages
+        )
+        self.act_select_design_dossiers.triggered.connect(
+            self.select_design_dossiers_all_pages
         )
         self.act_select_all_pages.triggered.connect(lambda: self._set_all_checked(True))
         self.act_select_none_pages.triggered.connect(lambda: self._set_all_checked(False))
@@ -1326,6 +1346,8 @@ class RenameView(QWidget):
         )
 
     def _default_checked(self, doc: DocumentRecord) -> bool:
+        if doc.file_sync_state == FileSyncState.MISSING:
+            return False
         if self.current_save_mode() == SAVE_MODE_IN_PLACE and self._is_already_renamed(doc):
             return False
         return True
@@ -1572,6 +1594,24 @@ class RenameView(QWidget):
         self._update_selected_counter()
         return count
 
+    def select_design_dossiers_all_pages(self) -> int:
+        """Select ALL Hồ sơ thiết kế & Khảo sát (HSTKKT, TKBVTC, TKCS, BCKS, BCNCKT, Bản vẽ, CDKT, Bảng tính...) across ALL pages."""
+        count = 0
+        for doc in self._all_documents:
+            if doc.id is None:
+                continue
+            want = is_design_or_survey_dossier_doc(
+                doc.doc_type,
+                doc.summary,
+                doc.file_name,
+            )
+            self._check_state[int(doc.id)] = want
+            if want:
+                count += 1
+        self._sync_visible_checkboxes()
+        self._update_selected_counter()
+        return count
+
     def selected_documents_all_pages(self) -> list[DocumentRecord]:
         return [d for d in self._all_documents if d.id is not None and self._is_checked(d)]
 
@@ -1752,6 +1792,8 @@ class RenameView(QWidget):
             progress.setWindowModality(Qt.WindowModality.WindowModal)
             progress.setMinimumDuration(0)
 
+        all_known_paths = {d.file_path for d in self._all_documents if d.file_path}
+
         for idx, item in enumerate(plan):
             if progress is not None:
                 if progress.wasCanceled():
@@ -1760,6 +1802,45 @@ class RenameView(QWidget):
                 progress.setValue(idx)
                 progress.setLabelText(f"({idx + 1}/{len(plan)}) {item.source_path.name}")
                 QApplication.processEvents()
+
+            # Re-verify live path from DB & sibling SHA-256 recovery so stale UI cache / external rename never fails needlessly
+            live_doc = self.doc_service.doc_repo.get_by_id(item.doc_id) or doc_by_id.get(item.doc_id)
+            if live_doc is not None and live_doc.file_path:
+                db_src = Path(live_doc.file_path)
+                if db_src != item.source_path and _is_file_safe(db_src):
+                    item.source_path = db_src
+            if not _is_file_safe(item.source_path) and live_doc is not None:
+                other_paths = {
+                    p for p in all_known_paths if p != live_doc.file_path
+                }
+                recovered = resolve_live_source_path(
+                    item.source_path,
+                    expected_sha256=live_doc.sha256,
+                    expected_size=live_doc.file_size,
+                    excluded_paths=other_paths,
+                )
+                if recovered is not None:
+                    item.source_path = recovered
+                    # Sync recovered path to DB even if rename ends up SKIPPED (e.g. already at target name)
+                    st_rec = _stat_safe(recovered)
+                    folder_root = Path(live_doc.folder_path)
+                    try:
+                        rec_rel = recovered.relative_to(folder_root).as_posix()
+                    except ValueError:
+                        rec_rel = recovered.name
+                    self.doc_service.doc_repo.mark_moved(
+                        item.doc_id,
+                        new_folder_id=live_doc.folder_id,
+                        new_file_path=str(recovered),
+                        new_folder_path=live_doc.folder_path,
+                        new_relative_path=rec_rel,
+                        new_file_name=recovered.name,
+                        file_size=int(st_rec.st_size),
+                        mtime_ns=int(st_rec.st_mtime_ns),
+                    )
+                    self.doc_service.doc_repo.sync_fts_document(item.doc_id)
+                    all_known_paths.add(str(recovered))
+
             if self._suppress_cb is not None:
                 self._suppress_cb(item.source_path)
             try:
@@ -1782,9 +1863,9 @@ class RenameView(QWidget):
                 skipped += 1
             else:
                 succeeded += 1
-                doc = doc_by_id.get(item.doc_id)
+                doc = live_doc or doc_by_id.get(item.doc_id)
                 if outcome.db_path_changed and outcome.dest_path is not None and doc is not None:
-                    st = outcome.dest_path.stat()
+                    st = _stat_safe(outcome.dest_path)
                     folder_root = Path(doc.folder_path)
                     try:
                         rel_path = outcome.dest_path.relative_to(folder_root).as_posix()

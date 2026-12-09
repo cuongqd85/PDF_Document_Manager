@@ -61,7 +61,7 @@ def test_option_a_compact_naming_defaults() -> None:
     assert "KhongSo" not in sched_name
     assert is_standardized_filename(sched_name) is True
 
-    # 4. Missing issue_date -> omits 000000 cleanly!
+    # 4. Design dossier -> omits date & KhongSo cleanly, uses concise stage prefix (HSTKKT)!
     no_date = build_standardized_filename(
         "hstk.pdf",
         issue_date=None,
@@ -69,8 +69,9 @@ def test_option_a_compact_naming_defaults() -> None:
         doc_number=None,
         summary="Thuyết minh thiết kế kỹ thuật cầu mẫu",
     )
-    assert no_date == "HSTK_Thuyet-minh-thiet-ke-ky-thuat-cau-mau.pdf"
+    assert no_date == "HSTKKT_Thuyet-minh-cau-mau.pdf"
     assert "0000" not in no_date and "KhongSo" not in no_date
+    assert is_standardized_filename(no_date) is True
 
 
 def test_date_formats_and_separators_and_legacy_recognition() -> None:

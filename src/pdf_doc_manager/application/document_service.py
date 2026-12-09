@@ -9,11 +9,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from pdf_doc_manager.application.file_renamer import (
+    _is_file_safe,
+    _stat_safe,
     _unique_destination,
     build_standardized_filename,
     fit_filename_to_path_limit,
+    is_design_or_survey_dossier_doc,
     is_standardized_filename,
     rename_or_move_document,
+    resolve_live_source_path,
 )
 from pdf_doc_manager.application.rename_history_service import (
     new_rename_batch_id,
@@ -321,7 +325,7 @@ class DocumentService:
                     )
                 )
                 continue
-            if not src.is_file():
+            if not _is_file_safe(src):
                 previews.append(
                     RenamePreviewItem(
                         doc_id=doc_id,
@@ -422,7 +426,11 @@ class DocumentService:
             has_num_or_sum = bool((doc.doc_number or "").strip()) or bool(
                 (doc.summary or "").strip()
             )
-            if not (has_valid_date and has_num_or_sum):
+            is_design = is_design_or_survey_dossier_doc(doc.doc_type, doc.summary, doc.file_name)
+            if not (
+                (has_valid_date and has_num_or_sum)
+                or (is_design and bool((doc.summary or "").strip()))
+            ):
                 continue
             eligible_ids.append(doc_id)
 
@@ -456,11 +464,15 @@ class DocumentService:
         doc = self.doc_repo.get_by_id(int(document_id))
         if doc is None:
             return False, "Không tìm thấy văn bản trong CSDL.", None
-        src = Path(doc.file_path)
         if doc.file_sync_state in (FileSyncState.ONLINE_ONLY, FileSyncState.LOCKED):
             return False, "Tệp đang ở trạng thái Cloud/Khóa — chưa thể đổi tên.", None
-        if not src.is_file():
-            return False, f"Không tìm thấy tệp trên ổ đĩa: {src}", None
+        src = resolve_live_source_path(
+            Path(doc.file_path),
+            expected_sha256=doc.sha256,
+            expected_size=doc.file_size,
+        )
+        if src is None:
+            return False, f"Không tìm thấy tệp trên ổ đĩa: {doc.file_path}", None
         if is_file_locked_for_rename(src):
             return False, "Tệp đang được mở bởi chương trình khác — hãy đóng tệp rồi thử lại.", None
         if suppress_cb is not None:
@@ -476,7 +488,7 @@ class DocumentService:
         dest = outcome.dest_path
         if suppress_cb is not None:
             suppress_cb(dest)
-        st = dest.stat()
+        st = _stat_safe(dest)
         try:
             rel_path = dest.relative_to(Path(doc.folder_path)).as_posix()
         except ValueError:
@@ -536,7 +548,7 @@ class DocumentService:
                 skipped += 1
                 continue
             src = Path(doc.file_path)
-            if not src.is_file():
+            if not _is_file_safe(src):
                 skipped += 1
                 continue
             if is_standardized_filename(src.name) or check_locked(src):
@@ -567,7 +579,7 @@ class DocumentService:
                     skipped += 1
                     continue
 
-                st = final_path.stat()
+                st = _stat_safe(final_path)
                 folder_root = Path(doc.folder_path)
                 try:
                     rel_path = final_path.relative_to(folder_root).as_posix()

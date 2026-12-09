@@ -133,6 +133,7 @@ def describe_document_for_notification(
     """
     from pdf_doc_manager.application.file_renamer import (
         build_standardized_filename,
+        is_design_or_survey_dossier_doc,
         is_standardized_filename,
     )
 
@@ -157,11 +158,11 @@ def describe_document_for_notification(
     iso = (doc.issue_date or "").strip()
     has_date = len(iso) >= 10 and not iso.startswith("0000")
     has_num_or_sum = bool((doc.doc_number or "").strip()) or bool(summary)
+    is_design = is_design_or_survey_dossier_doc(doc.doc_type, doc.summary, doc.file_name)
     if (
         doc.file_name
         and not is_standardized_filename(doc.file_name)
-        and has_date
-        and has_num_or_sum
+        and ((has_date and has_num_or_sum) or (is_design and bool(summary)))
     ):
         try:
             cand = build_standardized_filename(

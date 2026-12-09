@@ -21,6 +21,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from pdf_doc_manager.application.file_renamer import (
+    _is_file_safe,
+    _move_file_safe,
+    _path_exists_safe,
+    _stat_safe,
+)
 from pdf_doc_manager.domain.enums import AuditActionType
 from pdf_doc_manager.domain.models import AuditLogEntry
 from pdf_doc_manager.infrastructure.db.connection import DatabaseManager
@@ -212,12 +218,12 @@ class RenameHistoryService:
                 outcome.skipped += 1
                 outcome.skipped_details.append(f"{cur.name}: đã đổi tên khác sau lô này")
                 continue
-            if not cur.is_file():
+            if not _is_file_safe(cur):
                 outcome.skipped += 1
                 outcome.skipped_details.append(f"{cur.name}: không tìm thấy tệp trên ổ đĩa")
                 continue
             dest = cur.parent / Path(entry.old_name).name
-            if dest.exists():
+            if _path_exists_safe(dest):
                 outcome.skipped += 1
                 outcome.skipped_details.append(f"{dest.name}: đã tồn tại tệp trùng tên (không ghi đè)")
                 continue
@@ -225,8 +231,8 @@ class RenameHistoryService:
                 if suppress_cb is not None:
                     suppress_cb(cur)
                     suppress_cb(dest)
-                shutil.move(str(cur), str(dest))
-                st = dest.stat()
+                _move_file_safe(cur, dest)
+                st = _stat_safe(dest)
                 try:
                     rel_path = dest.relative_to(Path(doc.folder_path)).as_posix()
                 except ValueError:

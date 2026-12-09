@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.19.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.20.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.19"
-RELEASE_TITLE = "PDF Document Manager v1.4.19 (Ultra-Slim Build: -162 MB no OpenCV/FFmpeg + Official Windows Setup.exe Installer)"
+TAG_NAME = "v1.4.20"
+RELEASE_TITLE = "PDF Document Manager v1.4.20 (Tối ưu đặt tên HSTKKT / TKBVTC / BCKS không ngày + Vá lỗi đổi tên đường dẫn dài >260 ký tự)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,22 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Lưu ý: `v1.4.19` đổi ABI runtime do đã loại bỏ 162 MB OpenCV/FFmpeg thừa — người dùng nâng cấp từ `v1.4.18` trở xuống sẽ tải bản gọn mới 1 lần, từ `v1.4.19` trở đi lại tự vá siêu nhẹ bằng `AppPatch.zip` ~20 MB)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.19 (Siêu gọn nhẹ: cắt 162 MB OpenCV/FFmpeg thừa + Ra mắt Bộ cài Windows `Setup.exe`)\n\n"
-        "**Mới trong v1.4.19:**\n"
+        "## PDF Document Manager v1.4.20 (Tối ưu đặt tên Hồ sơ Thiết kế & Khảo sát không ngày + Vá lỗi đổi tên đường dẫn >260 ký tự)\n\n"
+        "**Mới trong v1.4.20:**\n"
+        "- **Tối ưu toàn diện quy tắc đặt tên Hồ sơ Thiết kế (`HSTKKT`, `TKBVTC`, `TKCS`) & Khảo sát (`BCKS`) / `BCNCKT`:**\n"
+        "  - **Bỏ tiền tố ngày tháng**, bỏ **`KhongSo`** và bỏ mã hồ sơ nội bộ tư vấn (`24-HECO-045-H.C`, `HECO-045-H.C`, `CTTH01-16`...).\n"
+        "  - Tự phân biệt rõ bước thiết kế thành tiền tố gọn **`HSTKKT`** (Thiết kế kỹ thuật), **`TKBVTC`** (Thiết kế bản vẽ thi công), **`TKCS`** (Thiết kế cơ sở), **`BCKS`** (Khảo sát) kể cả khi hồ sơ là Bản vẽ, Chỉ dẫn kỹ thuật hay Bảng tính.\n"
+        "  - Chuẩn hóa Tập/Quyển gọn & giữ viết hoa chữ số La Mã (`Quyển I` → `QI`, `Quyen-ii-1` → `QII-1`, `Tập II - Quyển II.2` → `QII-2`, `Tập I` → `Tap-I`, `Tap-viii` → `Tap-VIII`), lọc bỏ phần mở đầu rườm rà (`Hồ sơ thiết kế bước...`, `Dự án...`) để nổi bật ngay hạng mục chính (VD `HSTKKT_QI_Thuyet-minh-chung.pdf`, `HSTKKT_QII-1_Cau-vuot-song.pdf`, `TKBVTC_QII-2_Cau-duong-sat.pdf`, `HSTKKT_Chi-dan-ky-thuat.pdf`, `TKBVTC_Bang-tinh-ket-cau.pdf`, `BCKS_Dia-chat-cong-trinh-cau-Cam-Ly.pdf`).\n"
+        "  - Đánh dấu lại các file cũ dạng `2024-11-01_HSTK_KhongSo_...`, `241105_HSTK_24-HECO-045-H.C_...`, `HSTK_CTTH01-16_...`, `HSTK_Ho-so-thiet-ke-...`, `240422_BCKS_...` là chưa đạt chuẩn mới và thêm mục chọn nhanh **`📐 Chọn Hồ sơ Thiết kế & Khảo sát`** trong tab Đổi tên & Lưu trữ.\n"
+        "- **Vá triệt để lỗi `Không tìm thấy tệp gốc` khi đổi tên file đường dẫn dài >260 ký tự & lệch đường dẫn CSDL:**\n"
+        "  - Áp dụng tiền tố đường dẫn dài Windows (`\\\\?\\...`) cho toàn bộ thao tác kiểm tra, đổi tên, di chuyển, sao chép, Smart Project Filing và Hoàn tác đổi tên — xử lý mượt cả các file nằm trong thư mục HSDT sâu >260 ký tự.\n"
+        "  - Tự đối chiếu lại đường dẫn thực từ CSDL và tự khôi phục tệp bị lệch dấu Unicode NFC/NFD hoặc trùng `SHA-256` cùng thư mục trước khi đổi tên.\n\n"
+        "**Từ v1.4.19:**\n"
         "- **Tối ưu siêu gọn nhẹ — loại bỏ hoàn toàn ~162 MB thư viện thừa (giữ nguyên 100% tính năng OCR, dấu đỏ, AI Vision & Tesseract offline):**\n"
         "  - Thay thế toàn bộ thao tác xử lý ảnh OpenCV (`cv2.pyd` 85.9 MB + `opencv_videoio_ffmpeg510_64.dll` 39.3 MB giải mã video thừa) bằng bộ xử lý thuần **`Pillow + NumPy`** (`pil_image_ops.py`) cực nhẹ và nhanh hơn.\n"
         "  - Loại bỏ thêm `opengl32sw.dll` (19.7 MB), `PIL/_avif` (7.5 MB), `qdirect2d.dll`, `qtiff.dll` và `osd.traineddata` (10.1 MB không dùng).\n"
@@ -508,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Replace OpenCV/FFmpeg (~162 MB) with pure Pillow+NumPy pil_image_ops, strip unused DLLs & add Inno Setup 6 Windows Setup.exe",
+            "message": f"Release {TAG_NAME}: Optimize design/survey dossier naming (HSTKKT/TKBVTC/BCKS, no date/KhongSo) & fix >260-char Windows long-path rename",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:
