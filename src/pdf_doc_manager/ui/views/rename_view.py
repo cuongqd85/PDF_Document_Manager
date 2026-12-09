@@ -616,7 +616,17 @@ class RenameView(QWidget):
         self.btn_undo_rename.setToolTip(
             "Khôi phục tên cũ cho một lần đổi tên hàng loạt trước đó (theo nhật ký, không ghi đè file)"
         )
-        for w in (lbl_auto, self.cmb_auto_mode, self.btn_undo_rename, self.lbl_auto_warning):
+        self.btn_adhoc_rename = QPushButton("📂 Chọn thư mục / file bất kỳ...")
+        self.btn_adhoc_rename.setToolTip(
+            "Mở bất kỳ thư mục hoặc file PDF nào trên máy để chạy lại trích xuất AI/OCR, đề xuất và đổi tên trực tiếp (có Hoàn tác)"
+        )
+        for w in (
+            lbl_auto,
+            self.cmb_auto_mode,
+            self.btn_adhoc_rename,
+            self.btn_undo_rename,
+            self.lbl_auto_warning,
+        ):
             auto_flow.addWidget(w)
         root.addWidget(auto_wrap)
 
@@ -880,6 +890,7 @@ class RenameView(QWidget):
         self.chk_allow_restandardize.toggled.connect(self._update_selected_counter)
         self.cmb_auto_mode.activated.connect(self._on_auto_mode_changed)
         self.btn_undo_rename.clicked.connect(self.open_undo_dialog)
+        self.btn_adhoc_rename.clicked.connect(self.open_adhoc_rename_dialog)
         self.btn_toggle_preview.toggled.connect(self._on_toggle_preview)
         self.btn_open_fullscreen.clicked.connect(self.open_fullscreen_dialog)
         self.btn_refresh.clicked.connect(self.reload)
@@ -1916,6 +1927,19 @@ class RenameView(QWidget):
                 QMessageBox.information(self, "Hoàn tất Đổi tên & Lưu trữ", msg)
 
         return succeeded, skipped, errors
+
+    def open_adhoc_rename_dialog(self) -> None:
+        """Open interactive dialog to browse ANY local folder/PDF files, re-extract proposals, and rename safely."""
+        from pdf_doc_manager.ui.widgets.adhoc_rename_dialog import AdHocRenameDialog
+
+        dlg = AdHocRenameDialog(
+            self.doc_service,
+            self.settings_service,
+            suppress_cb=self._suppress_cb,
+            parent=self,
+        )
+        dlg.files_renamed.connect(self._on_smart_filing_files_changed)
+        dlg.exec()
 
     # ------------------------------------------------------------------
     # Undo

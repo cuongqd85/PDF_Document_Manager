@@ -1821,12 +1821,24 @@ def _makedirs_safe(path: Path | str) -> None:
 
 
 def _move_file_safe(src: Path, dest: Path) -> None:
+    import time as _time
+
     lp_src = _lp(src)
     lp_dest = _lp(dest)
-    try:
-        # os.rename is atomic on the same volume and never silently overwrites on Windows
-        os.rename(lp_src, lp_dest)
-    except OSError:
+    last_exc: OSError | None = None
+    for attempt in range(4):
+        try:
+            # os.rename is atomic on the same volume and never silently overwrites on Windows
+            os.rename(lp_src, lp_dest)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            _time.sleep(0.06 * (attempt + 1))
+            continue
+        except OSError:
+            shutil.move(lp_src, lp_dest)
+            return
+    if last_exc is not None:
         shutil.move(lp_src, lp_dest)
 
 

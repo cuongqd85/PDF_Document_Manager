@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.21.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.22.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.21"
-RELEASE_TITLE = "PDF Document Manager v1.4.21 (Duyệt đạt hàng loạt theo tích chọn bên trái + Chọn toàn bộ tất cả các trang)"
+TAG_NAME = "v1.4.22"
+RELEASE_TITLE = "PDF Document Manager v1.4.22 (Chọn thư mục / file PDF bất kỳ để trích xuất lại, đề xuất và đổi tên trực tiếp)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,19 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19` / `v1.4.20` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.21` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.21 (Duyệt đạt hàng loạt theo tích chọn [✓] bên trái + Chọn toàn bộ mọi trang)\n\n"
-        "**Mới trong v1.4.21:**\n"
+        "## PDF Document Manager v1.4.22 (Chọn thư mục / file PDF bất kỳ để trích xuất lại, đề xuất và đổi tên trực tiếp)\n\n"
+        "**Mới trong v1.4.22:**\n"
+        "- **Mở bất kỳ thư mục hoặc file PDF nào trên máy để đề xuất & đổi tên trực tiếp (`📂 Chọn thư mục / file bất kỳ...` trong tab Đổi tên & Lưu trữ):**\n"
+        "  - Không cần thêm thư mục vào danh sách quét — chọn nhanh **1 thư mục bất kỳ** (có tùy chọn *Gồm thư mục con*) hoặc **chọn thẳng 1 / nhiều file PDF lẻ**.\n"
+        "  - Tự nhận dữ liệu sẵn từ CSDL (nếu tệp đã từng quét) và cho phép bấm **`✨ Trích xuất lại & Đề xuất tên (AI)`** (hỗ trợ *Quét nét nguyên Tr.1*) hoặc **`⚡ Đề xuất nhanh (Text/OCR)`** chạy nền không đơ máy để đề xuất tên chuẩn mới (`HSTKKT`, `TKBVTC`, `BCKS`, `CV`, `QĐ`, `PLHD`, `BBLV`...).\n"
+        "  - Có sẵn khung **xem trước PDF trực tiếp** bên cạnh bảng, cho phép nhấp đúp chỉnh sửa tên đích từng file, tự đồng bộ CSDL/FTS/Nhật ký nếu file nằm trong thư mục dự án, và có nút **`↶ Hoàn tác lần vừa đổi`** khôi phục tên cũ an toàn ngay lập tức.\n"
+        "- **Tăng độ ổn định đổi tên trên Windows:** Tự động thử lại ngắn khi file tạm bị giữ handle bởi trình xem trước / antivirus (`WinError 32`).\n\n"
+        "**Từ v1.4.21:**\n"
         "- **Duyệt đạt hàng loạt theo tích chọn `[✓]` bên danh sách trái (Review & Liên kết):**\n"
         "  - Khi tích chọn 1 hoặc nhiều hồ sơ bên trái, nút xanh chính **`✓ Duyệt đạt`** tự động chuyển thành **`✓ Duyệt đạt (N)`** và cho phép duyệt đạt (`HUMAN_VERIFIED`) đồng loạt toàn bộ hồ sơ đã chọn trong **1 giao dịch SQLite nguyên tử** (khóa sẵn các trường chính `Số VB`, `Ngày`, `Loại`, `Trích yếu`, `Kính gửi` để bảo vệ khi quét lại, có hộp thoại xác nhận khi duyệt nhiều hồ sơ).\n"
         "  - Khi không tích ô nào, nút **`✓ Duyệt đạt`** vẫn duyệt đạt riêng hồ sơ đang mở như trước.\n"
@@ -524,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Add ReviewView cross-page select-all and atomic batch verify from left-queue checkboxes",
+            "message": f"Release {TAG_NAME}: Add Ad-Hoc Folder/File Rename Dialog (browse any folder/PDFs, re-extract AI/OCR proposals, live preview & undo)",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:
