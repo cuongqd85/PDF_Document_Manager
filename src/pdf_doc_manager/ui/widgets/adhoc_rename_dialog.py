@@ -3,9 +3,10 @@ extraction to propose clean standardized filenames, previewing PDFs, and renamin
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPixmap
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -37,6 +39,11 @@ from pdf_doc_manager.application.file_renamer import _is_file_safe, sanitize_tar
 from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.infrastructure.ai.multi_provider_client import MultiProviderAiClient
 from pdf_doc_manager.infrastructure.pdf.factory import create_pdf_engine
+from pdf_doc_manager.infrastructure.watcher.win_context_menu import (
+    install_windows_context_menu,
+    is_windows_context_menu_installed,
+    uninstall_windows_context_menu,
+)
 from pdf_doc_manager.ui.widgets.wheel_guard import install_wheel_guard
 from pdf_doc_manager.ui.workers.async_runner import UiTaskSlot
 
@@ -174,11 +181,18 @@ class AdHocRenameDialog(QDialog):
         self.chk_recursive.setToolTip("Khi chọn thư mục, nạp luôn các file PDF nằm trong thư mục con")
         self.lbl_source = QLabel("Chưa chọn thư mục / file nào.")
         self.lbl_source.setStyleSheet("color: #475569; font-style: italic;")
+        self.btn_win_context_menu = QPushButton("🖱️ Gắn chuột phải Windows")
+        self.btn_win_context_menu.setToolTip(
+            "Gắn/gỡ lựa chọn 'Trích xuất lại & Đề xuất đổi tên...' vào menu chuột phải Windows Explorer "
+            "(không cần quyền Admin — hỗ trợ chọn nhiều file PDF hoặc thư mục)"
+        )
+        self.btn_win_context_menu.setVisible(os.name == "nt")
         self.btn_clear_list = QPushButton("Xóa danh sách")
         src_row.addWidget(self.btn_pick_folder)
         src_row.addWidget(self.btn_pick_files)
         src_row.addWidget(self.chk_recursive)
         src_row.addWidget(self.lbl_source, 1)
+        src_row.addWidget(self.btn_win_context_menu)
         src_row.addWidget(self.btn_clear_list)
         root.addLayout(src_row)
 
@@ -234,6 +248,7 @@ class AdHocRenameDialog(QDialog):
         )
         self.tbl_files.setAlternatingRowColors(True)
         self.tbl_files.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_files.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tbl_files.verticalHeader().setVisible(False)
         hdr = self.tbl_files.horizontalHeader()
         hdr.setSectionResizeMode(self.COL_CHECK, QHeaderView.ResizeMode.ResizeToContents)
@@ -293,6 +308,7 @@ class AdHocRenameDialog(QDialog):
         # Signals
         self.btn_pick_folder.clicked.connect(self._on_pick_folder)
         self.btn_pick_files.clicked.connect(self._on_pick_files)
+        self.btn_win_context_menu.clicked.connect(lambda _=False: self._toggle_win_context_menu())
         self.btn_clear_list.clicked.connect(self._clear_all)
         self.btn_sel_all.clicked.connect(lambda: self._set_all_selected(True))
         self.btn_sel_none.clicked.connect(lambda: self._set_all_selected(False))
@@ -302,6 +318,7 @@ class AdHocRenameDialog(QDialog):
         self.tbl_files.itemChanged.connect(self._on_table_item_changed)
         self.tbl_files.cellClicked.connect(lambda r, _c: self._preview_row(r))
         self.tbl_files.currentCellChanged.connect(lambda r, _c, _pr, _pc: self._preview_row(r))
+        self.tbl_files.customContextMenuRequested.connect(self._show_table_context_menu)
         self.btn_pv_prev.clicked.connect(self._pv_prev_page)
         self.btn_pv_next.clicked.connect(self._pv_next_page)
         self.btn_pv_open.clicked.connect(self._pv_open_external)
@@ -309,6 +326,7 @@ class AdHocRenameDialog(QDialog):
         self.btn_undo_last.clicked.connect(self.undo_last_batch)
         self.btn_close.clicked.connect(self.close)
 
+        self._sync_win_context_menu_button()
         self._update_counters()
         install_wheel_guard(self)
 
@@ -327,9 +345,9 @@ class AdHocRenameDialog(QDialog):
             self._preview_row(0)
         return len(self._items)
 
-    def add_files(self, file_paths: list[Path | str], *, replace: bool = False) -> int:
+    def add_files(self, file_paths: Sequence[Path | str], *, replace: bool = False) -> int:
         cfg = self.settings_service.get_config()
-        new_items = self.service.load_items(file_paths, cfg.auto_rename)
+        new_items = self.service.load_items(list(file_paths), cfg.auto_rename)
         if replace:
             self._items = new_items
         else:
@@ -345,6 +363,108 @@ class AdHocRenameDialog(QDialog):
         if self._items and self._preview_row_idx < 0:
             self._preview_row(0)
         return len(self._items)
+
+    def load_mixed_paths(
+        self,
+        paths: Sequence[Path | str],
+        *,
+        append: bool = True,
+        recursive: bool | None = None,
+    ) -> int:
+        """Load any mix of local folders and individual `.pdf` files (e.g. from Windows Explorer or in-app context menus)."""
+        rec = self.chk_recursive.isChecked() if recursive is None else bool(recursive)
+        collected: list[Path] = []
+        single_folder: Path | None = None
+        folder_count = 0
+        for raw in paths:
+            if not raw:
+                continue
+            p = Path(raw)
+            try:
+                if p.is_dir():
+                    folder_count += 1
+                    single_folder = p
+                    collected.extend(discover_pdfs_in_folder(p, recursive=rec))
+                elif p.suffix.lower() == ".pdf" and _is_file_safe(p):
+                    collected.append(p)
+            except OSError:
+                continue
+        count = self.add_files(collected, replace=not append)
+        if folder_count == 1 and single_folder is not None and len(paths) == 1:
+            self._last_browse_dir = str(single_folder)
+            self.lbl_source.setText(f"Thư mục: {single_folder} ({count} PDF)")
+        elif count > 0:
+            self.lbl_source.setText(f"Đã nạp {count} file PDF từ vùng chọn")
+        return count
+
+    def _sync_win_context_menu_button(self) -> None:
+        if os.name != "nt":
+            return
+        installed = is_windows_context_menu_installed()
+        if installed:
+            self.btn_win_context_menu.setText("✓ Đã gắn chuột phải Windows")
+            self.btn_win_context_menu.setStyleSheet(
+                "QPushButton { color: #166534; background-color: #DCFCE7; border: 1px solid #86EFAC; }"
+            )
+        else:
+            self.btn_win_context_menu.setText("🖱️ Gắn chuột phải Windows")
+            self.btn_win_context_menu.setStyleSheet("")
+
+    def _toggle_win_context_menu(self) -> None:
+        if is_windows_context_menu_installed():
+            reply = QMessageBox.question(
+                self,
+                "Gỡ menu chuột phải Windows Explorer",
+                "Gỡ mục 'PDF Document Manager — Trích xuất lại & Đề xuất đổi tên...' khỏi menu chuột phải Windows Explorer?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            ok, msg = uninstall_windows_context_menu()
+        else:
+            ok, msg = install_windows_context_menu()
+        self._sync_win_context_menu_button()
+        if ok:
+            QMessageBox.information(self, "Menu chuột phải Windows Explorer", msg)
+        else:
+            QMessageBox.warning(self, "Menu chuột phải Windows Explorer", msg)
+
+    def _show_table_context_menu(self, pos: object) -> None:
+        row = self.tbl_files.rowAt(pos.y())  # type: ignore[attr-defined]
+        if not (0 <= row < len(self._items)):
+            return
+        item = self._items[row]
+        menu = QMenu(self)
+        act_ai = menu.addAction("✨ Trích xuất lại & Đề xuất tên (AI) cho dòng này")
+        act_local = menu.addAction("⚡ Đề xuất nhanh (Text/OCR) cho dòng này")
+        menu.addSeparator()
+        act_toggle = menu.addAction("☐ Bỏ tích dòng này" if item.selected else "☑ Tích chọn dòng này")
+        menu.addSeparator()
+        act_open_dir = menu.addAction("📂 Mở tại nguồn (Windows Explorer)")
+        act_open_pdf = menu.addAction("📄 Mở file PDF")
+
+        chosen = menu.exec(self.tbl_files.viewport().mapToGlobal(pos))  # type: ignore[arg-type]
+        if chosen is None:
+            return
+        if chosen == act_ai:
+            self._start_extraction(use_ai=True, indices=[row])
+        elif chosen == act_local:
+            self._start_extraction(use_ai=False, indices=[row])
+        elif chosen == act_toggle:
+            item.selected = not item.selected
+            self.tbl_files.blockSignals(True)
+            chk = self.tbl_files.item(row, self.COL_CHECK)
+            if chk is not None:
+                chk.setCheckState(
+                    Qt.CheckState.Checked if item.selected else Qt.CheckState.Unchecked
+                )
+            self.tbl_files.blockSignals(False)
+            self._update_counters()
+        elif chosen == act_open_dir:
+            self.doc_service.open_containing_folder(item.file_path)
+        elif chosen == act_open_pdf:
+            self.doc_service.open_pdf_external(item.file_path)
 
     def _on_pick_folder(self) -> None:
         chosen = QFileDialog.getExistingDirectory(
@@ -482,10 +602,11 @@ class AdHocRenameDialog(QDialog):
     # ------------------------------------------------------------------
     # Background extraction & proposal
     # ------------------------------------------------------------------
-    def _start_extraction(self, *, use_ai: bool) -> None:
+    def _start_extraction(self, *, use_ai: bool, indices: list[int] | None = None) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
-        indices = [i for i, it in enumerate(self._items) if it.selected]
+        if indices is None:
+            indices = [i for i, it in enumerate(self._items) if it.selected]
         if not indices:
             QMessageBox.information(
                 self, "Chưa chọn tệp", "Vui lòng tích chọn ít nhất 1 tệp PDF để trích xuất & đề xuất tên."

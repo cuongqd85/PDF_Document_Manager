@@ -829,6 +829,7 @@ class RenameView(QWidget):
         )
         self.tbl_files.setAlternatingRowColors(True)
         self.tbl_files.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_files.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tbl_files.verticalHeader().setVisible(False)
         hdr_tbl = self.tbl_files.horizontalHeader()
         hdr_tbl.setMinimumSectionSize(56)
@@ -890,7 +891,7 @@ class RenameView(QWidget):
         self.chk_allow_restandardize.toggled.connect(self._update_selected_counter)
         self.cmb_auto_mode.activated.connect(self._on_auto_mode_changed)
         self.btn_undo_rename.clicked.connect(self.open_undo_dialog)
-        self.btn_adhoc_rename.clicked.connect(self.open_adhoc_rename_dialog)
+        self.btn_adhoc_rename.clicked.connect(lambda _=False: self.open_adhoc_rename_dialog())
         self.btn_toggle_preview.toggled.connect(self._on_toggle_preview)
         self.btn_open_fullscreen.clicked.connect(self.open_fullscreen_dialog)
         self.btn_refresh.clicked.connect(self.reload)
@@ -900,6 +901,7 @@ class RenameView(QWidget):
         self.tbl_files.itemChanged.connect(self._on_table_item_changed)
         self.tbl_files.cellClicked.connect(lambda r, _c: self._preview_row(r))
         self.tbl_files.currentCellChanged.connect(lambda r, _c, _pr, _pc: self._preview_row(r))
+        self.tbl_files.customContextMenuRequested.connect(self._show_table_context_menu)
         self.smart_filing_collapsible.toggled.connect(self._on_smart_filing_toggled)
 
         self._load_config_into_controls()
@@ -1928,7 +1930,73 @@ class RenameView(QWidget):
 
         return succeeded, skipped, errors
 
-    def open_adhoc_rename_dialog(self) -> None:
+    def _context_target_documents(self, row: int) -> list[DocumentRecord]:
+        """Return checked documents across all pages, or selected rows, or the right-clicked row."""
+        checked = [d for d in self._all_documents if self._is_checked(d)]
+        if checked:
+            return checked
+        sel_model = self.tbl_files.selectionModel()
+        if sel_model is not None:
+            sel_rows = sorted({idx.row() for idx in sel_model.selectedRows()})
+            picked = [self._documents[r] for r in sel_rows if 0 <= r < len(self._documents)]
+            if picked:
+                return picked
+        if 0 <= row < len(self._documents):
+            return [self._documents[row]]
+        return []
+
+    def _show_table_context_menu(self, pos: object) -> None:
+        row = self.tbl_files.rowAt(pos.y())  # type: ignore[attr-defined]
+        if not (0 <= row < len(self._documents)):
+            return
+        doc = self._documents[row]
+        targets = self._context_target_documents(row)
+        n_sel = len(targets)
+
+        menu = QMenu(self)
+        act_adhoc = menu.addAction(
+            f"✨ Rà soát, trích xuất lại & Đề xuất đổi tên ({n_sel} tệp)..."
+        )
+        act_execute = menu.addAction(f"✓ Thực thi đổi tên ngay các tệp đã tích")
+        act_execute.setEnabled(self.btn_execute.isEnabled())
+        menu.addSeparator()
+        is_chk = self._is_checked(doc)
+        act_toggle = menu.addAction("☐ Bỏ tích dòng này" if is_chk else "☑ Tích chọn dòng này")
+        menu.addSeparator()
+        act_open_dir = menu.addAction("📂 Mở tại nguồn (Windows Explorer)")
+        act_open_pdf = menu.addAction("📄 Mở file PDF")
+
+        chosen = menu.exec(self.tbl_files.viewport().mapToGlobal(pos))  # type: ignore[arg-type]
+        if chosen is None:
+            return
+        if chosen == act_adhoc:
+            paths = [d.file_path for d in targets if d.file_path]
+            self.open_adhoc_rename_dialog(initial_paths=paths)
+        elif chosen == act_execute:
+            self.execute_selected()
+        elif chosen == act_toggle and doc.id is not None:
+            new_state = not is_chk
+            self._check_state[int(doc.id)] = new_state
+            self.tbl_files.blockSignals(True)
+            chk = self.tbl_files.item(row, self.COL_CHECK)
+            if chk is not None:
+                chk.setCheckState(
+                    Qt.CheckState.Checked if new_state else Qt.CheckState.Unchecked
+                )
+            self.tbl_files.blockSignals(False)
+            self._update_selected_counter()
+        elif chosen == act_open_dir:
+            ok, msg = self.doc_service.open_containing_folder(doc.file_path)
+            if not ok:
+                QMessageBox.warning(self, "Không thể mở thư mục", msg)
+        elif chosen == act_open_pdf:
+            ok, msg = self.doc_service.open_pdf_external(doc.file_path)
+            if not ok:
+                QMessageBox.warning(self, "Không thể mở PDF", msg)
+
+    def open_adhoc_rename_dialog(
+        self, *, initial_paths: list[Path | str] | None = None
+    ) -> None:
         """Open interactive dialog to browse ANY local folder/PDF files, re-extract proposals, and rename safely."""
         from pdf_doc_manager.ui.widgets.adhoc_rename_dialog import AdHocRenameDialog
 
@@ -1938,6 +2006,8 @@ class RenameView(QWidget):
             suppress_cb=self._suppress_cb,
             parent=self,
         )
+        if initial_paths:
+            dlg.load_mixed_paths(initial_paths, append=True)
         dlg.files_renamed.connect(self._on_smart_filing_files_changed)
         dlg.exec()
 

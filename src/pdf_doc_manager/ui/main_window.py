@@ -544,6 +544,10 @@ class MainWindow(QMainWindow):
             view.document_activated.connect(lambda did: self.open_document_detail(did, 1))
             view.ocr_requested.connect(self._enqueue_ocr_batch)
             view.extract_requested.connect(self._enqueue_extract_batch)
+            view.high_dpi_ai_extract_requested.connect(
+                lambda ids: self._enqueue_ai_extract_batch(ids, high_dpi_full_page=True)
+            )
+            view.adhoc_rename_requested.connect(self.open_adhoc_rename_for_paths)
             view.delete_requested.connect(self._delete_documents)
             view.rename_requested.connect(self._on_rename_documents_requested)
             view.summarize_requested.connect(self._enqueue_summarize_batch)
@@ -579,6 +583,7 @@ class MainWindow(QMainWindow):
             view.high_dpi_ai_extract_requested.connect(
                 lambda ids: self._enqueue_ai_extract_batch(ids, high_dpi_full_page=True)
             )
+            view.adhoc_rename_requested.connect(self.open_adhoc_rename_for_paths)
             view.summarize_requested.connect(self._enqueue_summarize_batch)
             view.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 5000))
             view.set_scope_folder_ids(scope_fids)
@@ -1369,6 +1374,21 @@ class MainWindow(QMainWindow):
         self.refresh_all_data()
         if res.message:
             self.lbl_status_summary.setText(res.message)
+
+    def open_adhoc_rename_for_paths(self, paths: list[str]) -> None:
+        """Open `AdHocRenameDialog` pre-loaded with selected PDF file paths / folders."""
+        from pdf_doc_manager.ui.widgets.adhoc_rename_dialog import AdHocRenameDialog
+
+        dlg = AdHocRenameDialog(
+            self.doc_service,
+            self.settings_service,
+            suppress_cb=self.folder_watcher._suppress_path,
+            parent=self,
+        )
+        if paths:
+            dlg.load_mixed_paths(paths, append=True)
+        dlg.files_renamed.connect(self._on_data_mutated)
+        dlg.exec()
 
     def _on_rename_documents_requested(self, doc_ids: list[int]) -> None:
         unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]

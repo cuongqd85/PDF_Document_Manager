@@ -157,6 +157,8 @@ class DocumentsView(QWidget):
     document_activated = Signal(int)
     ocr_requested = Signal(list)
     extract_requested = Signal(list)
+    high_dpi_ai_extract_requested = Signal(list)
+    adhoc_rename_requested = Signal(list)
     delete_requested = Signal(list)
     rename_requested = Signal(list)
     summarize_requested = Signal(list)
@@ -1280,10 +1282,14 @@ class DocumentsView(QWidget):
         menu.addSeparator()
         act_ocr = menu.addAction(f"OCR toàn bộ trang ({len(selected_ids)} văn bản)")
         act_extract = menu.addAction(f"Trích xuất lại metadata ({len(selected_ids)} văn bản)")
+        act_high_dpi_ai = menu.addAction(f"🔬 Quét nét Tr.1 AI ({len(selected_ids)} văn bản)")
         act_requeue_ai = menu.addAction(
             f"🔄 Đẩy vào hàng đợi chạy lại AI ({len(selected_ids)} văn bản)"
         )
         act_summarize = menu.addAction(f"✨ Tổng hợp ý chính AI ({len(selected_ids)} văn bản)")
+        act_adhoc_rename = menu.addAction(
+            f"✏ Rà soát, trích xuất lại & Đề xuất đổi tên ({n_sel} tệp)..."
+        )
         act_rename = menu.addAction(f"Đổi tên file chuẩn ({len(selected_ids)} văn bản)")
         menu.addSeparator()
         act_delete = menu.addAction(f"Xóa khỏi CSDL ({len(selected_ids)} văn bản)")
@@ -1325,10 +1331,16 @@ class DocumentsView(QWidget):
             self.ocr_requested.emit(selected_ids)
         elif chosen == act_extract:
             self.extract_requested.emit(selected_ids)
+        elif chosen == act_high_dpi_ai:
+            self.high_dpi_ai_extract_requested.emit(selected_ids)
         elif chosen == act_requeue_ai:
             self.requeue_ai_requested.emit(selected_ids)
         elif chosen == act_summarize:
             self.summarize_requested.emit(selected_ids)
+        elif chosen == act_adhoc_rename:
+            paths = [r.file_path for r in selected_records if r.file_path]
+            if paths:
+                self.adhoc_rename_requested.emit(paths)
         elif chosen == act_rename:
             self.rename_requested.emit(selected_ids)
         elif chosen == act_delete:

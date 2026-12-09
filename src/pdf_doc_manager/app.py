@@ -189,6 +189,12 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
         help="Khởi chạy giao diện desktop Windows (PySide6 - Tiếng Việt).",
     )
     parser.add_argument(
+        "--adhoc-rename",
+        nargs="+",
+        default=None,
+        help="Mở nhanh hộp thoại Rà soát, trích xuất lại & Đề xuất đổi tên cho các file PDF hoặc thư mục chỉ định.",
+    )
+    parser.add_argument(
         "--data-dir",
         type=Path,
         default=None,
@@ -214,6 +220,16 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    adhoc_ipc_server = None
+    if args.adhoc_rename:
+        from pdf_doc_manager.infrastructure.watcher.win_context_menu import (
+            acquire_or_forward_adhoc_ipc,
+        )
+
+        adhoc_ipc_server = acquire_or_forward_adhoc_ipc(args.adhoc_rename)
+        if adhoc_ipc_server is None:
+            return 0
+
     cfg = AppConfig.load(
         base_dir=args.data_dir,
         portable=True if args.portable else None,
@@ -233,7 +249,18 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
                     merged_keys.append(k)
             cfg.ai.api_keys = merged_keys
 
-    with bootstrap_app(cfg, init_db=True) as ctx:
+    try:
+        with bootstrap_app(cfg, init_db=True) as ctx:
+            if args.adhoc_rename:
+                return _launch_adhoc_rename_gui(ctx, args.adhoc_rename, adhoc_ipc_server)
+            return _run_ctx_actions(ctx, args)
+    finally:
+        if adhoc_ipc_server is not None:
+            adhoc_ipc_server.close()
+
+
+def _run_ctx_actions(ctx: AppContext, args: argparse.Namespace) -> int:
+    if True:
         pragmas = ctx.db.get_pragma_status()
         ok, messages = ctx.db.check_integrity()
         ctx.logger.info(
@@ -501,3 +528,46 @@ def _launch_gui(ctx: AppContext) -> int:
     if window.should_prompt_multi_key_onboarding():
         QTimer.singleShot(350, window.maybe_show_multi_key_onboarding)
     return int(app.exec())
+
+
+def _launch_adhoc_rename_gui(
+    ctx: AppContext,
+    raw_paths: Sequence[str],
+    ipc_server: object | None = None,
+) -> int:
+    """Launch standalone `AdHocRenameDialog` pre-loaded with files/folders from Windows Explorer."""
+    import sys
+
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtWidgets import QApplication
+
+    from pdf_doc_manager.application.document_service import DocumentService
+    from pdf_doc_manager.application.settings_service import SettingsService
+    from pdf_doc_manager.ui.theme import apply_app_theme
+    from pdf_doc_manager.ui.widgets.adhoc_rename_dialog import AdHocRenameDialog
+
+    class _IpcPathBridge(QObject):
+        paths_received = Signal(list)
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    settings_svc = SettingsService(ctx.db, ctx.config)
+    font_pt = int(settings_svc.get_ui_setting("font_size_pt", 10) or 10)
+    apply_app_theme(app, font_size_pt=font_pt)  # type: ignore[arg-type]
+
+    doc_svc = DocumentService(ctx.db)
+    dlg = AdHocRenameDialog(doc_svc, settings_svc)
+    dlg.load_mixed_paths(list(raw_paths), append=True)
+
+    bridge = _IpcPathBridge(dlg)
+
+    def _on_incoming_paths(more_paths: list[str]) -> None:
+        dlg.load_mixed_paths(more_paths, append=True)
+        dlg.raise_()
+        dlg.activateWindow()
+
+    bridge.paths_received.connect(_on_incoming_paths)
+    if ipc_server is not None and hasattr(ipc_server, "set_callback"):
+        ipc_server.set_callback(bridge.paths_received.emit)
+
+    dlg.exec()
+    return 0

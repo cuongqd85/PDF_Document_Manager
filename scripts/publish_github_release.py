@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.22.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.23.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.22"
-RELEASE_TITLE = "PDF Document Manager v1.4.22 (Chọn thư mục / file PDF bất kỳ để trích xuất lại, đề xuất và đổi tên trực tiếp)"
+TAG_NAME = "v1.4.23"
+RELEASE_TITLE = "PDF Document Manager v1.4.23 (Menu chuột phải Windows Explorer & trong ứng dụng — Rà soát, trích xuất lại & Đề xuất đổi tên)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,22 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.21` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.22` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.22 (Chọn thư mục / file PDF bất kỳ để trích xuất lại, đề xuất và đổi tên trực tiếp)\n\n"
-        "**Mới trong v1.4.22:**\n"
+        "## PDF Document Manager v1.4.23 (Menu chuột phải Windows Explorer & trong ứng dụng — Rà soát, trích xuất lại & Đề xuất đổi tên)\n\n"
+        "**Mới trong v1.4.23:**\n"
+        "- **Tích hợp Menu chuột phải trực tiếp trên Windows Explorer (không cần quyền Admin — HKCU):**\n"
+        "  - Bật/tắt 1 chạm ngay trong **Cài đặt → Menu chuột phải Windows** hoặc nút **`🖱️ Gắn chuột phải Windows`** trên hộp thoại đổi tên trực tiếp.\n"
+        "  - Khi chọn **1 file PDF**, **nhiều file PDF cùng lúc**, **1 thư mục**, hoặc chuột phải vào **nền trống của thư mục** trong Windows Explorer → chọn **`PDF Document Manager — Trích xuất lại & Đề xuất đổi tên...`**.\n"
+        "  - Tự động gom toàn bộ các file PDF vừa chọn vào **duy nhất 1 cửa sổ** (qua cơ chế IPC nội bộ siêu nhẹ, không mở tràn nhiều cửa sổ) để xem trước PDF, chạy lại **Trích xuất AI / OCR** và đổi tên chuẩn có **Hoàn tác**.\n"
+        "- **Bổ sung Menu chuột phải đồng bộ trên cả 3 màn hình chính trong ứng dụng:**\n"
+        "  - **Đổi tên & Lưu trữ:** Chuột phải vào 1 dòng (hoặc các dòng đã tích `[✓]` / bôi đen) → **`✨ Rà soát, trích xuất lại & Đề xuất đổi tên (N tệp)...`**, thực thi đổi tên ngay, tích/bỏ tích, mở thư mục nguồn hoặc mở PDF.\n"
+        "  - **Review & Liên kết:** Chuột phải vào danh sách bên trái → **`✨ Rà soát, trích xuất lại & Đề xuất đổi tên (N tệp)...`**, **`🤖 Trích xuất lại AI`**, **`🔬 Scan nét Tr.1 AI`**, **`✓ Duyệt đạt (N hồ sơ)`**, mở thư mục nguồn hoặc mở PDF.\n"
+        "  - **Danh mục văn bản:** Bổ sung thêm **`✏ Rà soát, trích xuất lại & Đề xuất đổi tên (N tệp)...`** và **`🔬 Quét nét Tr.1 AI`** ngay trong menu chuột phải của bảng.\n\n"
+        "**Từ v1.4.22:**\n"
         "- **Mở bất kỳ thư mục hoặc file PDF nào trên máy để đề xuất & đổi tên trực tiếp (`📂 Chọn thư mục / file bất kỳ...` trong tab Đổi tên & Lưu trữ):**\n"
         "  - Không cần thêm thư mục vào danh sách quét — chọn nhanh **1 thư mục bất kỳ** (có tùy chọn *Gồm thư mục con*) hoặc **chọn thẳng 1 / nhiều file PDF lẻ**.\n"
         "  - Tự nhận dữ liệu sẵn từ CSDL (nếu tệp đã từng quét) và cho phép bấm **`✨ Trích xuất lại & Đề xuất tên (AI)`** (hỗ trợ *Quét nét nguyên Tr.1*) hoặc **`⚡ Đề xuất nhanh (Text/OCR)`** chạy nền không đơ máy để đề xuất tên chuẩn mới (`HSTKKT`, `TKBVTC`, `BCKS`, `CV`, `QĐ`, `PLHD`, `BBLV`...).\n"
@@ -530,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Add Ad-Hoc Folder/File Rename Dialog (browse any folder/PDFs, re-extract AI/OCR proposals, live preview & undo)",
+            "message": f"Release {TAG_NAME}: Add Windows Explorer & In-App Right-Click Context Menus for Re-extract & Propose Rename (with multi-file loopback IPC)",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

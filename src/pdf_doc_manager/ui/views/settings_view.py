@@ -72,6 +72,11 @@ from pdf_doc_manager.constants import (
     OPENROUTER_APIKEY_URL,
 )
 from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
+from pdf_doc_manager.infrastructure.watcher.win_context_menu import (
+    install_windows_context_menu,
+    is_windows_context_menu_installed,
+    uninstall_windows_context_menu,
+)
 from pdf_doc_manager.ui.widgets.collapsible_box import CollapsibleBox
 from pdf_doc_manager.ui.widgets.flow_layout import FlowLayout
 from pdf_doc_manager.ui.widgets.project_tree_manager import ProjectTreeWizardDialog
@@ -1148,6 +1153,28 @@ class SettingsView(QWidget):
         smart_col.addLayout(smart_row1)
         smart_col.addLayout(smart_row2)
         fw.addRow("Cây Thư mục & Phân loại:", smart_col)
+
+        # v1.4.23 Windows Explorer right-click integration (HKCU — zero Admin)
+        ctx_col = QVBoxLayout()
+        ctx_col.setSpacing(4)
+        ctx_btn_row = QHBoxLayout()
+        self.btn_toggle_win_context_menu = QPushButton("🖱️ Gắn vào menu chuột phải Windows Explorer")
+        self.btn_toggle_win_context_menu.setToolTip(
+            "Cho phép chuột phải vào bất kỳ thư mục hoặc chọn nhiều file PDF trong Windows Explorer "
+            "→ mở nhanh hộp thoại Trích xuất lại & Đề xuất đổi tên (không cần quyền Admin)."
+        )
+        ctx_btn_row.addWidget(self.btn_toggle_win_context_menu, 0)
+        ctx_btn_row.addStretch(1)
+        self.lbl_win_context_menu_status = QLabel("")
+        self.lbl_win_context_menu_status.setWordWrap(True)
+        self.lbl_win_context_menu_status.setMinimumWidth(0)
+        self.lbl_win_context_menu_status.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.lbl_win_context_menu_status.setStyleSheet("color: #475569; font-size: 8.5pt;")
+        ctx_col.addLayout(ctx_btn_row)
+        ctx_col.addWidget(self.lbl_win_context_menu_status)
+        fw.addRow("Menu chuột phải Windows:", ctx_col)
         root.addWidget(gb_auto)
 
         # Group 3C: Custom Engineering Document Classification Rules (folded in CollapsibleBox by default)
@@ -1326,6 +1353,9 @@ class SettingsView(QWidget):
             lambda val: self.lbl_smart_threshold.setText(f"Ngưỡng tin cậy: {val / 100.0:.2f}")
         )
         self.btn_open_project_tree_wizard.clicked.connect(self._open_project_tree_wizard)
+        self.btn_toggle_win_context_menu.clicked.connect(
+            lambda _=False: self._toggle_windows_context_menu()
+        )
         self.btn_add_rule.clicked.connect(self._add_custom_rule)
         self.btn_del_rule.clicked.connect(self._delete_custom_rule)
         self.btn_save_cfg.clicked.connect(self._save_settings)
@@ -1354,6 +1384,7 @@ class SettingsView(QWidget):
         self.chk_use_local_appdata.blockSignals(True)
         self.chk_use_local_appdata.setChecked(using_local_appdata)
         self.chk_use_local_appdata.blockSignals(False)
+        self._sync_windows_context_menu_ui()
 
         idx_eng = self.cmb_ocr_engine.findData((cfg.ocr.engine or "auto").strip().lower())
         self.cmb_ocr_engine.setCurrentIndex(max(0, idx_eng))
@@ -2487,3 +2518,30 @@ class SettingsView(QWidget):
             self.txt_alias.clear()
             self._on_project_selected(item)
             self.projects_changed.emit()
+
+    def _sync_windows_context_menu_ui(self) -> None:
+        installed = is_windows_context_menu_installed()
+        if installed:
+            self.btn_toggle_win_context_menu.setText("✓ Gỡ khỏi menu chuột phải Windows Explorer")
+            self.lbl_win_context_menu_status.setText(
+                "Đang bật: chuột phải vào thư mục hoặc chọn nhiều file PDF trong Windows Explorer "
+                "→ chọn 'PDF Document Manager — Trích xuất lại & Đề xuất đổi tên...'."
+            )
+            self.lbl_win_context_menu_status.setStyleSheet("color: #166534; font-size: 8.5pt;")
+        else:
+            self.btn_toggle_win_context_menu.setText("🖱️ Gắn vào menu chuột phải Windows Explorer")
+            self.lbl_win_context_menu_status.setText(
+                "Chưa bật (không cần quyền Admin — chỉ ghi cho người dùng hiện tại HKCU)."
+            )
+            self.lbl_win_context_menu_status.setStyleSheet("color: #475569; font-size: 8.5pt;")
+
+    def _toggle_windows_context_menu(self) -> None:
+        if is_windows_context_menu_installed():
+            ok, msg = uninstall_windows_context_menu()
+        else:
+            ok, msg = install_windows_context_menu()
+        self._sync_windows_context_menu_ui()
+        if ok:
+            QMessageBox.information(self, "Menu chuột phải Windows Explorer", msg)
+        else:
+            QMessageBox.warning(self, "Menu chuột phải Windows Explorer", msg)

@@ -103,6 +103,7 @@ class ReviewView(QWidget):
     extract_requested = Signal(int)
     ai_extract_requested = Signal(list)
     high_dpi_ai_extract_requested = Signal(list)
+    adhoc_rename_requested = Signal(list)
     summarize_requested = Signal(list)
     status_message = Signal(str)
     data_loaded = Signal()
@@ -268,6 +269,7 @@ class ReviewView(QWidget):
         qcnt_row.addWidget(self.btn_queue_quick_select)
 
         self.list_queue = QListWidget()
+        self.list_queue.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_ai_reextract_batch = QPushButton("Trích xuất AI nhóm Bắt buộc kiểm tra")
         self.btn_ai_reextract_batch.setToolTip(
             "Khi đã tích [✓]: chạy AI trên các văn bản đã chọn. Khi chưa tích: tự chạy nhóm Bắt buộc kiểm tra / Cần rà soát trang này."
@@ -552,6 +554,7 @@ class ReviewView(QWidget):
         self.cmb_warning_filter.currentIndexChanged.connect(self._reset_page_and_reload)
         self.list_queue.currentRowChanged.connect(self._on_queue_row_changed)
         self.list_queue.itemChanged.connect(self._on_queue_item_changed)
+        self.list_queue.customContextMenuRequested.connect(self._show_queue_context_menu)
         self.act_qsel_all_pages.triggered.connect(lambda: self._check_queue_items("ALL_PAGES"))
         self.act_qsel_all.triggered.connect(lambda: self._check_queue_items("ALL"))
         self.act_qsel_review_req.triggered.connect(lambda: self._check_queue_items("REVIEW_REQUIRED"))
@@ -1861,3 +1864,81 @@ class ReviewView(QWidget):
                 return []
         self.high_dpi_ai_extract_requested.emit(ids)
         return ids
+
+    # ------------------------------------------------------------------
+    # Queue right-click context menu
+    # ------------------------------------------------------------------
+    def _context_target_docs(self, row: int) -> list[DocumentRecord]:
+        """Return checked documents across all pages, or the right-clicked queue item."""
+        checked = self.checked_document_ids()
+        if checked:
+            by_id = {int(d.id): d for d in self._queue if d.id is not None}
+            docs: list[DocumentRecord] = []
+            for did in checked:
+                rec = by_id.get(int(did))
+                if rec is None:
+                    rec = self.doc_service.doc_repo.get_by_id(int(did))
+                if rec is not None:
+                    docs.append(rec)
+            if docs:
+                return docs
+        if 0 <= row < len(self._queue):
+            return [self._queue[row]]
+        return []
+
+    def _show_queue_context_menu(self, pos: object) -> None:
+        item = self.list_queue.itemAt(pos)  # type: ignore[arg-type]
+        if item is None:
+            return
+        row = self.list_queue.row(item)
+        if not (0 <= row < len(self._queue)):
+            return
+        doc = self._queue[row]
+        targets = self._context_target_docs(row)
+        target_ids = [int(d.id) for d in targets if d.id is not None]
+        target_paths = [d.file_path for d in targets if d.file_path]
+        n_sel = len(targets)
+
+        menu = QMenu(self)
+        act_adhoc = menu.addAction(
+            f"✨ Rà soát, trích xuất lại & Đề xuất đổi tên ({n_sel} tệp)..."
+        )
+        act_ai = menu.addAction(f"🤖 Trích xuất lại AI ({n_sel} hồ sơ)")
+        act_high_dpi = menu.addAction(f"🔬 Scan nét Tr.1 AI ({n_sel} hồ sơ)")
+        act_verify = menu.addAction(f"✓ Duyệt đạt ({n_sel} hồ sơ)")
+        menu.addSeparator()
+        is_chk = item.checkState() == Qt.CheckState.Checked
+        act_toggle = menu.addAction("☐ Bỏ tích hồ sơ này" if is_chk else "☑ Tích chọn hồ sơ này")
+        menu.addSeparator()
+        act_open_dir = menu.addAction("📂 Mở tại nguồn (Windows Explorer)")
+        act_open_pdf = menu.addAction("📄 Mở file PDF")
+
+        chosen = menu.exec(self.list_queue.viewport().mapToGlobal(pos))  # type: ignore[arg-type]
+        if chosen is None:
+            return
+        if chosen == act_adhoc and target_paths:
+            self.adhoc_rename_requested.emit(target_paths)
+        elif chosen == act_ai and target_ids:
+            self.ai_extract_requested.emit(target_ids)
+        elif chosen == act_high_dpi and target_ids:
+            self.high_dpi_ai_extract_requested.emit(target_ids)
+        elif chosen == act_verify and target_ids:
+            if self.checked_document_ids():
+                self._mark_verified()
+            else:
+                self.review_service.mark_verified_batch(target_ids)
+                self.status_message.emit(f"✓ Đã duyệt đạt {len(target_ids)} hồ sơ.")
+                self.review_updated.emit()
+                self.reload()
+        elif chosen == act_toggle:
+            item.setCheckState(
+                Qt.CheckState.Unchecked if is_chk else Qt.CheckState.Checked
+            )
+        elif chosen == act_open_dir:
+            ok, msg = self.doc_service.open_containing_folder(doc.file_path)
+            if not ok:
+                QMessageBox.warning(self, "Không thể mở thư mục", msg)
+        elif chosen == act_open_pdf:
+            ok, msg = self.doc_service.open_pdf_external(doc.file_path)
+            if not ok:
+                QMessageBox.warning(self, "Không thể mở PDF", msg)
