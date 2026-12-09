@@ -53,8 +53,8 @@ def test_appraisal_report_and_notice_keep_date_and_use_bctd_agency_never_bcnckt(
         issuer_name="Cục Quản lý đầu tư xây dựng",
         summary=summary_raw,
     )
-    assert name_num.startswith("240426_43-BCTD-CQLXD_Tham dinh Bao cao nghien cuu kha thi")
-    assert "BCNCKT" not in name_num
+    assert name_num.startswith("240426_43-BCTD-CQLXD_Tham dinh BCNCKT Du an cau duong sat Cam Ly")
+    assert not name_num.startswith("BCNCKT_")
     assert is_standardized_filename(name_num) is True
 
     # 2. Without document number -> BCTD-CQLXD
@@ -66,7 +66,7 @@ def test_appraisal_report_and_notice_keep_date_and_use_bctd_agency_never_bcnckt(
         issuer_name="Cục Quản lý đầu tư xây dựng",
         summary="Thông báo kết quả thẩm định Báo cáo nghiên cứu khả thi Dự án cầu đường sắt Cẩm Lý",
     )
-    assert name_no_num.startswith("240426_BCTD-CQLXD_Tham dinh Bao cao nghien cuu kha thi")
+    assert name_no_num.startswith("240426_BCTD-CQLXD_Tham dinh BCNCKT Du an cau duong sat Cam Ly")
     assert is_standardized_filename(name_no_num) is True
 
 
@@ -106,17 +106,52 @@ def test_space_separated_summary_defaults_and_config_v2_migration(tmp_path: Path
     )
     loaded = AppConfig.load(base_dir=app_dir)
     assert loaded.auto_rename.summary_separator == " "
-    assert loaded.auto_rename.max_summary_words == 10
-    assert loaded.auto_rename.naming_schema_version == 2
+    assert loaded.auto_rename.max_summary_words == 14
+    assert loaded.auto_rename.naming_schema_version == 3
 
-    # Explicit user choice after migration (naming_schema_version=2, summary_separator="-") is preserved!
+    # Explicit user choice after migration (naming_schema_version=3, summary_separator="-") is preserved!
     loaded.auto_rename = AutoRenameConfig(
         mode="MANUAL_ONLY",
         summary_separator="-",
         max_summary_words=8,
-        naming_schema_version=2,
+        naming_schema_version=3,
     )
     loaded.save()
     reloaded = AppConfig.load(base_dir=app_dir)
     assert reloaded.auto_rename.summary_separator == "-"
     assert reloaded.auto_rename.max_summary_words == 8
+
+
+def test_shorthand_compression_preserves_full_person_name_and_gpmb_meaning() -> None:
+    """Verbose Vietnamese titles/phrases compress to TT BXD / GPMB so full person names & meaning are never chopped."""
+    # Example 1: Thứ trưởng Bộ Xây dựng Lê Hồng Vinh -> TT BXD Le Hong Vinh + kiểm tra hiện trường
+    tb_bxd = build_standardized_filename(
+        "scan_677.pdf",
+        issue_date="2026-11-16",
+        doc_type="Thông báo",
+        doc_number="677/TB-BXD",
+        issuer_name="Bộ Xây dựng",
+        summary=(
+            "Kết luận của Thứ trưởng Bộ Xây dựng Lê Hồng Vinh tại buổi kiểm tra hiện trường "
+            "Dự án cầu đường sắt Cẩm Lý Km24+134 tuyến đường sắt Kép - Hạ Long"
+        ),
+    )
+    assert "TT BXD Le Hong Vinh" in tb_bxd
+    assert "kiem tra hien truong" in tb_bxd
+    assert is_standardized_filename(tb_bxd) is True
+
+    # Example 2: trong phạm vi giải phóng mặt bằng -> trong pham vi GPMB (never chopped at "trong pham")
+    tb_ubnd = build_standardized_filename(
+        "scan_59.pdf",
+        issue_date="2026-11-12",
+        doc_type="Thông báo",
+        doc_number="59/TB-UBND",
+        issuer_name="UBND xã Cẩm Lý",
+        summary=(
+            "Về việc tháo dỡ, di chuyển tài sản trên đất trong phạm vi giải phóng mặt bằng "
+            "bàn giao đất cho Nhà nước để thi công thực hiện Dự án: Cầu đường sắt Cẩm Lý"
+        ),
+    )
+    assert "trong pham vi GPMB" in tb_ubnd
+    assert not tb_ubnd.endswith("trong pham.pdf")
+    assert is_standardized_filename(tb_ubnd) is True

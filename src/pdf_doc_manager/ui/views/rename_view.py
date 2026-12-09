@@ -168,7 +168,7 @@ class CustomNamingBuilderDialog(QDialog):
 
         lim_row = QHBoxLayout()
         self.spn_max_words = QSpinBox()
-        self.spn_max_words.setRange(3, 20)
+        self.spn_max_words.setRange(3, 25)
         self.spn_max_len = QSpinBox()
         self.spn_max_len.setRange(55, 180)
         lim_row.addWidget(QLabel("Số từ trích yếu:"))

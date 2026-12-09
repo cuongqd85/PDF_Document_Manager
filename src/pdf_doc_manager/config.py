@@ -553,7 +553,7 @@ class AutoRenameConfig:
 
     enabled: bool = False
     mode: str = RENAME_MODE_OFF
-    max_summary_words: int = 10
+    max_summary_words: int = 14
     max_name_length: int = 120
     tokens: list[str] = field(default_factory=lambda: list(DEFAULT_RENAME_TOKENS))
     date_format: str = RENAME_DATE_FMT_YYMMDD
@@ -565,7 +565,7 @@ class AutoRenameConfig:
     save_mode: str = SAVE_MODE_IN_PLACE
     archive_action: str = "COPY"  # "COPY" or "MOVE"
     target_dir: str | None = None
-    naming_schema_version: int = 2
+    naming_schema_version: int = 3
 
     def __post_init__(self) -> None:
         norm_mode = (self.mode or "").strip().upper()
@@ -575,7 +575,7 @@ class AutoRenameConfig:
             norm_mode = RENAME_MODE_AUTO
         self.mode = norm_mode
         self.enabled = self.mode == RENAME_MODE_AUTO
-        self.max_summary_words = max(3, min(25, int(self.max_summary_words or 10)))
+        self.max_summary_words = max(3, min(25, int(self.max_summary_words or 14)))
         self.max_name_length = max(45, min(200, int(self.max_name_length or 120)))
         cleaned_tokens = [
             t for t in (self.tokens or list(DEFAULT_RENAME_TOKENS)) if t in ALL_RENAME_TOKENS
@@ -587,7 +587,7 @@ class AutoRenameConfig:
         self.field_separator = fsep
         ssep = self.summary_separator if self.summary_separator in SUPPORTED_RENAME_SEPARATORS else " "
         self.summary_separator = ssep
-        self.naming_schema_version = max(1, int(self.naming_schema_version or 2))
+        self.naming_schema_version = max(1, int(self.naming_schema_version or 3))
         self.dedupe_doc_type = bool(self.dedupe_doc_type)
         self.omit_empty_placeholders = bool(self.omit_empty_placeholders)
         self.custom_template = str(self.custom_template or "").strip()
@@ -1170,13 +1170,14 @@ class AppConfig:
             raw_custom_tpl = str(
                 r_raw.get("custom_template", self.auto_rename.custom_template) or ""
             )
-            # v1.4.26 one-time upgrade: migrate legacy default hyphen summary separator ("-") -> space (" ")
-            # for searchable Vietnamese filenames while respecting any future explicit user choice.
-            if raw_schema_ver < 2 and not raw_custom_tpl.strip():
-                if raw_ssep == "-":
+            # v1.4.26/v1.4.27 one-time upgrade:
+            # - v1 -> v2: migrate legacy default hyphen summary separator ("-") -> space (" ")
+            # - v1/v2 -> v3: expand default max_summary_words (8 or 10 -> 14) so summaries stay complete
+            if not raw_custom_tpl.strip():
+                if raw_schema_ver < 2 and raw_ssep == "-":
                     raw_ssep = " "
-                if raw_max_words == 8:
-                    raw_max_words = 10
+                if raw_schema_ver < 3 and raw_max_words in (8, 10):
+                    raw_max_words = 14
             self.auto_rename = AutoRenameConfig(
                 enabled=raw_enabled,
                 mode=raw_mode,
@@ -1205,7 +1206,7 @@ class AppConfig:
                 save_mode=str(r_raw.get("save_mode", self.auto_rename.save_mode) or SAVE_MODE_IN_PLACE),
                 archive_action=str(r_raw.get("archive_action", self.auto_rename.archive_action) or "COPY"),
                 target_dir=(str(r_raw["target_dir"]) if r_raw.get("target_dir") else None),
-                naming_schema_version=2,
+                naming_schema_version=3,
             )
         if isinstance(raw.get("smart_filing"), dict):
             sf_raw = raw["smart_filing"]

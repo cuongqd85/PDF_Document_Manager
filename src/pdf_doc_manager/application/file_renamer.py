@@ -707,6 +707,8 @@ _PRESERVE_UPPER_ACRONYMS: frozenset[str] = frozenset(
     {
         "GPMB", "TKKT", "HSTKKT", "TKBVTC", "TKCS", "BPTC", "HSMT", "HSDT", "HSTK", "BCNCKT", "BCNCTKT", "BCKTKT",
         "BCKS", "BCTT", "BCTD", "CQLXD", "CQLHDXD", "CGDNN", "BQLDA", "BQLDADS", "CDKT",
+        "TT", "BT", "CT", "PCT", "KHLCNT", "QLCL", "ATGT", "PCCC", "HDXL", "SXD", "SGTVT",
+        "STC", "STNMT", "BKHDT", "BTNMT", "BNNPTNT",
         "TVGS", "TVTK", "TVTT", "UBND", "HDND", "BXD", "BGTVT", "BTC", "KBNN", "CDS",
         "CDSVN", "VAT", "BIM", "CAD", "FIDIC", "RAMS", "SLA", "VPB", "BIDV",
         "VCB", "MB", "ACB", "TCB", "SHB", "TPB", "TEDI", "QD", "CV", "BB", "BBLV",
@@ -716,12 +718,85 @@ _PRESERVE_UPPER_ACRONYMS: frozenset[str] = frozenset(
         "QI", "QII", "QIII", "QIV", "QV", "QVI", "QVII", "QVIII", "QIX", "QX",
     }
 )
+_PRESERVE_MIXED_ACRONYMS: dict[str, str] = {
+    "TTG": "TTg",
+    "PTTG": "PTTg",
+    "TTR": "TTr",
+}
 _DANGLING_TAIL_WORDS: frozenset[str] = frozenset(
     {
         "cho", "cua", "va", "ve", "tai", "theo", "voi", "cac", "tu", "den",
         "trong", "tren", "duoi", "ngay", "so", "de", "la", "nhu", "bi", "duoc",
+        "nham", "gom", "buoi", "pham", "viec", "thuc", "ban", "giai", "tuyen",
     }
 )
+# Longest-match-first Vietnamese administrative & Ban QLDA shorthand table for concise, full-meaning summaries.
+_SUMMARY_SHORTHAND_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(rf"\b{pat}\b", re.IGNORECASE), repl)
+    for pat, repl in (
+        # Executive titles + Ministries / Committees
+        (r"pho\s+thu\s+tuong\s+chinh\s+phu", "PTTg"),
+        (r"pho\s+thu\s+tuong", "PTTg"),
+        (r"thu\s+tuong\s+chinh\s+phu", "TTg"),
+        (r"bo\s+truong\s+bo\s+giao\s+thong\s+van\s+tai", "BT BGTVT"),
+        (r"bo\s+truong\s+bo\s+xay\s+dung", "BT BXD"),
+        (r"thu\s+truong\s+bo\s+giao\s+thong\s+van\s+tai", "TT BGTVT"),
+        (r"thu\s+truong\s+bo\s+xay\s+dung", "TT BXD"),
+        (r"thu\s+truong", "TT"),
+        (r"pho\s+chu\s+tich\s+(?:uy\s+ban\s+nhan\s+dan|ubnd)", "PCT UBND"),
+        (r"chu\s+tich\s+(?:uy\s+ban\s+nhan\s+dan|ubnd)", "CT UBND"),
+        # Ministries, Departments, Agencies
+        (r"bo\s+nong\s+nghiep\s+va\s+phat\s+trien\s+nong\s+thon", "BNNPTNT"),
+        (r"bo\s+tai\s+nguyen\s+va\s+moi\s+truong", "BTNMT"),
+        (r"bo\s+ke\s+hoach\s+va\s+dau\s+tu", "BKHDT"),
+        (r"bo\s+giao\s+thong\s+van\s+tai", "BGTVT"),
+        (r"bo\s+xay\s+dung", "BXD"),
+        (r"bo\s+tai\s+chinh", "BTC"),
+        (r"cuc\s+quan\s+ly\s+xay\s+dung\s+va\s+chat\s+luong\s+cong\s+trinh\s+giao\s+thong", "CQLXD"),
+        (r"cuc\s+quan\s+ly\s+dau\s+tu\s+xay\s+dung", "CQLXD"),
+        (r"cuc\s+quan\s+ly\s+hoat\s+dong\s+xay\s+dung", "CQLHDXD"),
+        (r"cuc\s+giam\s+dinh\s+nha\s+nuoc", "CGDNN"),
+        (r"cuc\s+duong\s+sat\s+viet\s+nam", "CDSVN"),
+        (r"ban\s+quan\s+ly\s+du\s+an\s+duong\s+sat", "BQLDADS"),
+        (r"ban\s+quan\s+ly\s+du\s+an", "BQLDA"),
+        (r"so\s+tai\s+nguyen\s+va\s+moi\s+truong", "STNMT"),
+        (r"so\s+giao\s+thong\s+van\s+tai", "SGTVT"),
+        (r"so\s+xay\s+dung", "SXD"),
+        (r"so\s+tai\s+chinh", "STC"),
+        (r"uy\s+ban\s+nhan\s+dan", "UBND"),
+        (r"hoi\s+dong\s+nhan\s+dan", "HDND"),
+        (r"kho\s+bac\s+nha\s+nuoc", "KBNN"),
+        # Construction / Ban QLDA core phrases
+        (r"giai\s+phong\s+mat\s+bang", "GPMB"),
+        (r"ho\s+so\s+thiet\s+ke\s+ban\s+ve\s+thi\s+cong", "TKBVTC"),
+        (r"ho\s+so\s+thiet\s+ke\s+ky\s+thuat", "HSTKKT"),
+        (r"ho\s+so\s+thiet\s+ke\s+co\s+so", "TKCS"),
+        (r"thiet\s+ke\s+ban\s+ve\s+thi\s+cong", "TKBVTC"),
+        (r"thiet\s+ke\s+ky\s+thuat", "TKKT"),
+        (r"thiet\s+ke\s+co\s+so", "TKCS"),
+        (r"bao\s+cao\s+nghien\s+cuu\s+tien\s+kha\s+thi", "BCNCTKT"),
+        (r"bao\s+cao\s+nghien\s+cuu\s+kha\s+thi", "BCNCKT"),
+        (r"bao\s+cao\s+kinh\s+te\s*[\-\s]+\s*ky\s+thuat", "BCKTKT"),
+        (r"ke\s+hoach\s+lua\s+chon\s+nha\s+thau", "KHLCNT"),
+        (r"ho\s+so\s+moi\s+thau", "HSMT"),
+        (r"ho\s+so\s+du\s+thau", "HSDT"),
+        (r"tu\s+van\s+giam\s+sat", "TVGS"),
+        (r"tu\s+van\s+thiet\s+ke", "TVTK"),
+        (r"tu\s+van\s+tham\s+tra", "TVTT"),
+        (r"bien\s+phap\s+thi\s+cong", "BPTC"),
+        (r"quan\s+ly\s+chat\s+luong", "QLCL"),
+        (r"an\s+toan\s+giao\s+thong", "ATGT"),
+        (r"phong\s+chay\s+chua\s+chay", "PCCC"),
+    )
+)
+
+
+def _compress_summary_shorthands(ascii_txt: str) -> str:
+    """Abbreviate verbose Vietnamese administrative titles/agencies/construction terms to pack fuller meaning."""
+    out = ascii_txt
+    for rx, repl in _SUMMARY_SHORTHAND_REPLACEMENTS:
+        out = rx.sub(repl, out)
+    return out
 _DOC_TYPE_REDUNDANT_PREFIX_RE: dict[str, re.Pattern[str]] = {
     "BBLV": re.compile(r"^(?:bien\s+ban\s+lam\s+viec|lam\s+viec|bien\s+ban)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
     "BBNT": re.compile(r"^(?:bien\s+ban\s+nghiem\s+thu|bien\s+ban)\s*(?:ve\s+viec|ve|v/v)?\s*[:\.\-]?\s*", re.IGNORECASE),
@@ -1197,7 +1272,9 @@ def _normalize_summary_word_casing(words: list[str]) -> list[str]:
     normalized: list[str] = []
     for w in words:
         up = w.upper()
-        if up in _PRESERVE_UPPER_ACRONYMS or (any(ch.isdigit() for ch in w) and any(ch.isalpha() for ch in w)):
+        if up in _PRESERVE_MIXED_ACRONYMS:
+            normalized.append(_PRESERVE_MIXED_ACRONYMS[up])
+        elif up in _PRESERVE_UPPER_ACRONYMS or (any(ch.isdigit() for ch in w) and any(ch.isalpha() for ch in w)):
             normalized.append(up)
         else:
             normalized.append(w.lower())
@@ -1207,12 +1284,12 @@ def _normalize_summary_word_casing(words: list[str]) -> list[str]:
 def _slug_summary(
     summary: str | None,
     fallback_stem: str,
-    max_words: int = 8,
+    max_words: int = 14,
     *,
-    word_separator: str = "-",
+    word_separator: str = " ",
     doc_type_code: str | None = None,
 ) -> str:
-    sep = word_separator if word_separator in SUPPORTED_RENAME_SEPARATORS else "-"
+    sep = word_separator if word_separator in SUPPORTED_RENAME_SEPARATORS else " "
     ascii_txt = strip_accents(summary or "").strip()
     ascii_txt = _SUMMARY_LEAD_RE.sub("", ascii_txt).strip()
     if ascii_txt and doc_type_code:
@@ -1228,6 +1305,7 @@ def _slug_summary(
         trimmed_proj = _PROJECT_TAIL_STRIP_RE.sub("", ascii_txt).strip(" ,;:-")
         if len([w for w in re.split(r"[^A-Za-z0-9]+", trimmed_proj) if w]) >= 3:
             ascii_txt = trimmed_proj
+        ascii_txt = _compress_summary_shorthands(ascii_txt)
     if not ascii_txt:
         ascii_txt = strip_accents(fallback_stem or "").strip()
     ascii_txt = _STRAY_PLACEHOLDER_TOKEN_RE.sub(" ", ascii_txt).strip()
@@ -1241,8 +1319,28 @@ def _slug_summary(
     for idx in range(1, len(words)):
         if words[idx - 1].lower() in _roman_leads and words[idx].upper() in _roman_set:
             words[idx] = words[idx].upper()
-    limit_words = max(3, int(max_words or 8))
+    limit_words = max(3, int(max_words or 14))
     selected = words[:limit_words]
+    was_truncated = len(words) > limit_words
+    # Allow up to +2 grace words to avoid chopping a capitalized proper noun (e.g. "Le Hong" -> "Le Hong Vinh", "Cam" -> "Cam Ly")
+    # or an incomplete 2-word core phrase ("trong pham" -> "trong pham vi GPMB").
+    grace_used = 0
+    while was_truncated and grace_used < 2 and len(selected) < len(words):
+        nxt = words[len(selected)]
+        prev = selected[-1]
+        is_proper_cont = bool(prev[:1].isupper() and nxt[:1].isupper() and prev.upper() not in _PRESERVE_UPPER_ACRONYMS)
+        is_phrase_cont = (prev.lower() == "pham" and nxt.lower() == "vi") or (
+            prev.lower() == "vi" and nxt.upper() in ("GPMB", "TKBVTC", "TKKT", "BCNCKT")
+        )
+        if is_proper_cont or is_phrase_cont:
+            selected.append(nxt)
+            grace_used += 1
+        else:
+            break
+    # Strip trailing dangling prepositions/connectors if truncated so filename never ends mid-clause
+    if len(words) > len(selected):
+        while len(selected) > 4 and selected[-1].lower() in _DANGLING_TAIL_WORDS:
+            selected.pop()
     if selected:
         selected[0] = selected[0][:1].upper() + selected[0][1:]
     joined = sep.join(selected)
@@ -1422,7 +1520,7 @@ def build_standardized_filename(
     eff_max_words = (
         max_summary_words
         if max_summary_words is not None
-        else (rename_config.max_summary_words if rename_config is not None else 10)
+        else (rename_config.max_summary_words if rename_config is not None else 14)
     )
     eff_max_len = (
         max_name_length

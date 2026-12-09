@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.26.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.27.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.26"
-RELEASE_TITLE = "PDF Document Manager v1.4.26 (Chuẩn đặt tên Văn bản Thẩm định BCTD-CQLXD giữ ngày tháng & Dùng khoảng trắng thay dấu gạch nối trong trích yếu)"
+TAG_NAME = "v1.4.27"
+RELEASE_TITLE = "PDF Document Manager v1.4.27 (Tự viết tắt chức danh/cơ quan/thuật ngữ Ban QLDA & mở rộng trích yếu đủ ý 14 từ, không cắt lửng tên riêng)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,20 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.25` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.26` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.26 (Chuẩn đặt tên Văn bản Thẩm định BCTD-CQLXD giữ ngày tháng & Dùng khoảng trắng thay dấu gạch nối trong trích yếu)\n\n"
-        "**Mới trong v1.4.26:**\n"
+        "## PDF Document Manager v1.4.27 (Tự viết tắt chức danh/cơ quan/thuật ngữ Ban QLDA & mở rộng trích yếu đủ ý 14 từ, không cắt lửng tên riêng)\n\n"
+        "**Mới trong v1.4.27:**\n"
+        "- **Tự động viết tắt thông minh các cụm chức danh, cơ quan và thuật ngữ xây dựng/Ban QLDA dài dòng để tên file súc tích mà trọn vẹn bản chất văn bản:**\n"
+        "  - Chức danh & cơ quan: *Thứ trưởng Bộ Xây dựng* → **`TT BXD`**, *Thứ trưởng Bộ GTVT* → **`TT BGTVT`**, *Bộ trưởng Bộ Xây dựng* → **`BT BXD`**, *Chủ tịch / Phó Chủ tịch UBND* → **`CT UBND` / `PCT UBND`**, *Thủ tướng / Phó Thủ tướng* → **`TTg` / `PTTg`**, *Cục QLXD* → **`CQLXD`**, *Ban QLDA Đường sắt* → **`BQLDADS`**, *Sở Xây dựng* → **`SXD`**...\n"
+        "  - Thuật ngữ Ban QLDA: *giải phóng mặt bằng* → **`GPMB`**, *thiết kế bản vẽ thi công* → **`TKBVTC`**, *báo cáo nghiên cứu khả thi* → **`BCNCKT`**, *kế hoạch lựa chọn nhà thầu* → **`KHLCNT`**, *tư vấn giám sát/thiết kế/thẩm tra* → **`TVGS` / `TVTK` / `TVTT`**, *an toàn giao thông* → **`ATGT`**, *biện pháp thi công* → **`BPTC`**...\n"
+        "- **Mở rộng độ dài trích yếu mặc định lên 14 từ + chống cắt lửng tên riêng và cụm từ dở dang:**\n"
+        "  - Không còn cắt ngang họ tên (VD `... Le Hong` → **`261116_677-TB-BXD_Ket luan cua TT BXD Le Hong Vinh tai buoi kiem tra hien truong.pdf`**) hay cắt cụt giữa cụm (VD `... trong pham` → **`261112_59-TB-UBND_Thao do di chuyen tai san tren dat trong pham vi GPMB ban giao.pdf`**).\n"
+        "  - Tự động nâng cấp 1 lần cho cấu hình cũ (8/10 từ → **14 từ**) ngay khi cập nhật bản Portable (vẫn tôn trọng nếu bạn tự chỉnh số từ khác sau này).\n\n"
+        "**Từ v1.4.26:**\n"
         "- **Chuẩn hóa đặt tên Báo cáo / Thông báo kết quả thẩm định (`BCTD-CQLXD`) — giữ đầy đủ ngày tháng năm & không còn bị nhận nhầm sang `BCNCKT`:**\n"
         "  - Khắc phục triệt để lỗi văn bản **`BÁO CÁO KẾT QUẢ THẨM ĐỊNH`** / **`THÔNG BÁO KẾT QUẢ THẨM ĐỊNH`** (dù nội dung thẩm định là *Báo cáo nghiên cứu khả thi* hay *Thiết kế kỹ thuật*) bị đẩy nhầm sang nhóm hồ sơ `BCNCKT` mất ngày tháng.\n"
         "  - Tự động đặt tên giữ ngày ở tiền tố + mã `BCTD-<Cơ quan>` (VD `240426_43-BCTD-CQLXD_Tham dinh Bao cao nghien cuu kha thi Du an.pdf` hoặc `240426_BCTD-CQLXD_Tham dinh Bao cao nghien cuu kha thi Du an.pdf` khi không số), hỗ trợ nhận diện tự động `CQLXD` (*Cục Quản lý đầu tư xây dựng*), `CQLHDXD`, `CGDNN`, `SXD`, `BXD`, `BGTVT`, `SGTVT`...\n"
@@ -559,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Add BCTD-CQLXD appraisal naming (keeping date prefix) and switch default summary separator to spaces for Windows searchability",
+            "message": f"Release {TAG_NAME}: Add Vietnamese administrative/Ban QLDA shorthand compression (TT BXD, GPMB, TKBVTC, KHLCNT, BCNCKT), expand summary to 14 words, and guard against mid-name/mid-phrase truncation",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

@@ -34,7 +34,7 @@ def test_option_a_compact_naming_defaults() -> None:
         doc_number="2591/BQLDA-DA5",
         summary="V/v tình hình GPMB bồi thường hỗ trợ tái định cư cầu Sông Hồng giai đoạn 1",
     )
-    assert cv_name == "260722_CV_2591-BQLDA-DA5_Tinh hinh GPMB boi thuong ho tro tai dinh cu.pdf"
+    assert cv_name == "260722_CV_2591-BQLDA-DA5_Tinh hinh GPMB boi thuong ho tro tai dinh cu cau Song Hong.pdf"
     assert is_standardized_filename(cv_name) is True
 
     # 2. Quyết định (QD already inside 125-QD-UBND -> dedupe drops leading QD_)
@@ -45,7 +45,7 @@ def test_option_a_compact_naming_defaults() -> None:
         doc_number="125/QĐ-UBND",
         summary="Phê duyệt hồ sơ thiết kế bản vẽ thi công gói thầu XL-01",
     )
-    assert qd_name == "260518_125-QD-UBND_Phe duyet ho so thiet ke ban ve thi cong.pdf"
+    assert qd_name == "260518_125-QD-UBND_Phe duyet TKBVTC goi thau XL 01.pdf"
     assert "_QD_125-QD-" not in qd_name
     assert is_standardized_filename(qd_name) is True
 
@@ -126,7 +126,7 @@ def test_personal_custom_template_engine_and_config_roundtrip(tmp_path: Path) ->
         summary="V/v giải tỏa tiền thanh toán cho nhà thầu xây lắp",
         rename_config=custom_cfg,
     )
-    assert rendered == "[DA1] 260522_NH_2205-2025-VPB_Giai-toa-tien-thanh-toan-cho.pdf"
+    assert rendered == "[DA1] 260522_NH_2205-2025-VPB_Giai-toa-tien-thanh-toan.pdf"
 
     # 2. Empty placeholder inside custom template collapses separators cleanly (no '__' or '--')
     rendered_no_num = build_standardized_filename(

@@ -191,7 +191,7 @@ def test_v130_file_renamer_preserves_original_by_default_and_formats_cleanly_whe
         doc_number="429/QĐ-BQLDAĐS",
         summary="V/v phê duyệt kế hoạch lựa chọn nhà thầu cầu Cẩm Lý",
     )
-    assert std_name == "241105_429-QD-BQLDADS_Phe duyet ke hoach lua chon nha thau cau Cam.pdf"
+    assert std_name == "241105_429-QD-BQLDADS_Phe duyet KHLCNT cau Cam Ly.pdf"
 
     src = tmp_path / "original_contract.pdf"
     src.write_bytes(b"%PDF-1.4 dummy")

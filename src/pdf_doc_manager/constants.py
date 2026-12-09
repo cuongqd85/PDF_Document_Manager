@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v1.4.26."""
+"""Application-wide constants for PDF Document Manager v1.4.27."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "1.4.26"
+APP_VERSION = "1.4.27"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -319,7 +319,7 @@ RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
         "date_format": RENAME_DATE_FMT_YYMMDD,
         "field_separator": "_",
         "summary_separator": " ",
-        "max_summary_words": 10,
+        "max_summary_words": 14,
         "dedupe_doc_type": True,
         "omit_empty_placeholders": True,
         "tokens": [
@@ -335,7 +335,7 @@ RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
         "date_format": RENAME_DATE_FMT_YYMMDD,
         "field_separator": " ",
         "summary_separator": " ",
-        "max_summary_words": 10,
+        "max_summary_words": 14,
         "dedupe_doc_type": True,
         "omit_empty_placeholders": True,
         "tokens": [
@@ -351,7 +351,7 @@ RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
         "date_format": RENAME_DATE_FMT_YYMMDD,
         "field_separator": "_",
         "summary_separator": " ",
-        "max_summary_words": 9,
+        "max_summary_words": 12,
         "dedupe_doc_type": True,
         "omit_empty_placeholders": True,
         "tokens": [
@@ -367,7 +367,7 @@ RENAME_NAMING_PRESETS: dict[str, dict[str, object]] = {
         "date_format": RENAME_DATE_FMT_YYYYMMDD,
         "field_separator": "_",
         "summary_separator": " ",
-        "max_summary_words": 10,
+        "max_summary_words": 14,
         "dedupe_doc_type": True,
         "omit_empty_placeholders": True,
         "tokens": [
