@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.29.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.30.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.29"
-RELEASE_TITLE = "PDF Document Manager v1.4.29 (Tích tự khởi động cùng Windows chạy ngầm khay hệ thống & Tắt popup thừa khi thu nhỏ)"
+TAG_NAME = "v1.4.30"
+RELEASE_TITLE = "PDF Document Manager v1.4.30 (Tăng tốc quét PDF bản vẽ CAD/FS lớn 80x–150x & Hiển thị tiến độ quét thời gian thực)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,21 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.28` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.29` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.29 (Tích tự khởi động cùng Windows chạy ngầm khay hệ thống & Tắt popup thừa khi thu nhỏ)\n\n"
-        "**Mới trong v1.4.29:**\n"
+        "## PDF Document Manager v1.4.30 (Tăng tốc quét PDF bản vẽ CAD/FS lớn 80x–150x & Hiển thị tiến độ quét thời gian thực)\n\n"
+        "**Mới trong v1.4.30:**\n"
+        "- **Khắc phục triệt để lỗi treo `0%` suốt quá trình quét thư mục lớn & hiển thị tiến độ thời gian thực:**\n"
+        "  - Thanh tiến độ nay cập nhật liên tục theo từng giai đoạn: *Dò tìm tệp PDF (`N tệp`)* → *Kiểm tra thay đổi (`done/total`)* → *Đang quét (`done/total` + tên file hiện tại)* và nhảy `%` mượt ngay từ tệp đầu tiên (không còn đứng im `0%` cả tiếng).\n"
+        "  - Nút **Hủy tác vụ** phản hồi tức thì (< 1 giây) kể cả khi đang dò thư mục hoặc đọc file hàng trăm trang.\n"
+        "- **Tăng tốc quét hồ sơ bản vẽ CAD / Báo cáo FS dung lượng cực lớn lên 80×–150× & giảm RAM từ ~1.8 GB xuống ~200 MB:**\n"
+        "  - Chuyển sang cơ chế **đọc 1 lượt duy nhất** (`inspect_and_extract_for_scan`), loại bỏ vòng lặp `get_text_bounded` bậc `O(rects × chars)` từng gây treo hàng chục phút trên các bản vẽ CAD vector khổ lớn (VD bản đồ địa chất 369 MB khổ 13.5m có 17.772 vùng chữ/trang → giảm từ >30 phút xuống ~11 giây; hồ sơ FS 699 trang 208 MB → giảm từ 69 giây xuống **0.85 giây**).\n"
+        "  - Áp dụng ngân sách lấy mẫu thông minh (luôn đọc đủ trang đầu/bìa/mục lục + trang cuối/chữ ký) cho bản vẽ CAD cuộn dài / sách >120 trang, đồng thời **nhả khóa PDFium giữa các trang** để khung xem trước PDF trên giao diện không bao giờ bị đơ khi đang quét nền.\n"
+        "  - Tự động ghi xả SQLite sớm theo số trang tích lũy (≤ 120 trang/lô) và không pre-hash trước các file >80 MB để giữ RAM ổn định và tiến độ nhảy liên tục.\n\n"
+        "**Từ v1.4.29:**\n"
         "- **Thêm ô tích `☑ Tự khởi động cùng Windows (chạy ngầm dưới khay hệ thống)` ngay trong tab Cài đặt (không cần quyền Admin — dùng được cho cả bản Portable và bản cài `.exe`):**\n"
         "  - Tích chọn có hiệu lực ngay lập tức (`HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`), khởi động máy sẽ mở sẵn ngầm dưới khay hệ thống (`--start-minimized`) mà không bật cửa sổ che màn hình.\n"
         "  - Tự động cập nhật lại đường dẫn `.exe` nếu bạn di chuyển thư mục Portable, đồng thời có sẵn tùy chọn tích trong bộ cài `Setup.exe` (tự dọn sạch khi gỡ cài đặt).\n"

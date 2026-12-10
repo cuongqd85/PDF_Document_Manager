@@ -174,13 +174,56 @@ class BackgroundJobWorker(QThread):
                 if target_path is None:
                     raise ValueError("Không xác định được thư mục quét.")
 
-                snap.status_text = f"Đang quét: {target_path}"
+                step_prefix = (
+                    "[Bước 1/2 - Quét tệp] "
+                    if req.job_type == JobType.SCAN_AND_EXTRACT_FOLDER
+                    else ""
+                )
+
+                def on_scan_progress(ev: dict[str, Any]) -> None:
+                    stage = str(ev.get("stage") or "")
+                    cur = str(ev.get("current_file") or "")
+                    if cur:
+                        snap.current_file = cur
+                    if stage == "discovering":
+                        discovered = int(ev.get("discovered") or 0)
+                        snap.status_text = (
+                            f"{step_prefix}Đang dò tìm tệp PDF... ({discovered} tệp)"
+                            if discovered > 0
+                            else f"{step_prefix}Đang dò tìm: {target_path}"
+                        )
+                    elif stage == "hashing":
+                        done = int(ev.get("completed") or 0)
+                        tot = max(1, int(ev.get("total") or 1))
+                        snap.total = tot
+                        snap.completed = done
+                        snap.status_text = (
+                            f"{step_prefix}Kiểm tra thay đổi ({done}/{tot}): {cur}"
+                            if cur
+                            else f"{step_prefix}Kiểm tra thay đổi ({done}/{tot})..."
+                        )
+                    elif stage == "scanning":
+                        done = int(ev.get("completed") or 0)
+                        tot = max(1, int(ev.get("total") or 1))
+                        snap.total = tot
+                        snap.completed = done
+                        snap.succeeded = int(ev.get("succeeded") or 0)
+                        snap.failed = int(ev.get("failed") or 0)
+                        snap.status_text = (
+                            f"{step_prefix}Đang quét ({done}/{tot}): {cur}"
+                            if cur
+                            else f"{step_prefix}Đang quét ({done}/{tot})..."
+                        )
+                    self._emit_snap(snap)
+
+                snap.status_text = f"{step_prefix}Đang quét: {target_path}"
                 self._emit_snap(snap)
                 job = scan_svc.scan_folder_path(
                     target_path,
                     force_rescan=req.force_rescan,
                     defer_fts_sync=(req.job_type == JobType.SCAN_AND_EXTRACT_FOLDER),
                     cancellation_token=self.cancellation_token,
+                    progress_callback=on_scan_progress,
                 )
                 self.log_message.emit(
                     f"Quét xong #{job.id}: tổng={job.total_files}, mới={job.new_files}, "

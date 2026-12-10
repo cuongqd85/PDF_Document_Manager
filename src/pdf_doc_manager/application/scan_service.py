@@ -6,7 +6,7 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from pdf_doc_manager.infrastructure.concurrency import get_default_pool_manager
 
@@ -216,6 +216,7 @@ class ScanService:
         defer_fts_sync: bool = False,
         batch_commit_size: int = 25,
         cancellation_token: object | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> ScanJobRecord:
         """Ensure folder is registered and run a complete incremental scan job."""
         resolved = normalize_scan_root(folder_path)
@@ -239,6 +240,7 @@ class ScanService:
             defer_fts_sync=defer_fts_sync,
             batch_commit_size=batch_commit_size,
             cancellation_token=cancellation_token,
+            progress_callback=progress_callback,
         )
 
     def scan_folder(
@@ -251,6 +253,7 @@ class ScanService:
         defer_fts_sync: bool = False,
         batch_commit_size: int = 25,
         cancellation_token: object | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> ScanJobRecord:
         """Scan a configured WatchedFolder and persist documents, duplicates, and job items."""
         if folder.id is None:
@@ -293,8 +296,18 @@ class ScanService:
         pending_reassigns: list[tuple[int, int, str, str, FileSyncState]] = []
         pending_upserts: list[tuple[DocumentRecord, list[PageContent] | None]] = []
         pending_sha256s: set[str] = set()
+        pending_pages_count = 0
+
+        def _emit_progress(payload: dict[str, Any]) -> None:
+            if progress_callback is None:
+                return
+            try:
+                progress_callback(payload)
+            except Exception:
+                pass
 
         def _flush_upserts() -> None:
+            nonlocal pending_pages_count
             if pending_upserts:
                 self.doc_repo.upsert_documents_batch(
                     pending_upserts,
@@ -302,6 +315,7 @@ class ScanService:
                 )
                 pending_upserts.clear()
                 pending_sha256s.clear()
+                pending_pages_count = 0
 
         def _flush_batch() -> None:
             _flush_upserts()
@@ -316,12 +330,50 @@ class ScanService:
                 pending_job_items.clear()
 
         try:
-            entries = self.scanner.scan_folder(
-                root_path,
-                exclude_patterns=folder.exclude_patterns,
+            _emit_progress(
+                {
+                    "stage": "discovering",
+                    "discovered": 0,
+                    "current_file": str(root_path),
+                }
             )
+            try:
+                entries = self.scanner.scan_folder(
+                    root_path,
+                    exclude_patterns=folder.exclude_patterns,
+                    cancellation_token=cancellation_token,
+                    progress_callback=progress_callback,
+                )
+            except TypeError:
+                entries = self.scanner.scan_folder(
+                    root_path,
+                    exclude_patterns=folder.exclude_patterns,
+                )
+            is_cancel_after_walk = (
+                getattr(cancellation_token, "is_cancelled", None)
+                if cancellation_token is not None
+                else None
+            )
+            if callable(is_cancel_after_walk) and is_cancel_after_walk():
+                job.duration_ms = prior_duration_ms + int(
+                    (time.perf_counter() - job_started_perf) * 1000
+                )
+                self.job_repo.finish_job(job, status=ScanJobStatus.CANCELLED)
+                logger.info("Scan job #%d đã bị hủy trong bước dò tìm thư mục.", job.id)
+                return job
+
             job.total_files = len(entries)
             self.job_repo.update_job(job)
+            _emit_progress(
+                {
+                    "stage": "scanning",
+                    "completed": job.processed_files,
+                    "total": job.total_files,
+                    "succeeded": max(0, job.processed_files - job.error_files),
+                    "failed": job.error_files,
+                    "current_file": "",
+                }
+            )
 
             discovered_paths = {str(entry.file_path) for entry in entries}
             self.doc_repo.repair_self_duplicates(discovered_paths)
@@ -335,11 +387,13 @@ class ScanService:
                 for doc in self.doc_repo.list_by_paths(cross_folder_paths):
                     existing_by_path[doc.file_path] = doc
             prehashed_sha256: dict[str, str] = {}
+            _MAX_PREHASH_BYTES = 80 * 1024 * 1024  # Hash >80 MB files inline so UI progress never stalls
             if len(entries) >= 6 and not is_network_or_cloud_stream_path(root_path):
                 hash_targets = [
                     entry.file_path
                     for entry in entries
                     if entry.sync_state == FileSyncState.READY
+                    and (entry.file_size or 0) <= _MAX_PREHASH_BYTES
                     and str(entry.file_path) not in already_processed_paths
                     and (
                         force_rescan
@@ -364,11 +418,30 @@ class ScanService:
                             return str(p), None
 
                     pool_mgr = get_default_pool_manager()
+                    hash_done_cnt = 0
+                    last_hash_emit = 0.0
 
-                    def _on_hash_done(_p: Path, fut: Any) -> None:
+                    def _on_hash_done(p: Path, fut: Any) -> None:
+                        nonlocal hash_done_cnt, last_hash_emit
                         p_str, digest = fut.result()
                         if digest:
                             prehashed_sha256[p_str] = digest
+                        hash_done_cnt += 1
+                        now_h = time.perf_counter()
+                        if (
+                            hash_done_cnt == 1
+                            or hash_done_cnt == len(hash_targets)
+                            or (now_h - last_hash_emit) >= 0.25
+                        ):
+                            last_hash_emit = now_h
+                            _emit_progress(
+                                {
+                                    "stage": "hashing",
+                                    "completed": hash_done_cnt,
+                                    "total": len(hash_targets),
+                                    "current_file": p.name,
+                                }
+                            )
 
                     pool_mgr.run_bounded(
                         hash_targets,
@@ -379,6 +452,7 @@ class ScanService:
                         on_done=_on_hash_done,
                     )
 
+            last_scan_emit = 0.0
             for entry in entries:
                 if cancellation_token is not None:
                     is_paused_fn = getattr(cancellation_token, "is_paused", None)
@@ -406,7 +480,26 @@ class ScanService:
                 if entry_path_str in already_processed_paths:
                     continue
 
+                now_before = time.perf_counter()
+                if (
+                    job.processed_files == 0
+                    or (entry.file_size or 0) >= 10 * 1024 * 1024
+                    or (now_before - last_scan_emit) >= 0.20
+                ):
+                    last_scan_emit = now_before
+                    _emit_progress(
+                        {
+                            "stage": "scanning",
+                            "completed": job.processed_files,
+                            "total": job.total_files,
+                            "succeeded": max(0, job.processed_files - job.error_files),
+                            "failed": job.error_files,
+                            "current_file": entry.file_name,
+                        }
+                    )
+
                 item_start = time.perf_counter()
+                prev_upserts_len = len(pending_upserts)
                 item = self._process_entry(
                     job_id=job.id,
                     folder=folder,
@@ -421,15 +514,37 @@ class ScanService:
                     flush_upserts_cb=_flush_upserts,
                     defer_fts_sync=defer_fts_sync,
                     prehashed_sha256=prehashed_sha256,
+                    cancellation_token=cancellation_token,
                 )
+                if len(pending_upserts) > prev_upserts_len:
+                    _, added_pages = pending_upserts[-1]
+                    pending_pages_count += len(added_pages) if added_pages else 0
                 item.duration_ms = int((time.perf_counter() - item_start) * 1000)
                 pending_job_items.append(item)
 
                 job.processed_files += 1
                 job.last_processed_path = entry_path_str
                 self._increment_job_counter(job, item.action)
-                if len(pending_job_items) >= chunk_size:
+                if len(pending_job_items) >= chunk_size or pending_pages_count >= 120:
                     _flush_batch()
+
+                now_after = time.perf_counter()
+                if (
+                    item.action != ScanItemAction.SKIPPED
+                    or job.processed_files == job.total_files
+                    or (now_after - last_scan_emit) >= 0.15
+                ):
+                    last_scan_emit = now_after
+                    _emit_progress(
+                        {
+                            "stage": "scanning",
+                            "completed": job.processed_files,
+                            "total": job.total_files,
+                            "succeeded": max(0, job.processed_files - job.error_files),
+                            "failed": job.error_files,
+                            "current_file": entry.file_name,
+                        }
+                    )
 
             _flush_batch()
             missing_count = self.doc_repo.mark_missing_not_in_paths(
@@ -606,6 +721,7 @@ class ScanService:
         flush_upserts_cb: object | None = None,
         defer_fts_sync: bool = False,
         prehashed_sha256: dict[str, str] | None = None,
+        cancellation_token: object | None = None,
     ) -> ScanJobItemRecord:
         assert folder.id is not None
         path_str = str(entry.file_path)
@@ -811,8 +927,16 @@ class ScanService:
                     action=ScanItemAction.DUPLICATED,
                 )
 
-        # 5. Read PDF via IPdfEngine and evaluate native text quality
-        pdf_info = self.pdf_engine.inspect_document(entry.file_path)
+        # 5. Read PDF via IPdfEngine (prefer single-pass scan method when available) and evaluate native text quality
+        fast_scan_fn = getattr(self.pdf_engine, "inspect_and_extract_for_scan", None)
+        if callable(fast_scan_fn):
+            pdf_info, pages = fast_scan_fn(
+                entry.file_path,
+                cancellation_token=cancellation_token,
+            )
+        else:
+            pdf_info = self.pdf_engine.inspect_document(entry.file_path)
+            pages = []
         now = _utc_now_iso()
 
         if pdf_info.pdf_type == PdfType.ENCRYPTED:
@@ -879,7 +1003,8 @@ class ScanService:
                 error_message=pdf_info.error_message,
             )
 
-        pages: list[PageContent] = self.pdf_engine.extract_all_pages(entry.file_path)
+        if not callable(fast_scan_fn):
+            pages = self.pdf_engine.extract_all_pages(entry.file_path)
         quality = self.text_quality.evaluate_pages(pages, page_count=pdf_info.page_count)
 
         review_reasons: list[str] = []
