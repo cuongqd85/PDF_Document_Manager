@@ -183,16 +183,42 @@ def build_full_page1_high_dpi_jpeg(
     max_width_px: int = 1360,
     jpeg_quality: int = 80,
     max_bytes: int = 220_000,
+    page_count: int = 1,
+    include_last_page_footer: bool = False,
 ) -> bytes:
     """Render 100% of Page 1 at high DPI (auto-trimmed & red-stamp enhanced) for Vision AI.
 
     Ideal for Contracts (Hợp đồng), Addenda (Phụ lục hợp đồng), Minutes (Biên bản làm việc /
     Biên bản nghiệm thu), and non-ND30 documents where signing date ('Hôm nay, ngày ...'),
     signing parties ('BÊN A / BÊN B'), and full subject sit in the middle or lower half of Page 1.
+    When `include_last_page_footer=True` and `page_count >= 2` (e.g. bilingual CN-VN red-header letters
+    whose official date sits below the seal on the last page), appends the bottom 32% of the last page.
     """
     p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
     trimmed = _auto_trim_scan_margins(p1_bgr, pad_px=10)
     enhanced = _enhance_red_stamp_readability(trimmed)
+    safe_pages = max(1, int(page_count or 1))
+    if include_last_page_footer and 2 <= safe_pages <= 15:
+        try:
+            last_bgr = _render_page_bgr(pdf_engine, file_path, safe_pages, dpi=min(dpi, 180))
+            hl, _ = last_bgr.shape[:2]
+            if hl > 80:
+                y0 = max(0, int(round(hl * 0.66)))
+                footer_crop = _auto_trim_scan_margins(last_bgr[y0:hl, :], pad_px=8)
+                footer_enh = _enhance_red_stamp_readability(footer_crop)
+                w_target = enhanced.shape[1]
+                fh, fw = footer_enh.shape[:2]
+                if fw > 0 and fh > 0:
+                    if fw != w_target:
+                        new_h = max(1, int(round(fh * (w_target / float(fw)))))
+                        pil_f = Image.fromarray(footer_enh[:, :, ::-1]).resize(
+                            (w_target, new_h), Image.Resampling.LANCZOS
+                        )
+                        footer_enh = np.array(pil_f)[:, :, ::-1]
+                    divider = np.full((4, w_target, 3), (180, 180, 180), dtype=np.uint8)
+                    enhanced = np.vstack([enhanced, divider, footer_enh])
+        except Exception:
+            pass
     return encode_bounded_jpeg(
         enhanced,
         max_width_px=max_width_px,

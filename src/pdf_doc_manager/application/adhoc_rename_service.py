@@ -246,6 +246,12 @@ class AdHocRenameService:
                 )
                 try:
                     if use_full_page:
+                        want_footer = (
+                            2 <= item.page_count <= 15
+                            and not is_design_or_survey_dossier_doc(
+                                item.doc_type, item.summary, item.file_path.name
+                            )
+                        )
                         jpeg_bytes = build_full_page1_high_dpi_jpeg(
                             eng,
                             item.file_path,
@@ -253,6 +259,8 @@ class AdHocRenameService:
                             max_width_px=1360 if high_dpi_full_page else 1280,
                             jpeg_quality=int(getattr(ai_config, "jpeg_quality", 80) or 80),
                             max_bytes=220_000 if high_dpi_full_page else 195_000,
+                            page_count=item.page_count,
+                            include_last_page_footer=want_footer,
                         )
                     else:
                         jpeg_bytes = build_optimized_scan_jpeg(

@@ -708,7 +708,8 @@ _PRESERVE_UPPER_ACRONYMS: frozenset[str] = frozenset(
         "GPMB", "TKKT", "HSTKKT", "TKBVTC", "TKCS", "BPTC", "HSMT", "HSDT", "HSTK", "BCNCKT", "BCNCTKT", "BCKTKT",
         "BCKS", "BCTT", "BCTD", "CQLXD", "CQLHDXD", "CGDNN", "BQLDA", "BQLDADS", "CDKT",
         "TT", "BT", "CT", "PCT", "KHLCNT", "QLCL", "ATGT", "PCCC", "HDXL", "SXD", "SGTVT",
-        "STC", "STNMT", "BKHDT", "BTNMT", "BNNPTNT",
+        "STC", "STNMT", "BKHDT", "BTNMT", "BNNPTNT", "LCHNHP", "NCKT", "FSDI", "CREEC", "CRDC",
+        "V1", "V2", "V3", "V4", "V5", "V6", "CT1", "CT2", "CT3", "CT4", "CT5",
         "TVGS", "TVTK", "TVTT", "UBND", "HDND", "BXD", "BGTVT", "BTC", "KBNN", "CDS",
         "CDSVN", "VAT", "BIM", "CAD", "FIDIC", "RAMS", "SLA", "VPB", "BIDV",
         "VCB", "MB", "ACB", "TCB", "SHB", "TPB", "TEDI", "QD", "CV", "BB", "BBLV",
@@ -787,6 +788,10 @@ _SUMMARY_SHORTHAND_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = tuple
         (r"quan\s+ly\s+chat\s+luong", "QLCL"),
         (r"an\s+toan\s+giao\s+thong", "ATGT"),
         (r"phong\s+chay\s+chua\s+chay", "PCCC"),
+        # Railway project LCHNHP shorthands
+        (r"(?:tuyen|du\s+an)\s+duong\s+sat\s+lao\s+cai\s*[\-\s]+\s*ha\s+noi\s*[\-\s]+\s*hai\s+phong", "duong sat LCHNHP"),
+        (r"lao\s+cai\s*[\-\s]+\s*ha\s+noi\s*[\-\s]+\s*hai\s+phong", "LCHNHP"),
+        (r"trong\s+giai\s+doan\s+nghien\s+cuu\s+kha\s+thi", "giai doan NCKT"),
     )
 )
 
@@ -1240,10 +1245,152 @@ def _strip_doc_type_from_contract_number(type_code: str, doc_num_slug: str) -> s
     return "-".join(filtered) if filtered else doc_num_slug
 
 
+_CN_PINYIN_NUM_MAP: dict[str, int] = {
+    "YI": 1, "ER": 2, "SAN": 3, "SI": 4, "WU": 5, "LIU": 6, "QI": 7, "BA": 8, "JIU": 9, "SHI": 10,
+    "SHIYI": 11, "SHIER": 12, "SHISAN": 13, "SHISI": 14, "SHIWU": 15, "SHILIU": 16,
+    "SHIQI": 17, "SHIBA": 18, "SHIJIU": 19, "ERSHI": 20, "ERSHIYI": 21, "ERSHIER": 22,
+    "ERSHISAN": 23, "ERSHISI": 24, "ERSHIWU": 25,
+}
+_CN_HANZI_NUM_MAP: dict[str, int] = {
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+    "十一": 11, "十二": 12, "十三": 13, "十四": 14, "十五": 15, "十六": 16, "十七": 17,
+    "十八": 18, "十九": 19, "二十": 20, "二十一": 21, "二十二": 22, "二十三": 23, "二十四": 24, "二十五": 25,
+}
+_CN_PINYIN_YUAN_RE = re.compile(r"(YI|ER|SAN|SI|WU|LIU)YUAN", re.IGNORECASE)
+_CN_PINYIN_GONGSI_RE = re.compile(
+    r"(ERSHI(?:YI|ER|SAN|SI|WU)|SHI(?:YI|ER|SAN|SI|WU|LIU|QI|BA|JIU)?|YI|ER|SAN|SI|WU|LIU|QI|BA|JIU)GONGSI",
+    re.IGNORECASE,
+)
+_CN_PINYIN_JU_RE = re.compile(
+    r"(ERSHI(?:YI|ER|SAN|SI|WU)|SHI(?:YI|ER|SAN|SI|WU|LIU|QI|BA|JIU)?|YI|ER|SAN|SI|WU|LIU|QI|BA|JIU)JU",
+    re.IGNORECASE,
+)
+_CN_DOC_SEQ_RE = re.compile(r"[〔\[\(（]\s*(?:19|20)\d{2}\s*[〕\]\)）]\s*(\d{1,6})\s*号?")
+
+
+def _resolve_cn_railway_org_code(
+    doc_number: str | None = None,
+    issuer_name: str | None = None,
+) -> str:
+    """Resolve compact Vietnamese code (`V4`, `V2`, `CT3`, `Cuc3`...) for Chinese railway institutes/companies."""
+    raw_combined = f"{doc_number or ''} {issuer_name or ''}"
+    up_ascii = to_matching_upper(raw_combined)
+
+    # 1. Design Institutes: Viện Khảo sát và Thiết kế số N / Tứ Viện / SIYUAN / FSDI / 四院 -> V1..V6
+    m_v_vn = re.search(
+        r"\bVIEN\s+(?:KHAO\s+SAT\s+(?:VA\s+)?)?THIET\s+KE\s+(?:SO\s+)?(\d{1,2})\b",
+        up_ascii,
+    )
+    if m_v_vn:
+        return f"V{int(m_v_vn.group(1))}"
+    for phrase, code in (
+        ("NHAT VIEN", "V1"),
+        ("NHI VIEN", "V2"),
+        ("TAM VIEN", "V3"),
+        ("TU VIEN", "V4"),
+        ("NGU VIEN", "V5"),
+        ("FSDI", "V4"),
+        ("CREEC", "V2"),
+        ("CRDC", "V3"),
+    ):
+        if re.search(rf"(?:^|[^A-Z0-9]){phrase}(?:[^A-Z0-9]|$)", up_ascii):
+            return code
+    m_py_y = _CN_PINYIN_YUAN_RE.search(up_ascii)
+    if m_py_y:
+        n = _CN_PINYIN_NUM_MAP.get(m_py_y.group(1).upper())
+        if n:
+            return f"V{n}"
+    m_hz_y = re.search(r"第?([一二三四五六])(?:勘察设计)?院", raw_combined)
+    if m_hz_y:
+        n = _CN_HANZI_NUM_MAP.get(m_hz_y.group(1))
+        if n:
+            return f"V{n}"
+
+    # 2. Engineering Companies: Công ty (Hữu hạn Tập đoàn ...) số N / SANGONGSI / 三公司 -> CT1..CT25
+    m_ct_vn = re.search(
+        r"\bCONG\s+TY\s+(?:HUU\s+HAN\s+)?(?:TAP\s+DOAN\s+)?(?:DUONG\s+SAT\s+TRUNG\s+QUOC\s+)?(?:XAY\s+DUNG\s+)?(?:SO\s+)?(\d{1,2})\b",
+        up_ascii,
+    )
+    if m_ct_vn:
+        return f"CT{int(m_ct_vn.group(1))}"
+    m_py_gs = _CN_PINYIN_GONGSI_RE.search(up_ascii)
+    if m_py_gs:
+        n = _CN_PINYIN_NUM_MAP.get(m_py_gs.group(1).upper())
+        if n:
+            return f"CT{n}"
+    m_hz_gs = re.search(r"([一二三四五六七八九十]{1,3}|\d{1,2})公司", raw_combined)
+    if m_hz_gs:
+        tok = m_hz_gs.group(1)
+        n = int(tok) if tok.isdigit() else _CN_HANZI_NUM_MAP.get(tok)
+        if n:
+            return f"CT{n}"
+
+    # 3. Engineering Bureaus: Cục số N / Tập đoàn Cục N / SANJU / 中铁三局 -> Cuc1..Cuc25
+    m_cuc_vn = re.search(
+        r"\b(?:TAP\s+DOAN\s+)?CUC\s+(?:SO\s+)?(\d{1,2})\b",
+        up_ascii,
+    )
+    if m_cuc_vn:
+        return f"Cuc{int(m_cuc_vn.group(1))}"
+    m_py_ju = _CN_PINYIN_JU_RE.search(up_ascii)
+    if m_py_ju:
+        n = _CN_PINYIN_NUM_MAP.get(m_py_ju.group(1).upper())
+        if n:
+            return f"Cuc{n}"
+    m_hz_ju = re.search(r"中铁([一二三四五六七八九十]{1,3}|\d{1,2})局", raw_combined)
+    if m_hz_ju:
+        tok = m_hz_ju.group(1)
+        n = int(tok) if tok.isdigit() else _CN_HANZI_NUM_MAP.get(tok)
+        if n:
+            return f"Cuc{n}"
+
+    return ""
+
+
+def _compact_cn_bilingual_doc_number(
+    raw_doc_number: str | None,
+    doc_num_slug: str,
+    issuer_name: str | None,
+) -> str:
+    """Turn verbose bilingual CN-VN doc numbers like `068/2026/SIYUANLAOHEHAIYAN` or `四院老河海研〔2026〕068号`
+    into crisp Vietnamese shorthand (`068-V4`, `012-V2`, `005-CT3`, `018-Cuc3`) for filenames while preserving
+    full original numbers in SQLite/Excel. Standard Vietnamese numbers (e.g. `2591/BQLDA-DA5`) are untouched."""
+    raw = (raw_doc_number or "").strip()
+    if not raw and not doc_num_slug:
+        return doc_num_slug
+    org_code = _resolve_cn_railway_org_code(raw, issuer_name)
+    if not org_code:
+        return doc_num_slug
+
+    raw_up = to_matching_upper(raw)
+    has_cn_chars = bool(re.search(r"[\u4e00-\u9fff]", raw))
+    has_cn_pinyin_or_code = bool(
+        _CN_PINYIN_YUAN_RE.search(raw_up)
+        or _CN_PINYIN_GONGSI_RE.search(raw_up)
+        or _CN_PINYIN_JU_RE.search(raw_up)
+        or re.search(r"(?:^|[^A-Z0-9])(?:FSDI|CREEC|CRDC)(?:[^A-Z0-9]|$)", raw_up)
+    )
+    is_bare_num_or_year = bool(re.fullmatch(r"\d{1,6}(?:[\-/](?:19|20)\d{2})?", doc_num_slug))
+    if not (has_cn_chars or has_cn_pinyin_or_code or is_bare_num_or_year):
+        return doc_num_slug
+
+    # Extract sequence number (e.g. "068" from "068/2026/SIYUANLAOHEHAIYAN" or "四院老河海研〔2026〕068号")
+    m_cn_seq = _CN_DOC_SEQ_RE.search(raw)
+    if m_cn_seq:
+        return f"{m_cn_seq.group(1)}-{org_code}"
+    m_lead = re.match(r"^(\d{1,6})(?:[\-/]|$)", doc_num_slug)
+    if m_lead:
+        return f"{m_lead.group(1)}-{org_code}"
+    return doc_num_slug
+
+
 def _slug_issuer(issuer_name: str | None, *, omit_empty: bool = True) -> str:
     raw = strip_accents(issuer_name or "").strip()
     if not raw:
         return "" if omit_empty else "CoQuan"
+    cn_org = _resolve_cn_railway_org_code(None, issuer_name)
+    if cn_org:
+        return cn_org
     up = to_matching_upper(raw)
     for phrase, abbr in _ISSUER_SHORT_MAP:
         if phrase in up:
@@ -1337,6 +1484,16 @@ def _slug_summary(
             grace_used += 1
         else:
             break
+    # If truncation landed right on "va" (e.g. "mo vat lieu va | bai do thai"), complete the paired phrase (up to 3 words)
+    if len(words) > len(selected) and selected and selected[-1].lower() == "va":
+        rem = words[len(selected) :]
+        take: list[str] = []
+        for w in rem[:3]:
+            if w.lower() in _DANGLING_TAIL_WORDS:
+                break
+            take.append(w)
+        if len(take) >= 2 and len(" ".join(selected + take)) <= 78:
+            selected.extend(take)
     # Strip trailing dangling prepositions/connectors if truncated so filename never ends mid-clause
     if len(words) > len(selected):
         while len(selected) > 4 and selected[-1].lower() in _DANGLING_TAIL_WORDS:
@@ -1553,6 +1710,8 @@ def build_standardized_filename(
         doc_type_slug = _resolve_minutes_code(doc_type, summary, stem_fallback)
         stem_fallback = _strip_standard_prefix(orig_path.stem, doc_type_code=doc_type_slug)
     doc_num_slug = _slug_doc_number(doc_number, omit_empty=eff_omit_empty)
+    if not eff_template and doc_num_slug and doc_num_slug != "KhongSo":
+        doc_num_slug = _compact_cn_bilingual_doc_number(doc_number, doc_num_slug, issuer_name)
     issuer_slug = _slug_issuer(issuer_name, omit_empty=eff_omit_empty)
     summary_slug = _slug_summary(
         summary,

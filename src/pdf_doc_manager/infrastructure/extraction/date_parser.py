@@ -100,6 +100,55 @@ _EN_DATE_LABELED_ISO_RE = re.compile(
     r"(?:Date[d]?\s*[:\-]\s*)\b((?:19|20)\d{2})[/\-]([01]?\d)[/\-]([0-3]?\d)\b",
     re.IGNORECASE,
 )
+# Chinese official dates: "2026年3月15日", "2026 年 03 月 15 日", and Hanzi numerals "二〇二六年三月十五日"
+_CN_DATE_ARABIC_RE = re.compile(
+    r"(((?:19|20)\d{2})\s*年\s*([01]?\d)\s*月\s*([0-3]?\d)\s*日)"
+)
+_CN_DATE_HANZI_RE = re.compile(
+    r"(([〇零一二三四五六七八九]{4})\s*年\s*([一二三四五六七八九十]{1,3})\s*月\s*([一二三四五六七八九十]{1,3})\s*日)"
+)
+_CN_DIGIT_MAP: dict[str, int] = {
+    "〇": 0, "零": 0, "一": 1, "二": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+
+
+def _parse_cn_hanzi_int(token: str) -> int | None:
+    s = (token or "").strip()
+    if not s:
+        return None
+    if len(s) == 4 and all(ch in _CN_DIGIT_MAP for ch in s):
+        return sum(_CN_DIGIT_MAP[ch] * (10 ** (3 - idx)) for idx, ch in enumerate(s))
+    if s == "十":
+        return 10
+    if "十" in s:
+        parts = s.split("十", 1)
+        tens = _CN_DIGIT_MAP.get(parts[0], 1) if parts[0] else 1
+        ones = _CN_DIGIT_MAP.get(parts[1], 0) if parts[1] else 0
+        return tens * 10 + ones
+    if len(s) == 1 and s in _CN_DIGIT_MAP:
+        return _CN_DIGIT_MAP[s]
+    return None
+
+
+def _search_cn_date(text: str) -> tuple[str, date, int] | None:
+    m_ar = _CN_DATE_ARABIC_RE.search(text)
+    if m_ar:
+        raw_p, y_s, mo_s, d_s = m_ar.groups()
+        try:
+            return raw_p.strip(), date(int(y_s), int(mo_s), int(d_s)), m_ar.start(1)
+        except ValueError:
+            pass
+    m_hz = _CN_DATE_HANZI_RE.search(text)
+    if m_hz:
+        raw_p, y_s, mo_s, d_s = m_hz.groups()
+        yv, mov, dv = _parse_cn_hanzi_int(y_s), _parse_cn_hanzi_int(mo_s), _parse_cn_hanzi_int(d_s)
+        if yv and mov and dv:
+            try:
+                return raw_p.strip(), date(yv, mov, dv), m_hz.start(1)
+            except ValueError:
+                pass
+    return None
 
 _TIME_STAMP_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 
@@ -435,6 +484,25 @@ def extract_issue_date(
                     rule_conf = 0.96 if has_date_label else 0.90
                 break
 
+    # 1c. Chinese official dates in header ("2026年3月15日", "二〇二六年三月十五日")
+    if iso_val is None:
+        for ln, is_top_right in zoned_candidates:
+            if _is_excluded_date_line(ln):
+                continue
+            cn_hit = _search_cn_date(ln.text)
+            if cn_hit is None:
+                continue
+            raw_phrase, parsed, m_start = cn_hit
+            if _is_preceded_by_citation_or_meeting(ln.text, m_start):
+                continue
+            raw_val = raw_phrase
+            iso_val = parsed.isoformat()
+            matched_line = ln
+            rule_name = "regex_cn_date_header"
+            structure_conf = 0.96 if is_top_right else 0.93
+            rule_conf = 0.95
+            break
+
     # 2. Numeric slash/dash dates in header ("29/07/2026", "29/7/2026", "ngày 29/07/2026")
     if iso_val is None:
         best_slash_rank = -1
@@ -504,6 +572,44 @@ def extract_issue_date(
                 break
             if iso_val is not None:
                 break
+
+    # 4. Last-page signature-block date fallback (standard on bilingual Chinese-Vietnamese red-header letters
+    #    where Page 1 has no date and the official issue date sits below the signature/seal on the last page).
+    if iso_val is None and layout.lines:
+        last_page_no = max(ln.page_number for ln in layout.lines)
+        tail_lines = [ln for ln in layout.lines if ln.page_number == last_page_no][-18:]
+        for ln in reversed(tail_lines):
+            txt_clean = ln.text.strip()
+            if not txt_clean or len(txt_clean) > 72:
+                continue
+            if _is_excluded_date_line(ln):
+                continue
+            norm_ln_text = normalize_ocr_date_artifacts(txt_clean)
+            m_vn = _VN_DATE_FULL_RE.search(norm_ln_text)
+            if m_vn and not _is_preceded_by_citation_or_meeting(norm_ln_text, m_vn.start(1)):
+                raw_phrase, d_str, m_str, y_str = m_vn.groups()
+                try:
+                    parsed = date(int(y_str), int(m_str), int(d_str))
+                    raw_val = clean_issue_date_raw(raw_phrase) or raw_phrase.strip()
+                    iso_val = parsed.isoformat()
+                    matched_line = ln
+                    rule_name = "regex_vn_date_last_page_footer"
+                    structure_conf = 0.93
+                    rule_conf = 0.94
+                    break
+                except ValueError:
+                    pass
+            cn_hit = _search_cn_date(txt_clean)
+            if cn_hit is not None:
+                raw_phrase, parsed, m_start = cn_hit
+                if not _is_preceded_by_citation_or_meeting(txt_clean, m_start):
+                    raw_val = raw_phrase
+                    iso_val = parsed.isoformat()
+                    matched_line = ln
+                    rule_name = "regex_cn_date_last_page_footer"
+                    structure_conf = 0.93
+                    rule_conf = 0.94
+                    break
 
     if iso_val is None or matched_line is None:
         default_src = layout.page_sources.get(1, TextSource.UNKNOWN)

@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.27.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.28.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.27"
-RELEASE_TITLE = "PDF Document Manager v1.4.27 (Tự viết tắt chức danh/cơ quan/thuật ngữ Ban QLDA & mở rộng trích yếu đủ ý 14 từ, không cắt lửng tên riêng)"
+TAG_NAME = "v1.4.28"
+RELEASE_TITLE = "PDF Document Manager v1.4.28 (Hỗ trợ chuẩn văn bản song ngữ Trung – Việt dự án LCHNHP: Viện 4/V4, Viện 2/V2, Công ty 3/CT3, Cục 3/Cuc3 & đọc ngày trang cuối)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,25 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.26` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.27` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.27 (Tự viết tắt chức danh/cơ quan/thuật ngữ Ban QLDA & mở rộng trích yếu đủ ý 14 từ, không cắt lửng tên riêng)\n\n"
-        "**Mới trong v1.4.27:**\n"
+        "## PDF Document Manager v1.4.28 (Hỗ trợ chuẩn văn bản song ngữ Trung – Việt dự án LCHNHP: Viện 4/V4, Viện 2/V2, Công ty 3/CT3, Cục 3/Cuc3 & đọc ngày trang cuối)\n\n"
+        "**Mới trong v1.4.28:**\n"
+        "- **Trích xuất trọn vẹn văn bản song ngữ Trung – Việt / văn bản đầu đỏ (`红头文件`) dự án đường sắt Lào Cai – Hà Nội – Hải Phòng (`LCHNHP`):**\n"
+        "  - Tự động đọc chính xác nhãn **`Số văn bản:`** (`068/2026/SIYUANLAOHEHAIYAN`, `012/2026/ERYUANLAOHEHAIYAN`...) và dự phòng số chữ Hán (`四院老河海研〔2026〕068号`) ngay cả ở chế độ Offline.\n"
+        "  - **Tự động lấy ngày ban hành tại chân trang cuối (dưới con dấu đỏ)** khi Trang 1 không có ngày (hỗ trợ cả định dạng `2026年3月15日`, `二〇二六年三月十五日` và `Ngày ... tháng ... năm ...`), đồng thời tự ghép thêm dải chân trang cuối vào ảnh quét nét AI cho công văn 2–15 trang.\n"
+        "  - AI Vision ưu tiên tuyệt đối trích xuất **tiếng Việt** (Số VB, Cơ quan, Trích yếu `V/v:`, Kính gửi) trên văn bản song ngữ Trung – Việt.\n"
+        "- **Đặt tên file gọn dễ hiểu theo Phương án 2 (`V4`, `V2`, `CT3`, `Cuc3`...) trong khi CSDL/Excel vẫn lưu nguyên văn số hiệu gốc:**\n"
+        "  - Tự động rút gọn tên các Viện thiết kế (`Viện 1..6` / `SIYUAN` / `ERYUAN` / `FSDI` / `CREEC` → **`V1`..`V6`**), Công ty (`Công ty số 3` / `SANGONGSI` → **`CT3`**) và Cục (`Cục 3` / `中铁三局` / `SANJU` → **`Cuc3`**) ngay trong tên file:\n"
+        "    - **`260315_CV_068-V4_Cung cap ket qua so bo lua chon vi tri mo vat lieu va bai do thai.pdf`**\n"
+        "    - **`260402_CV_012-V2_Cung cap ho so huong tuyen doan ga Lao Cai duong sat LCHNHP.pdf`**\n"
+        "    - **`260510_CV_005-CT3_De nghi ban giao mat bang thi cong cau vuot song.pdf`**\n"
+        "    - **`260601_CV_018-Cuc3_Ke hoach huy dong thiet bi thi cong goi thau XL 01.pdf`**\n"
+        "  - Tự rút gọn *đường sắt Lào Cai – Hà Nội – Hải Phòng* → **`duong sat LCHNHP`** và hoàn tất cụm cặp `... va ...` để không bao giờ cắt mất ý thứ 2 (như `va bai do thai`).\n\n"
+        "**Từ v1.4.27:**\n"
         "- **Tự động viết tắt thông minh các cụm chức danh, cơ quan và thuật ngữ xây dựng/Ban QLDA dài dòng để tên file súc tích mà trọn vẹn bản chất văn bản:**\n"
         "  - Chức danh & cơ quan: *Thứ trưởng Bộ Xây dựng* → **`TT BXD`**, *Thứ trưởng Bộ GTVT* → **`TT BGTVT`**, *Bộ trưởng Bộ Xây dựng* → **`BT BXD`**, *Chủ tịch / Phó Chủ tịch UBND* → **`CT UBND` / `PCT UBND`**, *Thủ tướng / Phó Thủ tướng* → **`TTg` / `PTTg`**, *Cục QLXD* → **`CQLXD`**, *Ban QLDA Đường sắt* → **`BQLDADS`**, *Sở Xây dựng* → **`SXD`**...\n"
         "  - Thuật ngữ Ban QLDA: *giải phóng mặt bằng* → **`GPMB`**, *thiết kế bản vẽ thi công* → **`TKBVTC`**, *báo cáo nghiên cứu khả thi* → **`BCNCKT`**, *kế hoạch lựa chọn nhà thầu* → **`KHLCNT`**, *tư vấn giám sát/thiết kế/thẩm tra* → **`TVGS` / `TVTK` / `TVTT`**, *an toàn giao thông* → **`ATGT`**, *biện pháp thi công* → **`BPTC`**...\n"
@@ -566,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Add Vietnamese administrative/Ban QLDA shorthand compression (TT BXD, GPMB, TKBVTC, KHLCNT, BCNCKT), expand summary to 14 words, and guard against mid-name/mid-phrase truncation",
+            "message": f"Release {TAG_NAME}: Add bilingual CN-VN LCHNHP support (Số văn bản, last-page CN/VN dates, Vision footer stitching, compact V1-V6/CT1-CT25/Cuc1-Cuc25 naming)",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

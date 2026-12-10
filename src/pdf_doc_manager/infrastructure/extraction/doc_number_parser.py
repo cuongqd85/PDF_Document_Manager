@@ -31,15 +31,19 @@ CONFUSABLE_DIGIT_PAIRS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-# Labeled form: "Số: 8291/UBND-KTN", "SỐ 125/QĐ-UBND", "Số: 12 /BQLDAĐS-DA5", "Số: ..12.. / BQLDAĐS - DA5"
+# Labeled form: "Số: 8291/UBND-KTN", "SỐ 125/QĐ-UBND", "Số văn bản: 068/2026/SIYUANLAOHEHAIYAN"
 _DOC_NUM_LABELED_RE = re.compile(
-    r"(?:^|\b)(?:S[ốoóồộỗổ]|S[ÔO]|5[ốo]|S6)(?:\s*/\s*K[ýy]\s*hi[ệe]u)?\s*[:\.\-_\s]{0,15}"
-    r"([0-9]{1,6}(?:[\s\._]{0,6}/[\s\._]{0,6}[0-9]{4})?[\s\._]{0,10}/\s*[A-ZĐa-zđ0-9\.]{2,20}(?:\s*-\s*[A-ZĐa-zđ0-9\.]{1,15}){0,3})",
+    r"(?:^|\b)(?:S[ốoóồộỗổ]|S[ÔO]|5[ốo]|S6)(?:\s*(?:v[ăa]n\s*b[ảa]n|VB|hi[ệe]u|/\s*K[ýy]\s*hi[ệe]u))?\s*[:\.\-_\s]{0,15}"
+    r"([0-9]{1,6}(?:[\s\._]{0,6}/[\s\._]{0,6}[0-9]{4})?[\s\._]{0,10}/\s*[A-ZĐa-zđ0-9\.]{2,32}(?:\s*-\s*[A-ZĐa-zđ0-9\.]{1,15}){0,3})",
     re.IGNORECASE,
 )
 _LABEL_ONLY_RE = re.compile(
-    r"^(?:S[ốoóồộỗổ]|S[ÔO]|5[ốo]|S6)(?:\s*/\s*K[ýy]\s*hi[ệe]u)?\s*[:\.\-]?\s*$",
+    r"^(?:S[ốoóồộỗổ]|S[ÔO]|5[ốo]|S6)(?:\s*(?:v[ăa]n\s*b[ảa]n|VB|hi[ệe]u|/\s*K[ýy]\s*hi[ệe]u))?\s*[:\.\-]?\s*$",
     re.IGNORECASE,
+)
+# Chinese official red-header document number fallback: "四院老河海研〔2026〕068号"
+_CN_DOC_NUM_RE = re.compile(
+    r"([\u4e00-\u9fff]{2,14}\s*[〔\[\(（]\s*(?:19|20)\d{2}\s*[〕\]\)）]\s*\d{1,6}\s*号)"
 )
 
 # English / FIDIC correspondence & contract labels: "Our Ref:", "Ref.:", "Letter No.:", "No.:"
@@ -68,9 +72,9 @@ _DOC_NUM_AGENCY_STANDALONE_RE = re.compile(
     r"\b([0-9]{1,6}(?:\s*/\s*[0-9]{4})?\s*/\s*[A-ZĐ][A-ZĐ0-9]{1,14}(?:\s*-\s*[A-ZĐ0-9\.]{1,15}){1,3})\b"
 )
 
-# Bare slash agency code (rare, e.g. "125/UBND" without hyphen)
+# Bare slash agency code (e.g. "125/UBND" or "068/2026/SIYUANLAOHEHAIYAN")
 _DOC_NUM_SIMPLE_STANDALONE_RE = re.compile(
-    r"\b([0-9]{1,6}(?:\s*/\s*[0-9]{4})?\s*/\s*[A-ZĐ]{2,12})\b"
+    r"\b([0-9]{1,6}(?:\s*/\s*[0-9]{4})?\s*/\s*[A-ZĐ]{2,32})\b"
 )
 
 # Blank/missing placeholder like "Số: ..../QĐ-UBND", "Số:   /BQLDAĐS-DA5", or "/BQLDAĐS-DA5"
@@ -437,6 +441,28 @@ def extract_doc_number(
                     structure_conf = 0.86
                     rule_conf = 0.84
                     break
+
+    # 3b. Standalone 3-part year/agency code (e.g. "068/2026/SIYUANLAOHEHAIYAN") or Chinese red-header doc number
+    if raw_val is None:
+        for ln in candidates:
+            if _is_non_primary_doc_line(ln) or ln.line_index > 16:
+                continue
+            m_yr = re.search(r"\b([0-9]{1,6}\s*/\s*(?:19|20)\d{2}\s*/\s*[A-ZĐ]{2,32})\b", ln.text)
+            if m_yr:
+                raw_val = re.sub(r"\s+", "", m_yr.group(1)).strip(" .;,:")
+                matched_line = ln
+                rule_name = "regex_doc_number_year_agency_standalone"
+                structure_conf = 0.88
+                rule_conf = 0.88
+                break
+            m_cn = _CN_DOC_NUM_RE.search(ln.text)
+            if m_cn:
+                raw_val = re.sub(r"\s+", "", m_cn.group(1)).strip()
+                matched_line = ln
+                rule_name = "regex_cn_doc_number"
+                structure_conf = 0.86
+                rule_conf = 0.86
+                break
 
     if raw_val is None:
         # Check if handwritten digits landed on an adjacent line right before/after a blank "/SUFFIX" line
