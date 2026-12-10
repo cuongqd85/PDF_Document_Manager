@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Callable, Iterator, Sequence
 
 VERB_KEY_NAME = "PDFDocManager_AdHocRename"
+AUTOSTART_RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE_NAME = "PDFDocumentManager"
 _IPC_STATE_FILENAME = "pdm_adhoc_rename_ipc_v1.json"
 _IPC_LOCK_FILENAME = "pdm_adhoc_rename_ipc_v1.lock"
 
@@ -184,6 +186,85 @@ def sync_windows_context_menu_if_needed(*, opted_out: bool = False) -> bool:
     if is_windows_context_menu_installed() and current_cmd == expected_cmd:
         return False
     ok, _msg = install_windows_context_menu()
+    return ok
+
+
+# ---------------------------------------------------------------------------
+# Per-user HKCU Windows Startup (Run at logon, minimized to System Tray)
+# ---------------------------------------------------------------------------
+def build_windows_autostart_command(
+    *,
+    command_prefix: str | None = None,
+    start_minimized: bool = True,
+) -> str:
+    prefix = (command_prefix or "").strip() or resolve_gui_executable()[0]
+    return f"{prefix} --start-minimized" if start_minimized else prefix
+
+
+def get_windows_autostart_command() -> str | None:
+    """Return the HKCU Run startup command string for PDFDocumentManager, or None if not set."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, AUTOSTART_RUN_SUBKEY, 0, winreg.KEY_READ
+        ) as key:
+            val, _kind = winreg.QueryValueEx(key, AUTOSTART_VALUE_NAME)
+            return str(val) if val else None
+    except OSError:
+        return None
+
+
+def is_windows_autostart_enabled() -> bool:
+    """Return True if PDFDocumentManager is registered in HKCU\\...\\Run."""
+    return bool(get_windows_autostart_command())
+
+
+def set_windows_autostart(
+    enabled: bool,
+    *,
+    command_prefix: str | None = None,
+    start_minimized: bool = True,
+) -> tuple[bool, str]:
+    """Enable or disable per-user Windows auto-start in HKCU (zero Admin rights needed)."""
+    if os.name != "nt":
+        return False, "Tính năng tự khởi động chỉ hỗ trợ trên Windows."
+    try:
+        import winreg
+
+        if enabled:
+            cmd = build_windows_autostart_command(
+                command_prefix=command_prefix,
+                start_minimized=start_minimized,
+            )
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, AUTOSTART_RUN_SUBKEY) as key:
+                winreg.SetValueEx(key, AUTOSTART_VALUE_NAME, 0, winreg.REG_SZ, cmd)
+            return True, "Đã bật tự khởi động cùng Windows (chạy ngầm dưới khay hệ thống)."
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, AUTOSTART_RUN_SUBKEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            try:
+                winreg.DeleteValue(key, AUTOSTART_VALUE_NAME)
+            except FileNotFoundError:
+                pass
+        return True, "Đã tắt tự khởi động cùng Windows."
+    except OSError as exc:
+        return False, f"Không thể cập nhật Registry HKCU\\Run: {exc}"
+
+
+def sync_windows_autostart_path_if_enabled() -> bool:
+    """Keep HKCU Run path synced to the active frozen exe if the user already enabled auto-start."""
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return False
+    cur = get_windows_autostart_command()
+    if not cur:
+        return False
+    expected = build_windows_autostart_command(start_minimized=True)
+    if cur == expected:
+        return False
+    ok, _msg = set_windows_autostart(True, start_minimized=True)
     return ok
 
 

@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.28.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.29.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.28"
-RELEASE_TITLE = "PDF Document Manager v1.4.28 (Hỗ trợ chuẩn văn bản song ngữ Trung – Việt dự án LCHNHP: Viện 4/V4, Viện 2/V2, Công ty 3/CT3, Cục 3/Cuc3 & đọc ngày trang cuối)"
+TAG_NAME = "v1.4.29"
+RELEASE_TITLE = "PDF Document Manager v1.4.29 (Tích tự khởi động cùng Windows chạy ngầm khay hệ thống & Tắt popup thừa khi thu nhỏ)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,19 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.27` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.28` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.28 (Hỗ trợ chuẩn văn bản song ngữ Trung – Việt dự án LCHNHP: Viện 4/V4, Viện 2/V2, Công ty 3/CT3, Cục 3/Cuc3 & đọc ngày trang cuối)\n\n"
-        "**Mới trong v1.4.28:**\n"
+        "## PDF Document Manager v1.4.29 (Tích tự khởi động cùng Windows chạy ngầm khay hệ thống & Tắt popup thừa khi thu nhỏ)\n\n"
+        "**Mới trong v1.4.29:**\n"
+        "- **Thêm ô tích `☑ Tự khởi động cùng Windows (chạy ngầm dưới khay hệ thống)` ngay trong tab Cài đặt (không cần quyền Admin — dùng được cho cả bản Portable và bản cài `.exe`):**\n"
+        "  - Tích chọn có hiệu lực ngay lập tức (`HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`), khởi động máy sẽ mở sẵn ngầm dưới khay hệ thống (`--start-minimized`) mà không bật cửa sổ che màn hình.\n"
+        "  - Tự động cập nhật lại đường dẫn `.exe` nếu bạn di chuyển thư mục Portable, đồng thời có sẵn tùy chọn tích trong bộ cài `Setup.exe` (tự dọn sạch khi gỡ cài đặt).\n"
+        "- **Thu nhỏ xuống khay hệ thống hoàn toàn im lặng (không hiện popup thừa gần khay):**\n"
+        "  - Khi bấm nút `X` đóng cửa sổ để thu nhỏ xuống khay hệ thống, ứng dụng ẩn xuống khay êm gọn và giải phóng RAM nền ngay lập tức mà **không hiện thông báo góc màn hình gây rối**.\n\n"
+        "**Từ v1.4.28:**\n"
         "- **Trích xuất trọn vẹn văn bản song ngữ Trung – Việt / văn bản đầu đỏ (`红头文件`) dự án đường sắt Lào Cai – Hà Nội – Hải Phòng (`LCHNHP`):**\n"
         "  - Tự động đọc chính xác nhãn **`Số văn bản:`** (`068/2026/SIYUANLAOHEHAIYAN`, `012/2026/ERYUANLAOHEHAIYAN`...) và dự phòng số chữ Hán (`四院老河海研〔2026〕068号`) ngay cả ở chế độ Offline.\n"
         "  - **Tự động lấy ngày ban hành tại chân trang cuối (dưới con dấu đỏ)** khi Trang 1 không có ngày (hỗ trợ cả định dạng `2026年3月15日`, `二〇二六年三月十五日` và `Ngày ... tháng ... năm ...`), đồng thời tự ghép thêm dải chân trang cuối vào ảnh quét nét AI cho công văn 2–15 trang.\n"
@@ -578,7 +584,7 @@ def main(argv: list[str] | None = None) -> int:
         new_tree_sha = str(new_tree["sha"])
 
         commit_payload: dict[str, Any] = {
-            "message": f"Release {TAG_NAME}: Add bilingual CN-VN LCHNHP support (Số văn bản, last-page CN/VN dates, Vision footer stitching, compact V1-V6/CT1-CT25/Cuc1-Cuc25 naming)",
+            "message": f"Release {TAG_NAME}: Add HKCU Windows auto-start checkbox (--start-minimized) and silence minimize-to-tray popup toast",
             "tree": new_tree_sha,
         }
         if parent_commit_sha:

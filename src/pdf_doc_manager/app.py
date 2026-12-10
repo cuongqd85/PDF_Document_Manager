@@ -189,6 +189,11 @@ def _main_impl(argv: Sequence[str] | None = None) -> int:
         help="Khởi chạy giao diện desktop Windows (PySide6 - Tiếng Việt).",
     )
     parser.add_argument(
+        "--start-minimized",
+        action="store_true",
+        help="Khởi động thu nhỏ ngay xuống khay hệ thống Windows (System Tray).",
+    )
+    parser.add_argument(
         "--adhoc-rename",
         nargs="+",
         default=None,
@@ -496,11 +501,11 @@ def _run_ctx_actions(ctx: AppContext, args: argparse.Namespace) -> int:
             ]
         )
         if args.gui or not has_cli_action:
-            return _launch_gui(ctx)
+            return _launch_gui(ctx, start_minimized=bool(args.start_minimized))
     return 0
 
 
-def _launch_gui(ctx: AppContext) -> int:
+def _launch_gui(ctx: AppContext, *, start_minimized: bool = False) -> int:
     """Launch PySide6 desktop GUI using an already initialized AppContext."""
     import sys
 
@@ -524,9 +529,12 @@ def _launch_gui(ctx: AppContext) -> int:
         close_db_on_exit=True,
     )
     window.enable_system_tray(True)
-    window.show()
-    if window.should_prompt_multi_key_onboarding():
-        QTimer.singleShot(350, window.maybe_show_multi_key_onboarding)
+    if start_minimized:
+        window.hide()
+    else:
+        window.show()
+        if window.should_prompt_multi_key_onboarding():
+            QTimer.singleShot(350, window.maybe_show_multi_key_onboarding)
     return int(app.exec())
 
 

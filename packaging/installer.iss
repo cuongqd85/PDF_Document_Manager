@@ -1,12 +1,12 @@
-; Inno Setup 6 Script for PDF Document Manager v1.4.28 (Windows Offline)
+; Inno Setup 6 Script for PDF Document Manager v1.4.29 (Windows Offline)
 ; Build requires Inno Setup 6 (ISCC.exe) after running packaging\build_windows.ps1.
 ; User data in %LOCALAPPDATA%\PDF_Document_Manager and user source PDFs are NEVER removed on uninstall.
 
 #define MyAppName "PDF Document Manager"
-#define MyAppVersion "1.4.28"
+#define MyAppVersion "1.4.29"
 #define MyAppPublisher "Nguyễn Hoàng Cường"
 #define MyAppExeName "PDFDocumentManager.exe"
-#define PortableSourceDir "..\release\PDF_Document_Manager_v1.4.28_Portable"
+#define PortableSourceDir "..\release\PDF_Document_Manager_v1.4.29_Portable"
 
 [Setup]
 AppId={{8E2B41A7-62A1-4D88-9F14-3B2D4C901001}
@@ -34,6 +34,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "contextmenu"; Description: "Gắn vào menu chuột phải Windows Explorer (Rà soát & Đổi tên PDF nhanh)"; GroupDescription: "Tích hợp Windows Explorer:"
+Name: "autostart"; Description: "Tự khởi động cùng Windows (chạy ngầm dưới khay hệ thống)"; GroupDescription: "Tích hợp Windows Explorer:"
 
 [Files]
 ; Exclude portable.flag so installed version stores DB/logs in %LOCALAPPDATA%\PDFDocumentManager
@@ -62,6 +63,9 @@ Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\PDFDocManager_A
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "MUIVerb"; ValueData: "PDF Document Manager — Rà soát && Đổi tên PDF tại đây..."; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\PDFDocManager_AdHocRename"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\PDFDocManager_AdHocRename\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --adhoc-rename ""%V"""; Tasks: contextmenu
+
+; Per-user HKCU Windows auto-start (minimized to tray, auto-cleaned on uninstall)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PDFDocumentManager"; ValueData: """{app}\{#MyAppExeName}"" --start-minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

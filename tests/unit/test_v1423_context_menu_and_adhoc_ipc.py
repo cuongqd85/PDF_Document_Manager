@@ -91,15 +91,22 @@ def test_windows_context_menu_install_check_uninstall_mocked(monkeypatch: pytest
             raise FileNotFoundError(subkey)
         del store[subkey]
 
+    def _delete_value(key: _FakeKey, name: str) -> None:
+        if name not in store.get(key.path, {}):
+            raise FileNotFoundError(name)
+        del store[key.path][name]
+
     fake_winreg = SimpleNamespace(
         HKEY_CURRENT_USER=object(),
         KEY_READ=1,
+        KEY_SET_VALUE=2,
         REG_SZ=1,
         CreateKey=_create_key,
         OpenKey=_open_key,
         SetValueEx=_set_value,
         QueryValueEx=_query_value,
         DeleteKey=_delete_key,
+        DeleteValue=_delete_value,
     )
     monkeypatch.setattr(wcm.os, "name", "nt")
     monkeypatch.setattr(wcm, "_notify_shell_assoc_changed", lambda: None)
@@ -139,6 +146,21 @@ def test_windows_context_menu_install_check_uninstall_mocked(monkeypatch: pytest
     assert ok_u is True
     assert wcm.is_windows_context_menu_installed() is False
     assert store == {}
+
+    # HKCU Windows auto-start (enable, path refresh, disable)
+    assert wcm.is_windows_autostart_enabled() is False
+    ok_as, _ = wcm.set_windows_autostart(
+        True, command_prefix='"C:\\Apps\\PDFDocumentManager.exe"', start_minimized=True
+    )
+    assert ok_as is True
+    assert wcm.is_windows_autostart_enabled() is True
+    assert wcm.get_windows_autostart_command() == '"C:\\Apps\\PDFDocumentManager.exe" --start-minimized'
+    assert wcm.sync_windows_autostart_path_if_enabled() is True
+    assert "D:\\Portable\\PDFDocumentManager.exe" in (wcm.get_windows_autostart_command() or "")
+    assert wcm.sync_windows_autostart_path_if_enabled() is False
+    ok_off, _ = wcm.set_windows_autostart(False)
+    assert ok_off is True
+    assert wcm.is_windows_autostart_enabled() is False
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +317,7 @@ def test_in_app_context_menus_and_settings_toggle(qapp: QApplication, tmp_path: 
     set_v = SettingsView(settings_svc)
     assert hasattr(set_v, "btn_toggle_win_context_menu")
     assert hasattr(set_v, "lbl_win_context_menu_status")
+    assert hasattr(set_v, "chk_auto_start_windows")
     set_v.close()
 
     db.close(final=True)

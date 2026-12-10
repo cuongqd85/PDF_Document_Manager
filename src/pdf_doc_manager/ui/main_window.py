@@ -519,9 +519,10 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(600, self._sync_windows_context_menu_startup)
 
     def _sync_windows_context_menu_startup(self) -> None:
-        """Auto-register or refresh HKCU Explorer right-click menu in frozen Portable/Setup builds."""
+        """Auto-register or refresh HKCU Explorer right-click menu & autostart path in frozen builds."""
         try:
             from pdf_doc_manager.infrastructure.watcher.win_context_menu import (
+                sync_windows_autostart_path_if_enabled,
                 sync_windows_context_menu_if_needed,
             )
 
@@ -529,6 +530,7 @@ class MainWindow(QMainWindow):
                 self.settings_service.get_ui_setting("win_context_menu_opt_out", False)
             )
             sync_windows_context_menu_if_needed(opted_out=opted_out)
+            sync_windows_autostart_path_if_enabled()
         except Exception:
             pass
 
@@ -2228,10 +2230,6 @@ class MainWindow(QMainWindow):
         ):
             self.hide()
             self.trim_background_memory()
-            self.notify_tray(
-                APP_NAME,
-                "Ứng dụng vẫn đang chạy ngầm dưới khay hệ thống Windows.",
-            )
             event.ignore()
             return
         self._shutdown_background()

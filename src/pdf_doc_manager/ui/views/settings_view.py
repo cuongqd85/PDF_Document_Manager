@@ -74,7 +74,9 @@ from pdf_doc_manager.constants import (
 from pdf_doc_manager.core.project_organizer import ProjectOrganizerService
 from pdf_doc_manager.infrastructure.watcher.win_context_menu import (
     install_windows_context_menu,
+    is_windows_autostart_enabled,
     is_windows_context_menu_installed,
+    set_windows_autostart,
     uninstall_windows_context_menu,
 )
 from pdf_doc_manager.ui.widgets.collapsible_box import CollapsibleBox
@@ -1100,7 +1102,14 @@ class SettingsView(QWidget):
         rename_note_row.addLayout(rename_btn_row)
 
         self.chk_minimize_to_tray = QCheckBox(
-            "Thu nhỏ xuống khay hệ thống (System Tray) khi đóng cửa sổ"
+            "Thu nhỏ xuống khay hệ thống (System Tray) khi đóng cửa sổ (im lặng, không hiện popup)"
+        )
+        self.chk_auto_start_windows = QCheckBox(
+            "Tự khởi động cùng Windows (chạy ngầm dưới khay hệ thống)"
+        )
+        self.chk_auto_start_windows.setToolTip(
+            "Ghi tự khởi động vào HKCU\\...\\Run (không cần quyền Admin, hỗ trợ cả bản Portable và bản cài .exe) "
+            "và tự thu nhỏ xuống khay hệ thống khi mở máy."
         )
         self.chk_watch_scan_folders = QCheckBox(
             "Giám sát luôn các thư mục đang bật theo dõi trong tab Thư mục quét"
@@ -1125,6 +1134,7 @@ class SettingsView(QWidget):
         fw.addRow(self.chk_popup_new_docs)
         fw.addRow("Đổi tên & Lưu trữ:", rename_note_row)
         fw.addRow(self.chk_minimize_to_tray)
+        fw.addRow(self.chk_auto_start_windows)
         fw.addRow(self.chk_tray_notify)
         fw.addRow(self.chk_tray_sound)
 
@@ -1353,6 +1363,7 @@ class SettingsView(QWidget):
             lambda val: self.lbl_smart_threshold.setText(f"Ngưỡng tin cậy: {val / 100.0:.2f}")
         )
         self.btn_open_project_tree_wizard.clicked.connect(self._open_project_tree_wizard)
+        self.chk_auto_start_windows.toggled.connect(self._on_auto_start_windows_toggled)
         self.btn_toggle_win_context_menu.clicked.connect(
             lambda _=False: self._toggle_windows_context_menu()
         )
@@ -1384,6 +1395,9 @@ class SettingsView(QWidget):
         self.chk_use_local_appdata.blockSignals(True)
         self.chk_use_local_appdata.setChecked(using_local_appdata)
         self.chk_use_local_appdata.blockSignals(False)
+        self.chk_auto_start_windows.blockSignals(True)
+        self.chk_auto_start_windows.setChecked(is_windows_autostart_enabled())
+        self.chk_auto_start_windows.blockSignals(False)
         self._sync_windows_context_menu_ui()
 
         idx_eng = self.cmb_ocr_engine.findData((cfg.ocr.engine or "auto").strip().lower())
@@ -2518,6 +2532,14 @@ class SettingsView(QWidget):
             self.txt_alias.clear()
             self._on_project_selected(item)
             self.projects_changed.emit()
+
+    def _on_auto_start_windows_toggled(self, checked: bool) -> None:
+        ok, msg = set_windows_autostart(bool(checked), start_minimized=True)
+        if not ok:
+            self.chk_auto_start_windows.blockSignals(True)
+            self.chk_auto_start_windows.setChecked(is_windows_autostart_enabled())
+            self.chk_auto_start_windows.blockSignals(False)
+            QMessageBox.warning(self, "Tự khởi động cùng Windows", msg)
 
     def _sync_windows_context_menu_ui(self) -> None:
         installed = is_windows_context_menu_installed()

@@ -113,9 +113,10 @@ def test_tray_minimize_trims_pdf_cache_and_sqlite_memory(tmp_path: Path) -> None
         win._tray_enabled_active = True
         win.show()
         _pump(app, 3)
-        win.close()  # ignored & hidden to tray -> triggers trim_background_memory()
+        win.close()  # ignored & hidden to tray -> triggers trim_background_memory() silently (no toast spam)
         assert win.isVisible() is False
         assert win.pdf_page_cache.size() == 0
+        assert win._tray_toast_history == []
 
         # DB remains healthy and queryable after shrink_memory
         ok, _ = db.check_integrity()
