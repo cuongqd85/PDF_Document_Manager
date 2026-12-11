@@ -350,7 +350,8 @@ def main() -> int:
       <li><a href="#cay-thu-muc">5. Cây Thư mục Chuẩn 9 nhánh &amp; Undo</a></li>
       <li><a href="#hang-doi-ai">6. Quét CAD/FS siêu tốc &amp; Hàng đợi AI</a></li>
       <li><a href="#ra-soat-pdf">7. Review, Duyệt hàng loạt &amp; Gửi AI</a></li>
-      <li><a href="#cai-dat-multikey">8. Cài đặt AI Key, Sao lưu &amp; Bảo mật</a></li>
+      <li><a href="#cai-dat-multikey">8. Hướng dẫn lấy API Gemini &amp; Khắc phục tài khoản bị hạn chế</a></li>
+      <li><a href="#sao-luu-bao-mat">9. Sao lưu WAL, Bảo mật DPAPI &amp; Ủng hộ</a></li>
     </ul>
     <div class="sidebar-footer">
       Tài liệu đóng gói độc lập (Self-Contained HTML).<br>
@@ -528,14 +529,69 @@ def main() -> int:
     </section>
 
     <section id="cai-dat-multikey">
-      <h2>8. Cài đặt AI Multi-Key, Sao lưu WAL &amp; Ủng hộ tác giả</h2>
-      <p>Trong tab <strong>CÀI ĐẶT</strong>, bạn có thể dùng miễn phí <strong>Free Vision Proxy</strong> (50 lượt/ngày) hoặc dán nhiều API Key cá nhân (Google AI Studio Gemini, Groq, OpenRouter, Mistral, Ollama Local) để chạy song song tốc độ cao.</p>
+      <h2>8. Hướng dẫn chi tiết lấy API Key Gemini &amp; Khắc phục tài khoản bị hạn chế</h2>
+      <p>Chất lượng và tốc độ của phần mềm phụ thuộc trực tiếp vào <strong>Pool API Key</strong>. Mặc định app có sẵn <em>Free Vision Proxy</em> (50 lượt/ngày để dùng thử ngay), nhưng để quét hàng trăm/hàng nghìn hồ sơ ổn định và nhanh gấp 8 lần, bạn nên tự tạo <strong>API Key Google Gemini miễn phí</strong> theo đúng các bước sau:</p>
+
+      <h3>8.1. Các bước tạo tài khoản &amp; lấy API Key Gemini (Miễn phí, không cần thẻ)</h3>
+      <ol class="steps">
+        <li><strong>Dùng Gmail cá nhân (<code>@gmail.com</code>):</strong> Tuyệt đối <strong>không dùng email công ty / cơ quan / trường học</strong> (Google Workspace) vì đa số quản trị viên IT tắt sẵn quyền dùng Google AI Studio. Nếu trình duyệt đang đăng nhập email công ty, hãy mở <strong>Cửa sổ Ẩn danh (<code>Ctrl+Shift+N</code>)</strong> hoặc chuyển sang hồ sơ Chrome cá nhân.</li>
+        <li><strong>Đăng nhập Google AI Studio:</strong> Mở địa chỉ <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener"><code>https://aistudio.google.com/apikey</code></a> bằng Gmail cá nhân. Lần đầu truy cập, tích chọn đồng ý Điều khoản sử dụng (<em>Terms of Service</em>) và bấm tiếp tục.</li>
+        <li><strong>Tạo Key mới:</strong> Bấm nút <strong>Create API key</strong> (góc trên bên phải) → chọn <strong>Create API key in new project</strong>. Chờ 3–5 giây hệ thống sẽ sinh ra chuỗi mã bắt đầu bằng <code>AIzaSy...</code> → bấm <strong>Copy</strong>.</li>
+        <li><strong>Mẹo nhân 3×–5× hạn mức miễn phí:</strong> Trong cùng tài khoản hoặc trên 2–3 Gmail cá nhân khác nhau, lặp lại bước <em>Create API key in new project</em> để lấy <strong>3–5 Key</strong> (mỗi Project có hạn mức lượt/phút riêng).</li>
+        <li><strong>Dán vào phần mềm:</strong> Mở tab <strong>CÀI ĐẶT → Cấu hình AI Hub</strong> → bấm <strong>📋 Dán &amp; Kiểm tra hàng loạt từ Clipboard</strong> (hoặc dán từng Key mỗi dòng 1 mã vào ô Gemini) → bấm <strong>Kiểm tra Key</strong>. Giữ model mặc định <code>gemini-flash-lite-latest</code> để chạy nhanh và ổn định nhất.</li>
+      </ol>
+
       <figure>
-        <img src="{img5}" alt="Cài đặt AI Multi-Key và bảo mật DPAPI">
-        <figcaption>Hình 5: Tab Cài đặt — Quản lý đa nhà cung cấp AI, chính sách mất mạng, nén CSDL (VACUUM) và sao lưu.</figcaption>
+        <img src="{img5}" alt="Cài đặt AI Multi-Key và kiểm tra kết nối trong PDF Document Manager">
+        <figcaption>Hình 5: Tab Cài đặt — Ô nhập nhiều API Key Gemini, nút Dán từ Clipboard và bổ sung Groq / OpenRouter / Ollama dự phòng.</figcaption>
       </figure>
-      <h3>Kiểm tra toàn vẹn SHA-256 &amp; Sao lưu</h3>
-      <p>Toàn bộ API Key được mã hóa Windows DPAPI cục bộ; bạn có thể tạo bản sao lưu ZIP an toàn hoặc xuất cấu hình mã hóa <code>.pdmcfg</code> bất cứ lúc nào.</p>
+
+      <h3>8.2. Cách khắc phục khi tài khoản Google bị hạn chế hoặc báo lỗi</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Tình huống / Thông báo lỗi gặp phải</th>
+            <th>Nguyên nhân chính</th>
+            <th>Cách khắc phục nhanh</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Không vào được AI Studio / nút <em>Create API key</em> bị mờ</strong><br>(<code>Your administrator has disabled...</code>)</td>
+            <td>Đang đăng nhập bằng email công ty/trường học (Workspace) hoặc tài khoản Google khai báo dưới 18 tuổi.</td>
+            <td>Mở <strong>Cửa sổ Ẩn danh</strong>, đăng nhập bằng <strong>Gmail cá nhân <code>@gmail.com</code></strong> (kiểm tra ngày sinh trong <a href="https://myaccount.google.com/personal-info" target="_blank" rel="noopener">Google Account</a> phải đủ &ge; 18 tuổi) rồi vào lại <code>aistudio.google.com/apikey</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Báo lỗi không tạo được Project / <code>Permission denied</code> / <code>limit: 0</code></strong></td>
+            <td>Project mặc định bị treo quyền hoặc chưa bật <em>Generative Language API</em> trên Google Cloud.</td>
+            <td>1) Chọn <strong>Create API key in new project</strong> thay vì chọn Project cũ.<br>2) Nếu vẫn lỗi: vào <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> → tạo Project mới → vào <em>APIs &amp; Services → Enable APIs</em> → tìm <strong>Generative Language API</strong> bấm <strong>Enable</strong> → quay lại AI Studio lấy Key theo Project đó.</td>
+          </tr>
+          <tr>
+            <td><strong>Báo lỗi <code>User location is not supported</code></strong></td>
+            <td>Máy đang bật VPN/Proxy đặt IP ở quốc gia bị hạn chế, hoặc IP mạng văn phòng bị nhận diện nhầm vùng.</td>
+            <td>Tắt VPN/Proxy (Việt Nam được hỗ trợ trực tiếp), hoặc chuyển sang 4G/hotspot trong lúc vào tạo Key.</td>
+          </tr>
+          <tr>
+            <td><strong>Hay bị <code>429 Quota exceeded</code> / chậm khi quét nghìn file</strong></td>
+            <td>Gói Free giới hạn số lượt/phút (RPM) và lượt/ngày (RPD) trên mỗi Project.</td>
+            <td>1) Dán <strong>3–5 Key Gemini</strong> từ các Project/Gmail khác nhau.<br>2) Thêm miễn phí <strong>Groq</strong> (<a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>, mã <code>gsk_...</code>) và <strong>OpenRouter</strong> (<a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>, mã <code>sk-or-v1-...</code>) để app tự chia tải &amp; trượt dự phòng.<br>3) Hoặc bật <em>Billing (Pay-as-you-go)</em> trên Google Cloud cho 1 Project (chi phí <code>flash-lite</code> rất rẻ, hết giới hạn Free).</td>
+          </tr>
+          <tr>
+            <td><strong>Báo <code>HTTP 503</code> hoặc <code>[WinError 10053]</code> khi đang chạy</strong></td>
+            <td>Máy chủ Google quá tải nhất thời (503) hoặc tường lửa/mạng chập chờn ngắt kết nối (10053).</td>
+            <td>App tự thử lại và tự đẩy các file lỗi mạng sang hàng đợi <code>PENDING_AI</code> (không mất tiến độ). Kiểm tra mạng ổn định rồi bấm <strong>⚡ Xử lý hàng đợi AI ngay</strong> trên thanh tiêu đề.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout warn">
+        <strong>Lưu ý cho Hồ sơ Mật / Nội bộ:</strong> Nếu xử lý văn bản mật không được đưa lên Cloud, hãy cài <a href="https://ollama.com" target="_blank" rel="noopener"><strong>Ollama Local</strong></a> (model <code>qwen2.5vl:7b</code>) và bật tùy chọn <em>Chế độ Hồ sơ Mật / Nội bộ — Khóa cứng Cloud API</em> trong tab <strong>CÀI ĐẶT</strong>.
+      </div>
+    </section>
+
+    <section id="sao-luu-bao-mat">
+      <h2>9. Sao lưu WAL, Kiểm tra toàn vẹn SHA-256 &amp; Ủng hộ tác giả</h2>
+      <p>Toàn bộ API Key được mã hóa <strong>Windows DPAPI</strong> cục bộ và bị che 100% khỏi log; bạn có thể tạo bản sao lưu ZIP an toàn hoặc xuất/nhập file cấu hình mã hóa <code>.pdmcfg</code> khi đổi máy.</p>
       <pre><code>Get-FileHash .\\PDF_Document_Manager_v2.0.0_Setup.exe -Algorithm SHA256
 Get-FileHash .\\PDF_Document_Manager_v2.0.0_Portable.zip -Algorithm SHA256</code></pre>
       <div class="callout">
