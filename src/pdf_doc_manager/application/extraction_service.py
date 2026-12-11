@@ -245,6 +245,22 @@ class ExtractionService:
 
         return True
 
+    _NON_SIGNED_TECHNICAL_TYPES: frozenset[str] = frozenset(
+        {
+            "bản vẽ",
+            "hồ sơ thiết kế",
+            "báo cáo nghiên cứu khả thi",
+            "báo cáo nghiên cứu tiền khả thi",
+            "báo cáo khảo sát",
+            "chỉ dẫn kỹ thuật",
+            "dự toán",
+            "dự toán / bảng giá",
+            "bảng tiến độ",
+            "chứng chỉ / co-cq",
+            "phi văn bản",
+        }
+    )
+
     def _apply_digital_signature_signer_fallback(
         self,
         file_path: Path,
@@ -252,12 +268,22 @@ class ExtractionService:
         *,
         pdf_engine: IPdfEngine | None,
         locked_set: set[str],
+        pdf_metadata: dict[str, Any] | None = None,
+        file_size: int | None = None,
     ) -> ExtractionResult:
         """Recover signer_name/signer_title from PDF /Sig digital signatures when text/OCR missed it."""
         if (
             result.review_status == ReviewStatus.SKIPPED_NON_TEXT
             or result.signer_name is not None
             or "signer_name" in locked_set
+        ):
+            return result
+        if str(result.doc_type or "").strip().lower() in self._NON_SIGNED_TECHNICAL_TYPES:
+            return result
+        if (
+            pdf_metadata is not None
+            and str(pdf_metadata.get("has_digital_signature") or "") != "1"
+            and int(file_size or 0) >= 15 * 1024 * 1024
         ):
             return result
         eng = pdf_engine or create_pdf_engine()
@@ -757,6 +783,8 @@ class ExtractionService:
             result,
             pdf_engine=pdf_engine,
             locked_set=locked_set,
+            pdf_metadata=doc.pdf_metadata,
+            file_size=doc.file_size,
         )
         result = self._apply_v122_postprocessing(
             Path(doc.file_path),
@@ -785,7 +813,7 @@ class ExtractionService:
         doc.pdf_metadata[META_EXTRACTED_SHA256_KEY] = doc.sha256
         doc.pdf_metadata[META_PIPELINE_VERSION_KEY] = EXTRACTION_PIPELINE_VERSION
         doc.pdf_metadata["_extracted_ocr_pages_count"] = str(doc.ocr_pages_count)
-        if enable_header_ocr:
+        if enable_header_ocr or "TIER1_NON_ADMIN_NATIVE" in (extra_review_reasons or ()):
             doc.pdf_metadata[META_EXTRACTED_WITH_HEADER_OCR_KEY] = "1"
         elif META_EXTRACTED_WITH_HEADER_OCR_KEY not in doc.pdf_metadata:
             doc.pdf_metadata[META_EXTRACTED_WITH_HEADER_OCR_KEY] = "0"
@@ -934,13 +962,26 @@ class ExtractionService:
             page_count,
             pages=existing_pages,
         )
+        bytes_per_page = int(doc.file_size or 0) // max(1, page_count)
+        p1_max_pt = max(
+            (
+                max(float(p.page_width or 0.0), float(p.page_height or 0.0))
+                for p in existing_pages
+                if p.page_number == 1
+            ),
+            default=0.0,
+        )
+        is_heavy_cad_sheet = (bytes_per_page >= 15 * 1024 * 1024) or (p1_max_pt > 1250.0)
         auto_full_page_hint = is_contract_or_minutes_doc(
             doc.doc_type,
             doc.file_name,
             include_non_admin=False,
             review_status=doc.review_status,
         ) or is_technical_dossier_doc(doc.doc_type, doc.file_name)
-        use_full_page_stage1 = bool(high_dpi_full_page or (page_count > 1 and auto_full_page_hint))
+        use_full_page_stage1 = bool(
+            high_dpi_full_page
+            or (page_count > 1 and auto_full_page_hint and not is_heavy_cad_sheet)
+        )
         if use_full_page_stage1:
             jpeg_bytes = build_full_page1_high_dpi_jpeg(
                 pdf_engine,
@@ -1015,6 +1056,7 @@ class ExtractionService:
         proxy_rem = getattr(proxy_client, "last_daily_remaining", None)
         allow_stage2 = (
             not use_full_page_stage1
+            and not is_heavy_cad_sheet
             and bool(getattr(ai_config, "stage2_header_zoom_enabled", True))
             and not (str(actual_provider).startswith("proxy") and proxy_rem is not None and proxy_rem <= 3)
             and not (
@@ -1172,6 +1214,8 @@ class ExtractionService:
             result,
             pdf_engine=pdf_engine,
             locked_set=locked_set,
+            pdf_metadata=doc.pdf_metadata,
+            file_size=doc.file_size,
         )
         result = self._apply_v122_postprocessing(
             file_path,
@@ -1513,11 +1557,12 @@ class ExtractionService:
             ):
                 return self._build_cached_result_from_doc(doc), run
             p1_bgr = page1_bgr_sink[1][1] if 1 in page1_bgr_sink else None
+            is_tier1_non_admin_native = "TIER1_NON_ADMIN_NATIVE" in extra_review_reasons
             try:
                 result = self.extract_document(
                     document_id,
                     precomputed_boundary=boundary,
-                    enable_header_ocr=True,
+                    enable_header_ocr=not is_tier1_non_admin_native,
                     ocr_config=cfg,
                     pdf_engine=shared_pdf,
                     ocr_engine=shared_ocr,

@@ -304,6 +304,13 @@ class HeaderOcrAnalyzer:
         annot_info: dict[str, object] | None = None,
     ) -> tuple[bool, list[str]]:
         """Decide whether targeted Page 1 header OCR is required beyond existing text/OCR."""
+        # Skip Header OCR on non-text/CAD drawings and large-format engineering sheets (> A3)
+        if initial_result.review_status == ReviewStatus.SKIPPED_NON_TEXT:
+            return False, []
+        if str(initial_result.doc_type or "").strip().lower() == "bản vẽ":
+            return False, []
+        if max(float(page1.page_width or 0.0), float(page1.page_height or 0.0)) > 1250.0:
+            return False, []
         reasons: list[str] = []
         dn = initial_result.field_traces.get("doc_number")
         dt = initial_result.field_traces.get("issue_date")

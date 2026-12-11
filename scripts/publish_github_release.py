@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.30.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v1.4.31.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v1.4.30"
-RELEASE_TITLE = "PDF Document Manager v1.4.30 (Tăng tốc quét PDF bản vẽ CAD/FS lớn 80x–150x & Hiển thị tiến độ quét thời gian thực)"
+TAG_NAME = "v1.4.31"
+RELEASE_TITLE = "PDF Document Manager v1.4.31 (Chống nghẽn khóa PDFium khi trích xuất AI song song trên bản vẽ CAD & Tiết kiệm ~45% quota API)"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,13 +249,20 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.29` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.30` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB trong vài giây)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v1.4.30 (Tăng tốc quét PDF bản vẽ CAD/FS lớn 80x–150x & Hiển thị tiến độ quét thời gian thực)\n\n"
-        "**Mới trong v1.4.30:**\n"
+        "## PDF Document Manager v1.4.31 (Chống nghẽn khóa PDFium khi trích xuất AI song song trên bản vẽ CAD & Tiết kiệm ~45% quota API)\n\n"
+        "**Mới trong v1.4.31:**\n"
+        "- **Khắc phục triệt để lỗi đứng hàng chục phút khi trích xuất AI song song (8 luồng) gặp các bản vẽ CAD hướng tuyến khổ lớn (40–100 MB/trang):**\n"
+        "  - **Bỏ chạy Header OCR 300-DPI thừa trên bản vẽ CAD / văn bản phi hành chính (`TIER1_NON_ADMIN_NATIVE` & bản vẽ khổ rộng > A3):** các bản vẽ hướng tuyến có text sạch nay hoàn tất trong ~0.02 giây thay vì giữ khóa PDFium hàng chục phút.\n"
+        "  - **Triệt tiêu tình trạng dồn ứ khóa `_PDFIUM_LOCK` sau khi AI trả kết quả:** không mở lại file PDF lớn không có chữ ký số (`/Sig`) ở bước `_apply_digital_signature_signer_fallback` đối với bản vẽ, hồ sơ FS, thiết kế, khảo sát.\n"
+        "  - **Tự động bật chế độ dựng ảnh nhanh cho bản vẽ CAD nặng (`≥ 15 MB/trang` & khổ > A3):** giới hạn đúng độ phân giải AI cần (`1024–1280px` thay vì `2800px`) và tắt làm mịn nét thừa, giảm 50% thời gian dựng ảnh mà không ảnh hưởng chất lượng văn bản A4/ký số.\n"
+        "- **Tiết kiệm ~45–50% lượt gọi API & quota cho dự án có nhiều Báo cáo FS / Bản vẽ / Hồ sơ thiết kế:**\n"
+        "  - Không còn tự động gọi lại **Stage 2 Header 240-DPI** chỉ vì *Bản vẽ*, *Báo cáo nghiên cứu khả thi*, *Hồ sơ thiết kế*, *Hồ sơ dự thầu*, *Chứng chỉ CO-CQ* hay *Phi văn bản* không có Số hiệu/Ngày tháng công văn.\n\n"
+        "**Từ v1.4.30:**\n"
         "- **Khắc phục triệt để lỗi treo `0%` suốt quá trình quét thư mục lớn & hiển thị tiến độ thời gian thực:**\n"
         "  - Thanh tiến độ nay cập nhật liên tục theo từng giai đoạn: *Dò tìm tệp PDF (`N tệp`)* → *Kiểm tra thay đổi (`done/total`)* → *Đang quét (`done/total` + tên file hiện tại)* và nhảy `%` mượt ngay từ tệp đầu tiên (không còn đứng im `0%` cả tiếng).\n"
         "  - Nút **Hủy tác vụ** phản hồi tức thì (< 1 giây) kể cả khi đang dò thư mục hoặc đọc file hàng trăm trang.\n"

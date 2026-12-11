@@ -224,6 +224,26 @@ def overlaps_header_field_lines(
     return False
 
 
+_NON_LETTER_STAGE2_SKIP_TYPES: frozenset[str] = frozenset(
+    {
+        "bản vẽ",
+        "hồ sơ thiết kế",
+        "báo cáo nghiên cứu khả thi",
+        "báo cáo nghiên cứu tiền khả thi",
+        "báo cáo khảo sát",
+        "chỉ dẫn kỹ thuật",
+        "dự toán",
+        "dự toán / bảng giá",
+        "bảng tiến độ",
+        "chứng chỉ / co-cq",
+        "chứng chỉ",
+        "phi văn bản",
+        "hồ sơ dự thầu",
+        "hồ sơ mời thầu",
+    }
+)
+
+
 def evaluate_stage1_needs_header_zoom(result: Any) -> tuple[bool, tuple[str, ...]]:
     """Return `(should_escalate, reasons)` deciding if Stage 1 needs Stage 2 240-DPI Header Zoom (A9/D2)."""
     rev = getattr(result, "review_status", None)
@@ -235,6 +255,10 @@ def evaluate_stage1_needs_header_zoom(result: Any) -> tuple[bool, tuple[str, ...
     dt = getattr(result, "issue_date", None)
     iss = getattr(result, "issuer_name", None)
     dtype = getattr(result, "doc_type", None)
+
+    dtype_low = str(dtype or "").strip().lower()
+    if dtype_low in _NON_LETTER_STAGE2_SKIP_TYPES:
+        return False, ()
 
     has_admin_cues = bool(iss or dtype or dn)
     if not has_admin_cues:

@@ -895,20 +895,45 @@ class Pypdfium2Engine:
             bitmap = None
             try:
                 doc = _open_pdf_document(file_path)
-                self._validate_page_number(page_number, len(doc))
-                try:
-                    doc.init_forms()
-                except Exception:
-                    pass
+                page_count = max(1, len(doc))
+                self._validate_page_number(page_number, page_count)
                 page = doc.get_page(page_number - 1)
                 page_w_pt = float(page.get_width())
                 page_h_pt = float(page.get_height())
-                scale = _compute_clamped_scale(page_w_pt, page_h_pt, dpi, max_dimension)
-                bitmap = page.render(
-                    scale=scale,
-                    may_draw_forms=True,
-                    draw_annots=True,
+                try:
+                    fsize = os.path.getsize(to_windows_long_path(file_path))
+                except OSError:
+                    fsize = 0
+                is_heavy_cad_page = (
+                    (fsize // page_count) >= 15 * 1024 * 1024
+                    and max(page_w_pt, page_h_pt) > _LARGE_PAGE_PT_THRESHOLD
                 )
+                eff_cap = (
+                    min(int(max_dimension), 1280)
+                    if (is_heavy_cad_page and max_dimension and max_dimension > 0)
+                    else max_dimension
+                )
+                if not is_heavy_cad_page:
+                    try:
+                        doc.init_forms()
+                    except Exception:
+                        pass
+                scale = _compute_clamped_scale(page_w_pt, page_h_pt, dpi, eff_cap)
+                if is_heavy_cad_page:
+                    bitmap = page.render(
+                        scale=scale,
+                        may_draw_forms=False,
+                        draw_annots=False,
+                        no_smoothpath=True,
+                        no_smoothtext=True,
+                        no_smoothimage=True,
+                    )
+                else:
+                    bitmap = page.render(
+                        scale=scale,
+                        may_draw_forms=True,
+                        draw_annots=True,
+                    )
                 arr = bitmap.to_numpy()
                 if arr.ndim == 2:
                     bgr = np.stack([arr, arr, arr], axis=-1).copy()
@@ -951,20 +976,45 @@ class Pypdfium2Engine:
             bitmap = None
             try:
                 doc = _open_pdf_document(file_path)
-                self._validate_page_number(page_number, len(doc))
-                try:
-                    doc.init_forms()
-                except Exception:
-                    pass
+                page_count = max(1, len(doc))
+                self._validate_page_number(page_number, page_count)
                 page = doc.get_page(page_number - 1)
                 page_w_pt = float(page.get_width())
                 page_h_pt = float(page.get_height())
-                scale = _compute_clamped_scale(page_w_pt, page_h_pt, dpi, max_dimension)
-                bitmap = page.render(
-                    scale=scale,
-                    may_draw_forms=True,
-                    draw_annots=True,
+                try:
+                    fsize = os.path.getsize(to_windows_long_path(file_path))
+                except OSError:
+                    fsize = 0
+                is_heavy_cad_page = (
+                    (fsize // page_count) >= 15 * 1024 * 1024
+                    and max(page_w_pt, page_h_pt) > _LARGE_PAGE_PT_THRESHOLD
                 )
+                eff_cap = (
+                    min(int(max_dimension), 1280)
+                    if (is_heavy_cad_page and max_dimension and max_dimension > 0)
+                    else max_dimension
+                )
+                if not is_heavy_cad_page:
+                    try:
+                        doc.init_forms()
+                    except Exception:
+                        pass
+                scale = _compute_clamped_scale(page_w_pt, page_h_pt, dpi, eff_cap)
+                if is_heavy_cad_page:
+                    bitmap = page.render(
+                        scale=scale,
+                        may_draw_forms=False,
+                        draw_annots=False,
+                        no_smoothpath=True,
+                        no_smoothtext=True,
+                        no_smoothimage=True,
+                    )
+                else:
+                    bitmap = page.render(
+                        scale=scale,
+                        may_draw_forms=True,
+                        draw_annots=True,
+                    )
                 pil_image = bitmap.to_pil()
                 buffer = io.BytesIO()
                 try:

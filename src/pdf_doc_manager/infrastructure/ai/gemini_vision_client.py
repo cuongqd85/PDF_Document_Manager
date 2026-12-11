@@ -721,10 +721,23 @@ class _ModelsNamespace:
         return self._client.list_models(timeout_seconds=timeout_seconds)
 
 
-def _render_page_bgr(pdf_engine: IPdfEngine, file_path: Path, page_number: int, dpi: int) -> Any:
+def _render_page_bgr(
+    pdf_engine: IPdfEngine,
+    file_path: Path,
+    page_number: int,
+    dpi: int,
+    *,
+    max_dimension: int | None = None,
+) -> Any:
     render_bgr = getattr(pdf_engine, "render_page_bgr", None)
     if callable(render_bgr):
-        bgr = render_bgr(file_path, page_number, dpi=dpi)
+        if max_dimension is not None and max_dimension > 0:
+            try:
+                bgr = render_bgr(file_path, page_number, dpi=dpi, max_dimension=int(max_dimension))
+            except TypeError:
+                bgr = render_bgr(file_path, page_number, dpi=dpi)
+        else:
+            bgr = render_bgr(file_path, page_number, dpi=dpi)
         if bgr is not None:
             return bgr
     from pdf_doc_manager.infrastructure.ocr.pil_image_ops import decode_bgr

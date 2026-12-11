@@ -113,7 +113,13 @@ def build_optimized_scan_jpeg(
     """Render Stage 1 optimized JPEG: single clean page for 1-page docs, composite for multi-page."""
     safe_pages = max(1, int(page_count or 1))
     if safe_pages == 1:
-        p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
+        p1_bgr = _render_page_bgr(
+            pdf_engine,
+            file_path,
+            1,
+            dpi=dpi,
+            max_dimension=max(int(max_width_px or 1024), 1024),
+        )
         trimmed = _auto_trim_scan_margins(p1_bgr)
         enhanced = _enhance_red_stamp_readability(trimmed)
         return encode_bounded_jpeg(
@@ -194,7 +200,13 @@ def build_full_page1_high_dpi_jpeg(
     When `include_last_page_footer=True` and `page_count >= 2` (e.g. bilingual CN-VN red-header letters
     whose official date sits below the seal on the last page), appends the bottom 32% of the last page.
     """
-    p1_bgr = _render_page_bgr(pdf_engine, file_path, 1, dpi=dpi)
+    p1_bgr = _render_page_bgr(
+        pdf_engine,
+        file_path,
+        1,
+        dpi=dpi,
+        max_dimension=max(int(max_width_px or 1360), 1360),
+    )
     trimmed = _auto_trim_scan_margins(p1_bgr, pad_px=10)
     enhanced = _enhance_red_stamp_readability(trimmed)
     safe_pages = max(1, int(page_count or 1))
