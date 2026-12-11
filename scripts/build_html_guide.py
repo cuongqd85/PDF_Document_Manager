@@ -1,4 +1,4 @@
-"""Generate standalone self-contained docs/Huong_dan_su_dung.html (v1.3.0) with privacy-sanitized screenshots."""
+"""Generate standalone self-contained docs/Huong_dan_su_dung.html (v2.0.0) with download links & sanitized screenshots."""
 
 from __future__ import annotations
 
@@ -8,6 +8,14 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SS_DIR = REPO_ROOT / "docs" / "screenshots"
 OUT_HTML = REPO_ROOT / "docs" / "Huong_dan_su_dung.html"
+
+RELEASE_TAG = "v2.0.0"
+RELEASE_PAGE_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/tag/{RELEASE_TAG}"
+SETUP_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/download/{RELEASE_TAG}/PDF_Document_Manager_{RELEASE_TAG}_Setup.exe"
+PORTABLE_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/download/{RELEASE_TAG}/PDF_Document_Manager_{RELEASE_TAG}_Portable.zip"
+PATCH_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/download/{RELEASE_TAG}/PDF_Document_Manager_{RELEASE_TAG}_AppPatch.zip"
+SOURCE_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/download/{RELEASE_TAG}/PDF_Document_Manager_{RELEASE_TAG}_Source.zip"
+SHA_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/download/{RELEASE_TAG}/SHA256SUMS_{RELEASE_TAG}.txt"
 
 
 def _b64_png(filename: str) -> str:
@@ -27,7 +35,7 @@ def main() -> int:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Hướng dẫn sử dụng — PDF Document Manager v1.3.0</title>
+<title>Giới thiệu &amp; Hướng dẫn sử dụng — PDF Document Manager v2.0.0</title>
 <style>
   :root {{
     --navy: #1B3A5C;
@@ -57,7 +65,7 @@ def main() -> int:
     min-height: 100vh;
   }}
   aside.sidebar {{
-    width: 280px;
+    width: 285px;
     background: var(--navy-dark);
     color: #E2E8F0;
     position: fixed;
@@ -89,7 +97,7 @@ def main() -> int:
     text-decoration: none;
     padding: 9px 12px;
     border-radius: 8px;
-    font-size: 0.92rem;
+    font-size: 0.91rem;
     font-weight: 500;
     transition: background 0.15s, color 0.15s;
   }}
@@ -105,10 +113,10 @@ def main() -> int:
     color: #94A3B8;
   }}
   main.content {{
-    margin-left: 280px;
+    margin-left: 285px;
     flex: 1;
     padding: 32px 42px 64px;
-    max-width: 1140px;
+    max-width: 1160px;
   }}
   .hero {{
     background: linear-gradient(135deg, var(--navy) 0%, #0F4C75 100%);
@@ -119,7 +127,32 @@ def main() -> int:
     box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
   }}
   .hero h1 {{ margin: 0 0 8px; font-size: 1.85rem; }}
-  .hero p {{ margin: 0 0 14px; color: #E2E8F0; font-size: 1rem; }}
+  .hero p {{ margin: 0 0 16px; color: #E2E8F0; font-size: 1rem; }}
+  .hero-actions {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
+  }}
+  .btn {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 16px;
+    border-radius: 9px;
+    font-weight: 700;
+    font-size: 0.92rem;
+    text-decoration: none;
+    transition: transform 0.12s, opacity 0.12s;
+  }}
+  .btn:hover {{ transform: translateY(-1px); opacity: 0.95; }}
+  .btn-primary {{ background: #22C55E; color: #052E16; }}
+  .btn-secondary {{ background: #38BDF8; color: #082F49; }}
+  .btn-outline {{
+    background: rgba(255,255,255,0.14);
+    color: #FFFFFF;
+    border: 1px solid rgba(255,255,255,0.3);
+  }}
   .badges {{ display: flex; flex-wrap: wrap; gap: 8px; }}
   .badge {{
     display: inline-block;
@@ -152,6 +185,40 @@ def main() -> int:
     gap: 14px;
     margin: 14px 0;
   }}
+  .dl-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 14px;
+    margin: 14px 0;
+  }}
+  .dl-card {{
+    background: #F8FAFC;
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+  }}
+  .dl-card.featured {{
+    border-color: #22C55E;
+    background: #F0FDF4;
+  }}
+  .dl-card h4 {{ margin: 0 0 4px; color: var(--navy); font-size: 1.02rem; }}
+  .dl-meta {{ font-size: 0.84rem; color: var(--muted); }}
+  .dl-link {{
+    display: inline-block;
+    text-align: center;
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: var(--navy);
+    color: #FFFFFF;
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 0.88rem;
+  }}
+  .dl-card.featured .dl-link {{ background: #16A34A; }}
   .feat-card {{
     background: #F8FAFC;
     border: 1px solid var(--border);
@@ -274,124 +341,207 @@ def main() -> int:
 <body>
   <aside class="sidebar">
     <div class="brand">PDF Document Manager</div>
-    <div class="brand-sub">Phiên bản v1.3.0 • Smart Filing &amp; Deferred AI</div>
+    <div class="brand-sub">Phiên bản v2.0.0 • Ban QLDA &amp; AI Vision</div>
     <ul class="nav-list">
-      <li><a href="#tong-quan" class="active">1. Tổng quan nâng cấp v1.3.0</a></li>
-      <li><a href="#cay-thu-muc">2. Cây Thư mục Chuẩn 9 nhánh &amp; Undo Move</a></li>
-      <li><a href="#hang-doi-ai">3. Hàng đợi Chờ AI khi mất mạng</a></li>
-      <li><a href="#quet-giam-sat">4. Quét &amp; Giám sát tự động</a></li>
-      <li><a href="#ra-soat-pdf">5. Review 3 cột &amp; Chuỗi liên kết VB</a></li>
-      <li><a href="#cai-dat-multikey">6. Cài đặt AI, Multi-Key &amp; Auto-Update</a></li>
-      <li><a href="#sao-luu-sha256">7. Sao lưu WAL &amp; Bảo mật dữ liệu</a></li>
+      <li><a href="#tai-xuong" class="active">1. Tải xuống PDF Document Manager v2.0.0</a></li>
+      <li><a href="#tong-quan">2. Điểm mới nổi bật bản v2.0.0</a></li>
+      <li><a href="#bat-dau-nhanh">3. Cài đặt, Đồng bộ &amp; Tự khởi động</a></li>
+      <li><a href="#dat-ten-chuan">4. Quy tắc Đặt tên chuẩn &amp; Chuột phải</a></li>
+      <li><a href="#cay-thu-muc">5. Cây Thư mục Chuẩn 9 nhánh &amp; Undo</a></li>
+      <li><a href="#hang-doi-ai">6. Quét CAD/FS siêu tốc &amp; Hàng đợi AI</a></li>
+      <li><a href="#ra-soat-pdf">7. Review, Duyệt hàng loạt &amp; Gửi AI</a></li>
+      <li><a href="#cai-dat-multikey">8. Cài đặt AI Key, Sao lưu &amp; Bảo mật</a></li>
     </ul>
     <div class="sidebar-footer">
       Tài liệu đóng gói độc lập (Self-Contained HTML).<br>
-      Toàn bộ minh họa sử dụng dữ liệu mẫu giả lập.<br>
-      Bấm vào bất kỳ hình ảnh nào để phóng to.
+      Copyright © 2026 Nguyễn Hoàng Cường.<br>
+      Bấm vào hình ảnh bất kỳ để phóng to.
     </div>
   </aside>
 
   <main class="content">
     <div class="hero">
-      <h1>Hướng dẫn sử dụng PDF Document Manager v1.3.0</h1>
-      <p>Phần mềm Windows Desktop Tiếng Việt chuyên dụng cho <strong>Ban Quản lý dự án hạ tầng xây dựng</strong> — nổi bật với <strong>Kiến trúc Cây 9 Thư mục Dự án Chuẩn &amp; Tự động Phân loại có Hoàn tác (Undo Move)</strong>, <strong>Hàng đợi Chờ AI khi mất mạng &amp; Tự động xử lý bù khi có mạng</strong>, <strong>Cô lập đa Dự án &amp; Thông báo riêng từng Dự án</strong> và <strong>Cập nhật tự động an toàn 100% dữ liệu</strong>.</p>
+      <h1>PDF Document Manager v2.0.0</h1>
+      <p>Phần mềm Windows chuyên dụng cho <strong>Ban Quản lý dự án hạ tầng xây dựng</strong> — Quét hồ sơ &amp; bản vẽ CAD siêu tốc, Trích xuất AI Vision đa nhà cung cấp (hỗ trợ cả văn bản song ngữ Trung–Việt), Chuẩn hóa tên file thông minh, Menu chuột phải Windows Explorer và Xuất Excel kèm link PDF gốc.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="{SETUP_URL}" target="_blank" rel="noopener">⬇ Tải Bộ cài Setup.exe (80.58 MB)</a>
+        <a class="btn btn-secondary" href="{PORTABLE_URL}" target="_blank" rel="noopener">📦 Tải bản Portable.zip (110.73 MB)</a>
+        <a class="btn btn-outline" href="{PATCH_URL}" target="_blank" rel="noopener">⚡ Tải bản vá AppPatch (20.78 MB)</a>
+        <a class="btn btn-outline" href="{RELEASE_PAGE_URL}" target="_blank" rel="noopener">🔗 Trang GitHub Release v2.0.0</a>
+      </div>
       <div class="badges">
-        <span class="badge">v1.3.0 Smart Filing &amp; Deferred AI</span>
-        <span class="badge">9 Thư mục Dự án Chuẩn + Undo Move</span>
-        <span class="badge">Offline AI Deferred Queue (30s Recovery)</span>
-        <span class="badge">Dynamic Model Router (Gemini 3.8 / 4)</span>
-        <span class="badge">Safe GitHub Updater &amp; Pre-Migration Backup</span>
+        <span class="badge">v2.0.0 Chính thức</span>
+        <span class="badge">Windows 10 / 11 64-bit</span>
+        <span class="badge">Quét CAD/FS 1 lượt siêu tốc</span>
+        <span class="badge">AI Vision Song ngữ Trung–Việt</span>
+        <span class="badge">Menu chuột phải Explorer</span>
+        <span class="badge">100% Read-Only &amp; Bảo mật DPAPI</span>
       </div>
     </div>
 
-    <section id="tong-quan">
-      <h2>1. Tổng quan nâng cấp v1.3.0</h2>
-      <p><strong>PDF Document Manager v1.3.0</strong> giải quyết trọn vẹn 2 bài toán thực chiến lớn nhất khi vận hành kho hồ sơ dự án xây dựng (ví dụ mẫu: <em>Ban QLDA Hạ tầng Giao thông Mẫu</em>, <em>Dự án Cầu Sông Hồng</em>, <em>Gói thầu XL-01</em>, <em>Công ty CP Xây dựng An Bình</em>):</p>
-      <div class="grid-2">
-        <div class="feat-card">
-          <strong>🗂️ Khởi tạo 9 Thư mục Dự án Chuẩn &amp; Tự động Phân loại</strong>
-          1 chạm tạo bộ 9 thư mục chuẩn hạ tầng (<code>00_Inbox_Cho_phan_loai</code> → <code>08_Van_ban_Den_Di_Chung</code>), hỗ trợ quy tắc định tuyến chỉnh sửa được, thanh trượt <strong>Ngưỡng tin cậy</strong> (mặc định <code>0.80</code>) và lịch sử <strong>Hoàn tác (Undo Move)</strong> 1 chạm.
+    <section id="tai-xuong">
+      <h2>1. Tải xuống PDF Document Manager v2.0.0</h2>
+      <p>Chọn gói phù hợp với nhu cầu sử dụng của bạn (không cần cài đặt Python hay Tesseract rời — mọi thành phần offline đã được đóng gói sẵn):</p>
+      <div class="dl-grid">
+        <div class="dl-card featured">
+          <div>
+            <h4>💻 Bộ cài Windows (Setup.exe)</h4>
+            <div class="dl-meta">Dung lượng: <strong>80.58 MB</strong> • Khuyên dùng cho máy làm việc cố định. Cài đặt 1 chạm không cần quyền Admin, hỗ trợ tự khởi động cùng Windows &amp; menu chuột phải Explorer.</div>
+          </div>
+          <a class="dl-link" href="{SETUP_URL}" target="_blank" rel="noopener">⬇ Tải Setup v2.0.0 (.exe)</a>
         </div>
-        <div class="feat-card">
-          <strong>⏳ Hàng đợi Chờ AI khi mất mạng (Ưu tiên độ chính xác AI)</strong>
-          Khi mất mạng hoặc lỗi API, văn bản mới được lập chỉ mục nhẹ vào SQLite (<code>PENDING_AI</code>) và <strong>tạm hoãn đổi tên / xếp thư mục</strong> để tránh đặt tên sai từ OCR dự phòng. Khi có mạng trở lại, bộ giám sát nền (30s) tự chạy bù AI, cập nhật liên kết, đổi tên, xếp thư mục và báo khay hệ thống theo từng dự án.
+        <div class="dl-card">
+          <div>
+            <h4>📦 Bản Portable (.zip)</h4>
+            <div class="dl-meta">Dung lượng: <strong>110.73 MB</strong> • Giải nén là chạy ngay, mang theo USB hoặc thư mục làm việc. Hỗ trợ gắn menu chuột phải &amp; tự khởi động không cần Admin.</div>
+          </div>
+          <a class="dl-link" href="{PORTABLE_URL}" target="_blank" rel="noopener">⬇ Tải Portable v2.0.0 (.zip)</a>
         </div>
-        <div class="feat-card">
-          <strong>📂 Cô lập đa Dự án &amp; Trung tâm Thông báo riêng</strong>
-          Gán Tên / Mã dự án và 3 công tắc thông báo độc lập cho từng thư mục; thông báo System Tray &amp; ngăn kéo nhóm riêng theo dự án (VD: <code>[Dự án Cầu Sông Hồng] +3 văn bản mới (1 Hỏa tốc, 1 sắp đến hạn)</code>).
-        </div>
-        <div class="feat-card">
-          <strong>🔄 Cập nhật GitHub 1 chạm &amp; Sao lưu trước Migration</strong>
-          Tự sao lưu WAL-safe vào <code>portable_data/backups/</code> trước mọi migration (<code>009</code>, <code>010</code>...) và giữ 5 bản gần nhất; tự cập nhật bản Portable mà tuyệt đối không chạm tới <code>portable_data/</code>.
+        <div class="dl-card">
+          <div>
+            <h4>⚡ Bản vá nhanh Delta (AppPatch.zip)</h4>
+            <div class="dl-meta">Dung lượng: <strong>20.78 MB</strong> • Dành cho người dùng đang chạy <code>v1.4.19+</code> (hoặc bấm <em>Kiểm tra cập nhật</em> ngay trong app để tự nâng cấp giữ nguyên dữ liệu).</div>
+          </div>
+          <a class="dl-link" href="{PATCH_URL}" target="_blank" rel="noopener">⬇ Tải AppPatch v2.0.0 (.zip)</a>
         </div>
       </div>
+      <p class="dl-meta">
+        Liên kết bổ sung: <a href="{RELEASE_PAGE_URL}" target="_blank" rel="noopener">Trang phát hành GitHub v2.0.0</a> •
+        <a href="{SOURCE_URL}" target="_blank" rel="noopener">Mã nguồn Source.zip (2.88 MB)</a> •
+        <a href="{SHA_URL}" target="_blank" rel="noopener">Bảng kiểm toàn vẹn SHA256SUMS_v2.0.0.txt</a>
+      </p>
+    </section>
+
+    <section id="tong-quan">
+      <h2>2. Điểm mới nổi bật trong phiên bản v2.0.0</h2>
+      <div class="grid-2">
+        <div class="feat-card">
+          <strong>⚡ Quét CAD / FS siêu tốc &amp; Chống nghẽn khóa</strong>
+          Đọc PDF 1 lượt duy nhất, chặn treo bản vẽ vector khổ lớn (&gt;30 phút → vài giây), hiển thị tiến độ thời gian thực mượt từ <code>1%</code> đến <code>100%</code>. Trích xuất AI 8 luồng không nghẽn khóa PDFium và tự bỏ qua bước OCR/Stage 2 thừa cho Bản vẽ &amp; Hồ sơ kỹ thuật để <strong>tiết kiệm ~45% quota API</strong>.
+        </div>
+        <div class="feat-card">
+          <strong>🌏 AI Vision Song ngữ Trung – Việt (LCHNHP)</strong>
+          Tự động đọc nhãn <code>Số văn bản:</code> (<code>068/2026/SIYUANLAOHEHAIYAN</code>...), lấy ngày ban hành ở <strong>chân trang cuối dưới con dấu đỏ</strong> khi Trang 1 không có ngày, viết gọn tên đơn vị (<code>V4</code>, <code>V2</code>, <code>CT3</code>, <code>Cuc3</code>) và ưu tiên trích xuất tiếng Việt.
+        </div>
+        <div class="feat-card">
+          <strong>🖱️ Menu chuột phải Explorer &amp; Đổi tên tức thì</strong>
+          Chọn 1 hoặc nhiều file PDF / thư mục trong Windows Explorer → chuột phải → <em>PDF Document Manager — Trích xuất lại &amp; Đề xuất đổi tên...</em>. Tự lọc bỏ file đã chuẩn, đề xuất tên ngay và có <strong>Hoàn tác</strong> an toàn.
+        </div>
+        <div class="feat-card">
+          <strong>🚀 Tự khởi động &amp; Đồng bộ dữ liệu Portable ↔ Setup</strong>
+          Ô tích 1 chạm <em>Tự khởi động cùng Windows (chạy ngầm dưới khay hệ thống)</em>, thu nhỏ im lặng không popup thừa, và dùng chung dữ liệu <code>%LOCALAPPDATA%\\PDF_Document_Manager</code> giữa bản Portable &amp; bản cài <code>Setup.exe</code>.
+        </div>
+      </div>
+    </section>
+
+    <section id="bat-dau-nhanh">
+      <h2>3. Cài đặt, Đồng bộ dữ liệu &amp; Tự khởi động cùng Windows</h2>
+      <ol class="steps">
+        <li><strong>Cài đặt hoặc Giải nén:</strong> Chạy <code>PDF_Document_Manager_v2.0.0_Setup.exe</code> (Next → Finish, không cần Admin) hoặc giải nén <code>PDF_Document_Manager_v2.0.0_Portable.zip</code> và mở <code>PDFDocumentManager.exe</code>.</li>
+        <li><strong>Đồng bộ dữ liệu giữa Portable và bản Setup .exe:</strong> Nếu bạn chuyển từ Portable sang bản cài Setup (hoặc dùng song song cả 2 trên cùng máy), mở <strong>CÀI ĐẶT → Nơi lưu dữ liệu</strong>, tích <code>Lưu dữ liệu tại AppData (%LOCALAPPDATA%\\PDF_Document_Manager)</code> và bấm <strong>Áp dụng &amp; Di chuyển dữ liệu</strong> — toàn bộ API Key, CSDL và cấu hình sẽ dùng chung tức thì mà không phải nhập lại hay quét lại.</li>
+        <li><strong>Bật Tự khởi động &amp; Thu nhỏ im lặng:</strong> Trong <strong>CÀI ĐẶT</strong>, tích <code>☑ Tự khởi động cùng Windows (chạy ngầm dưới khay hệ thống)</code>. Khi bấm nút <code>X</code> đóng cửa sổ, ứng dụng âm thầm thu nhỏ xuống khay hệ thống và giải phóng RAM nền.</li>
+        <li><strong>Cập nhật phiên bản mới:</strong> Vào tab <strong>GIỚI THIỆU / BẢN QUYỀN</strong> → bấm <strong>Kiểm tra cập nhật</strong> để app tự tải gói vá nhẹ <code>AppPatch.zip</code> (~20 MB) và giữ nguyên 100% dữ liệu.</li>
+      </ol>
+    </section>
+
+    <section id="dat-ten-chuan">
+      <h2>4. Quy tắc Đặt tên chuẩn &amp; Menu chuột phải Explorer</h2>
+      <p>Phần mềm sử dụng khoảng trắng trong phần trích yếu để dễ đọc và tìm kiếm tức thì trên Windows Explorer, tự viết tắt chức danh/cơ quan/thuật ngữ (<code>TT BXD</code>, <code>CT UBND</code>, <code>CQLXD</code>, <code>GPMB</code>, <code>TKBVTC</code>, <code>BCNCKT</code>...) và chống cắt lửng tên riêng:</p>
+      <table>
+        <thead>
+          <tr>
+            <th>Nhóm hồ sơ</th>
+            <th>Quy tắc tên file chuẩn</th>
+            <th>Ví dụ thực tế</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Văn bản hành chính &amp; Thẩm định</strong></td>
+            <td><code>YYMMDD_[Loại]_[Số]-[Cơ quan]_[Trích yếu]</code> (luôn giữ ngày)</td>
+            <td><code>240426_43-BCTD-CQLXD_Tham dinh Bao cao nghien cuu kha thi Du an.pdf</code><br><code>261116_677-TB-BXD_Ket luan cua TT BXD Le Hong Vinh tai buoi kiem tra.pdf</code></td>
+          </tr>
+          <tr>
+            <td><strong>Công văn Trung–Việt (LCHNHP)</strong></td>
+            <td><code>YYMMDD_CV_[Số]-[Viện/CT/Cục]_[Trích yếu]</code></td>
+            <td><code>260315_CV_068-V4_Cung cap ket qua so bo lua chon vi tri mo vat lieu va bai do thai.pdf</code></td>
+          </tr>
+          <tr>
+            <td><strong>Hồ sơ Thiết kế &amp; Khảo sát</strong></td>
+            <td><code>HSTKKT</code> / <code>TKBVTC</code> / <code>TKCS</code> / <code>BCKS</code> + <code>QI</code>/<code>QII-1</code> (bỏ ngày &amp; <code>KhongSo</code>)</td>
+            <td><code>HSTKKT_QII-1_Cau vuot song.pdf</code><br><code>BCKS_Dia chat cong trinh cau Cam Ly.pdf</code></td>
+          </tr>
+          <tr>
+            <td><strong>Hợp đồng / PLHĐ / Biên bản</strong></td>
+            <td><code>HD</code> / <code>PLHD</code> + <code>Các bên</code>; Biên bản (<code>BBLV</code>/<code>BBNT</code>) giữ ngày</td>
+            <td><code>PLHD_1508_Ban-SongHong-MinhPhat_Dieu chinh noi dung Hop dong.pdf</code><br><code>260822_BBNT_Ban-TVGS-Alpha_Coc khoan nhoi tru T2.pdf</code></td>
+          </tr>
+        </tbody>
+      </table>
       <div class="callout ok">
-        <strong>Khởi chạy bản Portable:</strong> Giải nén gói phát hành và nhấp đúp <code>PDFDocumentManager.exe</code>. Mọi cơ sở dữ liệu, cấu hình và cache lưu độc lập trong thư mục <code>portable_data\\</code> (hoặc <code>%LOCALAPPDATA%\\PDF_Document_Manager</code>).
+        <strong>Đổi tên nhanh ngoài Windows Explorer:</strong> Chọn 1 hoặc nhiều tệp PDF (hoặc 1 thư mục) → bấm chuột phải → chọn <strong>PDF Document Manager — Trích xuất lại &amp; Đề xuất đổi tên...</strong>. Hộp thoại tự ẩn các tệp đã chuẩn, chạy đề xuất tên AI/OCR và cho phép xem trước PDF + Hoàn tác.
       </div>
     </section>
 
     <section id="cay-thu-muc">
-      <h2>2. Cây Thư mục Dự án Chuẩn (9 nhánh) &amp; Tự động Phân loại có Hoàn tác</h2>
-      <p>Mở tab <strong>ĐỔI TÊN &amp; LƯU TRỮ</strong> (hoặc mục <strong>Cây Thư mục &amp; Phân loại</strong> trong <strong>CÀI ĐẶT</strong>) và bấm <strong>Khởi tạo Hệ thống Thư mục Dự án Chuẩn...</strong>:</p>
+      <h2>5. Cây Thư mục Dự án Chuẩn (9 nhánh) &amp; Hoàn tác Undo Move</h2>
+      <p>Mở tab <strong>ĐỔI TÊN &amp; LƯU TRỮ</strong> và bấm <strong>Xếp thư mục Dự án thông minh</strong> để tổ chức toàn bộ hồ sơ theo 9 nhánh chuẩn hạ tầng:</p>
       <ol class="steps">
-        <li>Chọn nhanh một trong 3 bộ mẫu giả lập (<code>DA-CAU-SH</code> — Dự án Cầu Sông Hồng, <code>CT-BAC-NAM</code> — Dự án Cao tốc Bắc Nam Đoạn Mẫu, <code>KDT-MOI</code> — Dự án Hạ tầng Khu Đô thị Mới) hoặc nhập thông tin dự án của bạn gồm: <em>Mã dự án, Tên dự án, Từ khóa nhận diện, Tiền tố Hợp đồng / Gói thầu (VD: XL-01, TV-01)</em> và <em>Thư mục gốc Kho lưu trữ</em>.</li>
-        <li>Bấm <strong>🚀 Lưu Dự án &amp; Khởi tạo 9 Thư mục Chuẩn</strong> để tạo ngay 9 nhánh thư mục chuẩn hạ tầng:
-          <code>00_Inbox_Cho_phan_loai</code>, <code>01_Phap_ly_Chu_truong_Dau_tu</code>, <code>02_Thiet_ke_Du_toan_Tham_dinh</code>, <code>03_Dau_thau_Hop_dong</code>, <code>04_Giai_phong_Mat_bang_Tai_dinh_cu</code>, <code>05_Quan_ly_Chat_luong_Thi_cong</code>, <code>06_Tien_do_Bao_cao_Giao_ban</code>, <code>07_Thanh_quyet_toan_Giai_ngan</code>, <code>08_Van_ban_Den_Di_Chung</code>.</li>
-        <li>Chỉnh sửa trực tiếp quy tắc định tuyến theo Loại văn bản, Nhóm hồ sơ và Từ khóa ngay trong bảng quy tắc nếu cần.</li>
-        <li>Bật tùy chọn <strong>Tự động đổi tên &amp; xếp thư mục khi có file mới</strong> và điều chỉnh thanh trượt <strong>Ngưỡng tin cậy</strong> (mặc định <code>0.80</code>). Các tệp chưa đủ ngưỡng sẽ được xếp an toàn vào <code>00_Inbox_Cho_phan_loai</code>.</li>
-        <li>Bất kỳ lúc nào cần hoàn nguyên vị trí tệp, chọn dòng trong bảng <strong>Lịch sử Tự động Phân loại</strong> và bấm <strong>↩ Hoàn tác (Undo Move)</strong> — tệp và dữ liệu SQLite / FTS5 được khôi phục nguyên trạng.</li>
+        <li>Khởi tạo 9 thư mục chuẩn (<code>00_Inbox_Cho_phan_loai</code> → <code>08_Van_ban_Den_Di_Chung</code>) cho từng dự án.</li>
+        <li>Chỉnh sửa quy tắc phân loại hoặc điều chỉnh <strong>Ngưỡng tin cậy</strong> (mặc định <code>0.80</code>); tệp chưa đủ ngưỡng sẽ vào <code>00_Inbox_Cho_phan_loai</code> để kiểm tra.</li>
+        <li>Mọi thao tác đổi tên hoặc di chuyển vào kho đều ghi nhật ký theo lô — có thể bấm <strong>↶ Hoàn tác</strong> để khôi phục nguyên trạng.</li>
       </ol>
       <figure>
         <img src="{img4}" alt="Tab Đổi tên và Cây Thư mục Dự án 9 nhánh kèm Hoàn tác Undo Move">
-        <figcaption>Hình 1: Tab Đổi tên &amp; Lưu trữ v1.3.0 — Bảng điều khiển Cây Thư mục &amp; Tự động Phân loại (9 thư mục chuẩn, số lượng trực tiếp, ngưỡng tin cậy 0.80 và lịch sử Hoàn tác Undo Move).</figcaption>
+        <figcaption>Hình 1: Tab Đổi tên &amp; Lưu trữ — Quy tắc đặt tên gọn chuẩn Ban QLDA, xem trước tên đích và Cây Thư mục 9 nhánh có Hoàn tác.</figcaption>
       </figure>
     </section>
 
     <section id="hang-doi-ai">
-      <h2>3. Hàng đợi Chờ AI khi mất mạng &amp; Tự động phục hồi nền</h2>
-      <p>Để đảm bảo tên file chuẩn hóa và phân loại thư mục luôn đạt độ chính xác cao nhất từ Gemini AI, v1.3.0 bổ sung chính sách xử lý mất mạng trong tab <strong>CÀI ĐẶT</strong>:</p>
+      <h2>6. Quét bản vẽ CAD/FS siêu tốc &amp; Hàng đợi Chờ AI khi mất mạng</h2>
+      <p>Ứng dụng hỗ trợ quét thư mục cục bộ, <strong>Google Drive Desktop</strong> và ổ ảo <code>subst</code> với cơ chế đọc PDF 1 lượt siêu tốc, hiển thị tiến độ thời gian thực và <strong>Hàng đợi Chờ AI</strong>:</p>
       <ul>
-        <li><strong>Tùy chọn 1 (Mặc định — Khuyên dùng): Đưa vào Hàng đợi Chờ AI (<code>Chờ AI khi có mạng</code>)</strong> — File PDF mới được lập chỉ mục nhẹ vào SQLite với trạng thái <code>PENDING_AI</code>, <strong>tạm hoãn đổi tên và xếp thư mục</strong>, đồng thời xếp vào bảng <code>ai_pending_queue</code>.</li>
-        <li><strong>Tùy chọn 2: Chạy ngay bằng Offline OCR dự phòng</strong> — Dùng Windows OCR / Tesseract 5 ngay lập tức (nhãn <code>OCR_FALLBACK</code>). Sau này bạn vẫn có thể tích chọn <code>[✓]</code> các văn bản này trong <strong>DANH MỤC VĂN BẢN</strong> và bấm <strong>🔄 Đẩy vào hàng đợi chạy lại AI</strong>.</li>
-        <li><strong>Trạng thái trực tiếp &amp; Xử lý bù tự động mỗi 30 giây:</strong> Khi hàng đợi khác rỗng, thanh tiêu đề hiển thị huy hiệu <code>Mất mạng — Đang chờ AI: N văn bản</code> kèm nút <strong>⚡ Xử lý hàng đợi AI ngay</strong>. Ngay khi mạng &amp; Gemini API hoạt động trở lại, hệ thống tự động chạy bù AI, cập nhật tóm tắt &amp; chuỗi liên kết, thực thi đổi tên / xếp thư mục đã hoãn và gửi thông báo System Tray riêng theo từng dự án.</li>
+        <li><strong>Chờ AI khi có mạng (Khuyên dùng):</strong> Khi mất mạng hoặc hết quota tạm thời, văn bản mới vào trạng thái <code>PENDING_AI</code> (tạm hoãn đổi tên/xếp thư mục). Khi có mạng lại, bộ giám sát nền tự chạy bù AI.</li>
+        <li><strong>Gộp thư mục con thông minh:</strong> Nếu bạn lỡ thêm cả thư mục mẹ lẫn thư mục con, dùng nút <strong>🔗 Gộp thư mục con</strong> trong tab <strong>THƯ MỤC QUÉT</strong> để gom về thư mục mẹ mà không mất dữ liệu đã trích xuất.</li>
       </ul>
       <figure>
-        <img src="{img1}" alt="Danh mục văn bản với huy hiệu Chờ AI Offline và nút Đẩy vào hàng đợi chạy lại AI">
-        <figcaption>Hình 2: Tab Danh mục văn bản v1.3.0 — Huy hiệu trực tiếp 'Mất mạng — Đang chờ AI: 2 văn bản', nút 'Xử lý hàng đợi AI ngay' và nút 'Đẩy vào hàng đợi chạy lại AI'.</figcaption>
-      </figure>
-    </section>
-
-    <section id="quet-giam-sat">
-      <h2>4. Quét thư mục, Google Drive &amp; Giám sát tự động</h2>
-      <p>Ứng dụng hỗ trợ thư mục cục bộ (<code>D:\\Kho_DuAn_Mau\\...</code>), <strong>Google Drive Desktop Stream</strong> và ổ ảo <code>subst</code> với cơ chế quét tăng dần SHA-256 và bộ giám sát Watchdog + Polling 30 giây.</p>
-      <figure>
         <img src="{img2}" alt="Quét thư mục và Giám sát tự động">
-        <figcaption>Hình 3: Tab Thư mục quét — Theo dõi trạng thái đa dự án, lịch sử quét và nhật ký phân luồng AI / Chờ AI Offline.</figcaption>
+        <figcaption>Hình 2: Tab Thư mục quét — Theo dõi tiến độ đa dự án, trạng thái Google Drive và bộ giám sát tự động.</figcaption>
       </figure>
     </section>
 
     <section id="ra-soat-pdf">
-      <h2>5. Review 3 cột &amp; Chuỗi văn bản liên quan (Căn cứ / Hỏi – Trả lời)</h2>
-      <p>Tab <strong>REVIEW &amp; LIÊN KẾT VB</strong> tích hợp trình xem PDF độ phân giải cao, khóa trường dữ liệu (🔒), thẻ Tóm tắt điều hành (AI) và cột Chuỗi văn bản liên quan (Căn cứ / Phúc đáp / Kèm theo) cho phép bấm nhảy 1 chạm giữa các văn bản liên quan.</p>
+      <h2>7. Review 3 cột, Duyệt đạt hàng loạt &amp; Gửi AI ngoài</h2>
+      <p>Tab <strong>REVIEW &amp; LIÊN KẾT</strong> tích hợp trình xem PDF sắc nét, khóa trường dữ liệu (🔒), thẻ Tóm tắt AI và chuỗi liên kết văn bản (Căn cứ / Phúc đáp):</p>
+      <ul>
+        <li><strong>Duyệt đạt hàng loạt &amp; chọn mọi trang:</strong> Dùng menu <code>Chọn [✓]</code> để chọn toàn bộ hồ sơ trên tất cả các trang (hoặc nhóm <em>Bắt buộc kiểm tra</em>, <em>HĐ / PLHĐ / Biên bản</em>, <em>Hồ sơ kỹ thuật</em>) rồi bấm <strong>✓ Duyệt đạt (N)</strong> hoặc <strong>🔬 Scan nét Tr.1</strong>.</li>
+        <li><strong>Chuyển file sang Gemini / ChatGPT / NotebookLM trong 1 giây:</strong> Bấm <strong>🤖 Copy / Gửi AI</strong> (<code>Ctrl+Shift+C</code>) hoặc kéo-thả trực tiếp dòng trong <strong>DANH MỤC VĂN BẢN</strong> vào khung chat AI để đính kèm ngay tệp PDF gốc.</li>
+      </ul>
       <figure>
         <img src="{img3}" alt="Review 3 cột và Chuỗi liên kết văn bản">
-        <figcaption>Hình 4: Tab Review &amp; Liên kết VB 3 cột với dữ liệu mẫu Dự án Cầu Sông Hồng / Gói thầu XL-01.</figcaption>
+        <figcaption>Hình 3: Tab Review &amp; Liên kết 3 cột — Đối chiếu PDF gốc, khóa trường 🔒 và duyệt đạt hàng loạt.</figcaption>
+      </figure>
+      <figure>
+        <img src="{img1}" alt="Danh mục văn bản và tìm kiếm toàn văn FTS5">
+        <figcaption>Hình 4: Tab Danh mục văn bản — Tìm kiếm toàn văn FTS5 tức thì và bộ lọc trạng thái đổi tên / trích xuất.</figcaption>
       </figure>
     </section>
 
     <section id="cai-dat-multikey">
-      <h2>6. Cài đặt AI, Chính sách Mất mạng, Multi-Key &amp; Tự động Cập nhật</h2>
-      <p>Trong tab <strong>CÀI ĐẶT</strong>, bạn có thể chọn chế độ xử lý khi mất mạng (<code>Chờ AI khi có mạng</code> hoặc <code>Offline OCR dự phòng</code>), bật <strong>Dynamic Model Router</strong>, dùng trình tự động tạo nhiều Gemini API Key đa Project, cấu hình <strong>Cây Thư mục &amp; Tự động Phân loại</strong> và bấm <strong>Kiểm tra &amp; Cập nhật phiên bản mới</strong>.</p>
+      <h2>8. Cài đặt AI Multi-Key, Sao lưu WAL &amp; Ủng hộ tác giả</h2>
+      <p>Trong tab <strong>CÀI ĐẶT</strong>, bạn có thể dùng miễn phí <strong>Free Vision Proxy</strong> (50 lượt/ngày) hoặc dán nhiều API Key cá nhân (Google AI Studio Gemini, Groq, OpenRouter, Mistral, Ollama Local) để chạy song song tốc độ cao.</p>
       <figure>
-        <img src="{img5}" alt="Cài đặt AI và Chính sách mất mạng v1.3.0">
-        <figcaption>Hình 5: Tab Cài đặt v1.3.0 — Chế độ xử lý khi mất mạng / lỗi API, Dynamic Model Router và trình tự động tạo nhiều API Key (vùng khóa đã được làm mờ bảo mật).</figcaption>
+        <img src="{img5}" alt="Cài đặt AI Multi-Key và bảo mật DPAPI">
+        <figcaption>Hình 5: Tab Cài đặt — Quản lý đa nhà cung cấp AI, chính sách mất mạng, nén CSDL (VACUUM) và sao lưu.</figcaption>
       </figure>
-    </section>
-
-    <section id="sao-luu-sha256">
-      <h2>7. Sao lưu WAL, Pre-Migration Backup &amp; Bảo mật dữ liệu</h2>
-      <p>Mọi API Key và dữ liệu SQLite chỉ lưu cục bộ trên máy của bạn; bản phát hành Portable luôn xuất xưởng với <code>portable_data/config.json</code> trống (<code>api_keys = []</code>) và 0 tệp dữ liệu cá nhân. Trước mọi bước nâng cấp schema (<code>009</code>, <code>010</code>...), phần mềm tự động sao lưu CSDL WAL-safe vào <code>portable_data/backups/documents_pre_v*.db</code> (giữ 5 bản gần nhất).</p>
-      <pre><code>Get-FileHash .\\PDF_Document_Manager_v1.3.0_Portable.zip -Algorithm SHA256</code></pre>
+      <h3>Kiểm tra toàn vẹn SHA-256 &amp; Sao lưu</h3>
+      <p>Toàn bộ API Key được mã hóa Windows DPAPI cục bộ; bạn có thể tạo bản sao lưu ZIP an toàn hoặc xuất cấu hình mã hóa <code>.pdmcfg</code> bất cứ lúc nào.</p>
+      <pre><code>Get-FileHash .\\PDF_Document_Manager_v2.0.0_Setup.exe -Algorithm SHA256
+Get-FileHash .\\PDF_Document_Manager_v2.0.0_Portable.zip -Algorithm SHA256</code></pre>
+      <div class="callout">
+        <strong>Thông tin tác giả &amp; Ủng hộ phát triển (Tự nguyện):</strong><br>
+        Tác giả: <strong>Nguyễn Hoàng Cường</strong> • STK: <code>PSP2632619700000020</code> (Ví MoMo / VietQR Napas 247 — có mã QR và nút Copy STK ngay trong tab <em>Giới thiệu / Bản quyền</em> của phần mềm).
+      </div>
     </section>
   </main>
 
