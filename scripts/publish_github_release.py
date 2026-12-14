@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v2.0.2.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v2.0.3.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v2.0.2"
-RELEASE_TITLE = "PDF Document Manager v2.0.2"
+TAG_NAME = "v2.0.3"
+RELEASE_TITLE = "PDF Document Manager v2.0.3"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,20 +249,20 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v2.0.0`–`v2.0.1` / `v1.4.19`–`v1.4.31` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v2.0.0`–`v2.0.2` / `v1.4.19`–`v1.4.31` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v2.0.2\n\n"
-        "Phiên bản **v2.0.2** tăng tốc quét/trích xuất song song **5x–8x** cho hộp thoại Đổi tên trực tiếp & hồ sơ tiêu chuẩn dày hàng trăm trang, đồng thời hoàn thiện 100% độ chính xác chuẩn hóa tên Tiêu chuẩn / Quy chuẩn:\n\n"
-        "- **Tăng tốc Quét & Đề xuất tên AI song song (5x–8x nhanh hơn):**\n"
-        "  - Nâng cấp hộp thoại **Đổi tên trực tiếp từ Thư mục / File PDF bất kỳ** từ chạy tuần tự 1 file sang **đa luồng song song theo số API Key** (`AI song song (N luồng)`) và đa luồng Text/OCR cục bộ, hỗ trợ bấm **Dừng** hủy tức thì.\n"
-        "  - Thay `inspect_document` (quét toàn bộ 300–500 trang) bằng tra cứu số trang tức thì O(1) `get_page_count` (<2ms) cho cả trình trích xuất và khung xem trước PDF.\n"
-        "  - Áp dụng đường dẫn siêu nhanh **chỉ render Trang bìa (Trang 1)** ở 150 DPI cho Tiêu chuẩn/Quy chuẩn và tài liệu dày (≥ 30 trang), loại bỏ hoàn toàn bước dò chữ ký 11 trang & render trang cuối.\n"
-        "- **Chuẩn hóa chính xác 100% mã & tiêu đề Tiêu chuẩn / Quy chuẩn:**\n"
-        "  - Hỗ trợ dấu gạch dài Unicode (`TB 10002—2017`, `–`, `−`), năm cách khoảng trắng (`VB_24 TB 10035 2018.pdf`, `VB_27 TB10041 2018.pdf`), mã kép (`TB 10002—2017 / PJ 460—2017` → `TB 10002-2017`).\n"
-        "  - Lọc sạch dòng tiêu đề khung bìa (`Tiêu chuẩn ngành của nước Cộng hòa Nhân dân Trung Hoa — TB`), không gán nhầm `QCVN` cho `Quy chuẩn / Tiêu chuẩn`, và giữ nguyên cụm `thiết kế cơ sở bảo trì` (không viết tắt sai thành `TKCS`).\n\n"
+        "## PDF Document Manager v2.0.3\n\n"
+        "Phiên bản **v2.0.3** bổ sung tự động gắn **nhãn ngôn ngữ `(TQ)`, `(VN)`, `(EN)`, `(TQ-VN)`, `(EN-VN)`** vào cuối tên file Tiêu chuẩn / Quy chuẩn / Quy phạm:\n\n"
+        "- **Tự động nhận diện ngôn ngữ tài liệu tiêu chuẩn từ AI Vision, text Trang 1 & thư mục chứa:**\n"
+        "  - Tiêu chuẩn bản gốc tiếng Trung (chữ Hán): dịch tên tiêu chuẩn sang tiếng Việt dễ tra cứu và tự gắn `(TQ)` ở cuối (VD: `TB 10504-2018 Phuong phap lap ho so nghien cuu tien kha thi (TQ).pdf`).\n"
+        "  - Tiêu chuẩn tiếng Việt / bản dịch tiếng Việt: tự gắn `(VN)` (VD: `TB 10001-2016 Quy pham thiet ke nen duong sat (VN).pdf`, `TCVN 11823-1-2017 Thiet ke cau duong bo (VN).pdf`).\n"
+        "  - Tiêu chuẩn tiếng Anh / song ngữ: tự gắn `(EN)`, `(TQ-VN)`, `(EN-VN)` (VD: `EN 50126-1-2017 Railway Applications RAMS (EN).pdf`).\n"
+        "- **Bảo vệ nhãn ngôn ngữ & nâng cấp tức thì các file đã đổi tên ở v2.0.1–v2.0.2:**\n"
+        "  - Không bị cắt mất `(TQ)`/`(VN)`/`(EN)` khi đường dẫn Windows dài hoặc tiêu đề dài, và không bao giờ lặp `(TQ) (TQ)`.\n"
+        "  - Các file tiêu chuẩn đã đổi tên trước đó nhưng chưa có nhãn ngôn ngữ sẽ tự động hiện trong danh sách để bổ sung `(TQ)`/`(VN)`/`(EN)` ngay lập tức (dựa theo thư mục như `Ban tieng Trung` hoặc chạy lại AI).\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         f"{abi_line}"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"

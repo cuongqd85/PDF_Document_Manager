@@ -369,6 +369,8 @@ class DocumentService:
                 doc_number=doc.doc_number,
                 issuer_name=doc.issuer_name,
                 summary=doc.summary,
+                document_language=(doc.pdf_metadata or {}).get("document_language"),
+                source_path=src,
                 rename_config=cfg,
             )
             dest_cand = _unique_destination(

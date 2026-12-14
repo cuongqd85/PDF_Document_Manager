@@ -36,6 +36,9 @@ from pdf_doc_manager.infrastructure.extraction.layout_zones import analyze_docum
 from pdf_doc_manager.infrastructure.extraction.main_document_boundary_detector import (
     MainDocumentBoundaryDetector,
 )
+from pdf_doc_manager.infrastructure.extraction.normalizer import (
+    detect_document_language,
+)
 from pdf_doc_manager.infrastructure.extraction.project_matcher import match_project
 from pdf_doc_manager.infrastructure.extraction.recipients_parser import (
     extract_recipients_kinh_gui,
@@ -238,6 +241,13 @@ class AdminDocumentExtractionPipeline:
             boundary=boundary,
         )
         p1_raw = next((p.raw_text for p in main_pages if p.page_number == 1), None)
+        result.document_language = detect_document_language(
+            page_text=p1_raw,
+            summary=result.summary,
+            issuer_name=result.issuer_name,
+            source_path=file_path,
+            std_code=result.doc_number,
+        )
         result, _ = apply_engineering_classification(
             result,
             pages=main_pages,

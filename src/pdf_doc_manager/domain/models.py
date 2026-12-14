@@ -406,6 +406,7 @@ class ExtractionResult:
     project_name: str | None = None
     project_match_source: str | None = None
     document_group: str | None = None
+    document_language: str | None = None
     keywords: list[str] = field(default_factory=list)
     field_traces: dict[str, FieldTrace] = field(default_factory=dict)
     overall_confidence: float = 0.0

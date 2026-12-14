@@ -77,6 +77,8 @@ from pdf_doc_manager.infrastructure.extraction.filename_cross_checker import (
 )
 from pdf_doc_manager.infrastructure.extraction.issuer_parser import normalize_issuer_name
 from pdf_doc_manager.infrastructure.extraction.normalizer import (
+    detect_document_language,
+    normalize_document_language,
     normalize_inline_whitespace,
     to_matching_upper,
 )
@@ -380,6 +382,7 @@ _RESPONSE_SCHEMA: dict[str, Any] = {
         "summary": {"type": "STRING", "nullable": True},
         "recipients_to": {"type": "STRING", "nullable": True},
         "document_group": {"type": "STRING", "nullable": True},
+        "document_language": {"type": "STRING", "nullable": True},
     },
     "required": ["is_administrative_document"],
 }
@@ -415,6 +418,7 @@ _ADMIN_VISION_PROMPT = (
     "7. recipients_to: Phần 'Kính gửi:' hoặc Tiếng Anh 'To:', 'Attn:'/'Attention:' ở nửa trên (KHÔNG lấy 'Nơi nhận:' hoặc 'Cc:'/'Distribution:' ở nửa dưới).\n"
     "8. signer_name & signer_title: Họ tên người ký và chức vụ ở khối chữ ký (gồm cả khối sau 'Sincerely,'/'Yours faithfully,' với các chức danh quốc tế như 'Project Director', 'Team Leader', 'Chief Resident Engineer', 'General Director', 'Deputy General Director'; bỏ qua dòng 'Ký bởi:' nếu đã có tên người ký chính).\n"
     "9. document_group: Chọn 1 trong 15 nhóm hồ sơ ('Pháp lý', 'Quản lý dự án', 'Khảo sát', 'Thiết kế', 'Thẩm tra/Thẩm định', 'GPMB', 'Đấu thầu', 'Hợp đồng', 'Thi công', 'Chất lượng/Nghiệm thu', 'An toàn/RAMS', 'Tài chính/Thanh toán', 'Quyết toán', 'Báo cáo', 'Khác'). LƯU Ý: Báo cáo nghiên cứu khả thi (BCNCKT), Báo cáo kinh tế - kỹ thuật (BCKTKT), Thuyết minh dự án/thiết kế, Bản tính kết cấu, Thiết kế cơ sở/TKKT/TKBVTC, Bản vẽ thiết kế thuộc nhóm 'Thiết kế' (CHỈ chọn 'Khảo sát' cho hồ sơ khảo sát địa hình/địa chất/thủy văn).\n"
+    "10. document_language: Ngôn ngữ thực tế của văn bản/trang bìa trên ảnh — trả đúng 1 mã: 'TQ' nếu viết bằng Tiếng Trung Quốc (chữ Hán như '中华人民共和国行业标准', '铁路建设项目...'), 'VN' nếu viết bằng Tiếng Việt (kể cả tiêu chuẩn Trung Quốc đã dịch sang Tiếng Việt dù có dòng tên Tiếng Anh phụ trong ngoặc đơn), 'EN' nếu viết bằng Tiếng Anh, 'TQ-VN' nếu trình bày song ngữ Trung - Việt song song, 'EN-VN' nếu song ngữ Anh - Việt. LƯU Ý ĐẶC BIỆT CHO TIÊU CHUẨN TIẾNG TRUNG ('TQ'): vẫn dịch tên tiêu chuẩn sang Tiếng Việt chuẩn xác vào trường summary để người dùng dễ đọc tên file, đồng thời BẮT BUỘC đặt document_language = 'TQ'.\n"
     "Trả null cho trường thực sự không xuất hiện, không bịa đặt."
 )
 
@@ -1936,6 +1940,13 @@ def build_extraction_result_from_ai_payload(
     )
     recipients_to = _clean_opt_str(payload.get("recipients_to"))
     ai_doc_group = _clean_opt_str(payload.get("document_group"))
+    raw_doc_lang = _clean_opt_str(payload.get("document_language"))
+    doc_lang = normalize_document_language(raw_doc_lang) or detect_document_language(
+        summary=summary,
+        issuer_name=issuer_name,
+        source_path=file_path,
+        std_code=doc_num_disp if (doc_num_disp and is_standard_code(doc_num_disp)) else None,
+    )
     doc_type, ai_doc_group = _reconcile_technical_dossier_fields(
         doc_type, ai_doc_group, summary, doc_number=doc_num_disp
     )
@@ -2050,6 +2061,7 @@ def build_extraction_result_from_ai_payload(
         project_name=proj_outcome.project_name,
         project_match_source=proj_outcome.match_source,
         document_group=doc_group,
+        document_language=doc_lang,
         keywords=keywords,
         field_traces=traces,
         warning_codes=warnings,

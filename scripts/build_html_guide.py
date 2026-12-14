@@ -1,4 +1,4 @@
-"""Generate standalone self-contained docs/Huong_dan_su_dung.html (v2.0.2) with download links & sanitized screenshots."""
+"""Generate standalone self-contained docs/Huong_dan_su_dung.html (v2.0.3) with download links & sanitized screenshots."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SS_DIR = REPO_ROOT / "docs" / "screenshots"
 OUT_HTML = REPO_ROOT / "docs" / "Huong_dan_su_dung.html"
 
-RELEASE_TAG = "v2.0.2"
+RELEASE_TAG = "v2.0.3"
 RELEASE_PAGE_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/tag/{RELEASE_TAG}"
 SETUP_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/download/{RELEASE_TAG}/PDF_Document_Manager_{RELEASE_TAG}_Setup.exe"
 PORTABLE_URL = f"https://github.com/cuongqd85/PDF_Document_Manager/releases/download/{RELEASE_TAG}/PDF_Document_Manager_{RELEASE_TAG}_Portable.zip"
@@ -543,8 +543,8 @@ def main() -> int:
           </tr>
           <tr>
             <td><strong>Tiêu chuẩn / Quy chuẩn / Quy phạm</strong></td>
-            <td><code>[Mã tiêu chuẩn] [Tên tiêu chuẩn]</code> (bỏ tiền tố ngày)</td>
-            <td><code>TCVN 11823-1-2017 Thiet ke cau duong bo.pdf</code><br><code>QCVN 02-2022-BXD So lieu dieu kien tu nhien.pdf</code></td>
+            <td><code>[Mã tiêu chuẩn] [Tên tiêu chuẩn] ([Ngôn ngữ])</code> (bỏ tiền tố ngày)</td>
+            <td><code>TCVN 11823-1-2017 Thiet ke cau duong bo (VN).pdf</code><br><code>QCVN 02-2022-BXD So lieu dieu kien tu nhien (VN).pdf</code></td>
           </tr>
           <tr>
             <td><strong>Hợp đồng / PLHĐ / Biên bản</strong></td>

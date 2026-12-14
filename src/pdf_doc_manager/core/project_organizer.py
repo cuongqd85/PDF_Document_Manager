@@ -975,6 +975,8 @@ class ProjectOrganizerService:
                 doc_number=doc.doc_number,
                 issuer_name=doc.issuer_name,
                 summary=doc.summary,
+                document_language=(doc.pdf_metadata or {}).get("document_language"),
+                source_path=src_path,
                 rename_config=rcfg,
             )
         else:

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pdf_doc_manager.application.file_renamer import (
     build_standardized_filename,
+    fit_filename_to_path_limit,
     is_standard_doc,
     is_standardized_filename,
     resolve_ban_qlda_archive_subfolder,
@@ -71,7 +72,7 @@ def test_standard_code_parser_and_formatter() -> None:
 
 
 def test_tb_10001_2016_smart_naming_exact_format() -> None:
-    """TB 10001-2016 Quy phạm thiết kế nền đường sắt renames to exact requested format without date prefix."""
+    """TB 10001-2016 Quy phạm thiết kế nền đường sắt renames cleanly with language tag (VN)/(TQ)/(EN)."""
     name = build_standardized_filename(
         "1. TB 10001-2016 Quy pham thiet ke nen duong sat.pdf",
         issue_date="2026-12-20",
@@ -80,8 +81,10 @@ def test_tb_10001_2016_smart_naming_exact_format() -> None:
         issuer_name="CỤC ĐƯỜNG SẮT QUỐC GIA",
         summary="QUY PHẠM THIẾT KẾ NỀN ĐƯỜNG SẮT",
     )
-    assert name == "TB 10001-2016 Quy pham thiet ke nen duong sat.pdf"
+    assert name == "TB 10001-2016 Quy pham thiet ke nen duong sat (VN).pdf"
     assert is_standardized_filename(name) is True
+    # Old v2.0.1/v2.0.2 standard filenames without (TQ)/(VN)/(EN) stay eligible for adding language tag
+    assert is_standardized_filename("TB 10001-2016 Quy pham thiet ke nen duong sat.pdf") is False
 
     # Duplicate code in summary is not repeated
     name_dedup = build_standardized_filename(
@@ -91,7 +94,7 @@ def test_tb_10001_2016_smart_naming_exact_format() -> None:
         doc_number="TB 10001-2016",
         summary="TB 10001-2016 Quy phạm thiết kế nền đường sắt",
     )
-    assert name_dedup == "TB 10001-2016 Quy pham thiet ke nen duong sat.pdf"
+    assert name_dedup == "TB 10001-2016 Quy pham thiet ke nen duong sat (VN).pdf"
 
     # Legacy DB record recovery: doc_number was garbled as "1/TB" and doc_type as "Quyết định",
     # but filename still contains "TB 10001-2016" and summary is "QUY PHẠM THIẾT KẾ NỀN ĐƯỜNG SẮT"
@@ -102,18 +105,18 @@ def test_tb_10001_2016_smart_naming_exact_format() -> None:
         doc_number="1/TB",
         summary="QUY PHẠM THIẾT KẾ NỀN ĐƯỜNG SẮT",
     )
-    assert name_recovered == "TB 10001-2016 Quy pham thiet ke nen duong sat.pdf"
+    assert name_recovered == "TB 10001-2016 Quy pham thiet ke nen duong sat (VN).pdf"
 
 
 def test_other_standards_smart_naming_and_standardized_check() -> None:
-    """Vietnamese (TCVN/QCVN), Chinese (TB/T, Q/CR, GB/T), and International (ISO) standards format cleanly."""
+    """Vietnamese (TCVN/QCVN), Chinese (TB/T, Q/CR, GB/T), and International (ISO/EN) standards format with (VN)/(TQ)/(EN)."""
     tcvn = build_standardized_filename(
         "tcvn11823.pdf",
         doc_type="Tiêu chuẩn",
         doc_number="TCVN 11823-1:2017",
         summary="Thiết kế cầu đường bộ - Phần 1: Yêu cầu chung",
     )
-    assert tcvn == "TCVN 11823-1-2017 Thiet ke cau duong bo Phan 1 Yeu cau chung.pdf"
+    assert tcvn == "TCVN 11823-1-2017 Thiet ke cau duong bo Phan 1 Yeu cau chung (VN).pdf"
     assert is_standardized_filename(tcvn) is True
 
     qcvn = build_standardized_filename(
@@ -123,6 +126,7 @@ def test_other_standards_smart_naming_and_standardized_check() -> None:
         summary="Quy chuẩn kỹ thuật quốc gia về số liệu điều kiện tự nhiên dùng trong xây dựng",
     )
     assert qcvn.startswith("QCVN 02-2022-BXD Quy chuan ky thuat quoc gia")
+    assert qcvn.endswith(" (VN).pdf")
     assert is_standardized_filename(qcvn) is True
 
     tbt = build_standardized_filename(
@@ -131,7 +135,7 @@ def test_other_standards_smart_naming_and_standardized_check() -> None:
         doc_number="TB/T 3193-2016",
         summary="Điều kiện kỹ thuật thi công đường sắt",
     )
-    assert tbt == "TB-T 3193-2016 Dieu kien ky thuat thi cong duong sat.pdf"
+    assert tbt == "TB-T 3193-2016 Dieu kien ky thuat thi cong duong sat (VN).pdf"
     assert is_standardized_filename(tbt) is True
 
     qcr = build_standardized_filename(
@@ -139,12 +143,22 @@ def test_other_standards_smart_naming_and_standardized_check() -> None:
         doc_type="Tiêu chuẩn",
         doc_number="Q/CR 9211-2015",
         summary="Quy phạm thiết kế kết cấu bê tông đường sắt",
+        document_language="TQ",
     )
-    assert qcr == "Q-CR 9211-2015 Quy pham thiet ke ket cau be tong duong sat.pdf"
+    assert qcr == "Q-CR 9211-2015 Quy pham thiet ke ket cau be tong duong sat (TQ).pdf"
     assert is_standardized_filename(qcr) is True
 
+    en_std = build_standardized_filename(
+        "en50126.pdf",
+        doc_type="Tiêu chuẩn",
+        doc_number="EN 50126-1:2017",
+        summary="Railway Applications Specification and Demonstration of RAMS",
+    )
+    assert en_std == "EN 50126-1-2017 Railway Applications Specification and Demonstration of RAMS (EN).pdf"
+    assert is_standardized_filename(en_std) is True
+
     # Vietnamese diacritics in filename must still be flagged as NOT standardized so it gets renamed to ASCII
-    assert is_standardized_filename("TB 10001-2016 Quy phạm thiết kế nền đường sắt.pdf") is False
+    assert is_standardized_filename("TB 10001-2016 Quy phạm thiết kế nền đường sắt (VN).pdf") is False
 
     # Regular Thông báo (administrative notice) is NOT hijacked into standard naming
     tb_admin = build_standardized_filename(
@@ -266,7 +280,7 @@ def test_v202_em_dash_space_year_dual_code_and_boilerplate_edge_cases() -> None:
         doc_number="TB 10002—2017 / PJ 460—2017",
         summary="QUY PHẠM THIẾT KẾ CẦU VÀ CỐNG ĐƯỜNG SẮT",
     )
-    assert name_tb2 == "TB 10002-2017 Quy pham thiet ke cau va cong duong sat.pdf"
+    assert name_tb2 == "TB 10002-2017 Quy pham thiet ke cau va cong duong sat (VN).pdf"
     assert is_standardized_filename(name_tb2) is True
 
     # 2. Space-separated year in filename when doc_number is missing: "VB_24 TB 10035 2018.pdf"
@@ -281,7 +295,7 @@ def test_v202_em_dash_space_year_dual_code_and_boilerplate_edge_cases() -> None:
         doc_number=None,
         summary="Quy phạm Thiết kế Kết cấu Nền đất Đường sắt Đặc biệt",
     )
-    assert name_vb24 == "TB 10035-2018 Quy pham Thiet ke Ket cau Nen dat Duong sat Dac biet.pdf"
+    assert name_vb24 == "TB 10035-2018 Quy pham Thiet ke Ket cau Nen dat Duong sat Dac biet (VN).pdf"
     assert is_standardized_filename(name_vb24) is True
 
     # 3. "Quy chuẩn / Tiêu chuẩn" + Chinese industry boilerplate must NEVER turn into "QCVN Tieu chuan nganh..."
@@ -291,7 +305,7 @@ def test_v202_em_dash_space_year_dual_code_and_boilerplate_edge_cases() -> None:
         doc_number=None,
         summary="Tiêu chuẩn ngành của nước Cộng hòa Nhân dân Trung Hoa — TB Quy phạm thiết kế hầm đường sắt",
     )
-    assert name_vb3 == "TB 10003-2016 Quy pham thiet ke ham duong sat.pdf"
+    assert name_vb3 == "TB 10003-2016 Quy pham thiet ke ham duong sat (VN).pdf"
     assert is_standardized_filename(name_vb3) is True
 
     # 4. Do NOT corrupt "thiết kế cơ sở bảo trì" into "TKCS bao tri" inside standard titles!
@@ -302,7 +316,7 @@ def test_v202_em_dash_space_year_dual_code_and_boilerplate_edge_cases() -> None:
         summary="Quy phạm thiết kế cơ sở bảo trì đoàn tàu điện động lực",
     )
     assert "TKCS" not in name_vb21
-    assert name_vb21 == "TB 10028-2016 Quy pham thiet ke co so bao tri doan tau dien dong luc.pdf"
+    assert name_vb21 == "TB 10028-2016 Quy pham thiet ke co so bao tri doan tau dien dong luc (VN).pdf"
 
     # 5. AI payload with em-dash + secondary PJ code normalizes cleanly to "TB 10002-2017"
     ai_res = build_extraction_result_from_ai_payload(
@@ -314,12 +328,71 @@ def test_v202_em_dash_space_year_dual_code_and_boilerplate_edge_cases() -> None:
             "issuer_name": "CỤC ĐƯỜNG SẮT NHÀ NƯỚC",
             "summary": "QUY PHẠM THIẾT KẾ CẦU VÀ CỐNG ĐƯỜNG SẮT",
             "document_group": "Thiết kế",
+            "document_language": "VN",
         },
         file_path=Path("VB_2 TB 100002 2017.pdf"),
         page_count=331,
     )
     assert ai_res.doc_number == "TB 10002-2017"
     assert ai_res.doc_type == "Tiêu chuẩn"
+    assert ai_res.document_language == "VN"
+
+
+def test_v203_standard_language_tags_tq_vn_en_and_long_path_preservation() -> None:
+    """Standards append (TQ)/(VN)/(EN) from AI document_language or folder path (Ban tieng Trung) without truncation."""
+    # 1. AI Vision detects Chinese cover ("中华人民共和国行业标准 TB 10504—2018") while translating summary to Vietnamese
+    ai_cn = build_extraction_result_from_ai_payload(
+        {
+            "is_administrative_document": True,
+            "doc_number": "TB 10504—2018",
+            "doc_type": "Tiêu chuẩn",
+            "summary": "Phương pháp lập hồ sơ nghiên cứu tiền khả thi, khả thi và thiết kế dự án xây dựng đường sắt",
+            "document_group": "Thiết kế",
+            "document_language": "TQ",
+        },
+        file_path=Path(r"E:\Docs\Tieu chuan ky thuat\Ban tieng Trung\VB_67 TB 10504 2018.pdf"),
+        page_count=472,
+    )
+    assert ai_cn.doc_number == "TB 10504-2018"
+    assert ai_cn.document_language == "TQ"
+    cn_name = build_standardized_filename(
+        "VB_67 TB 10504 2018.pdf",
+        doc_type=ai_cn.doc_type,
+        doc_number=ai_cn.doc_number,
+        summary=ai_cn.summary,
+        document_language=ai_cn.document_language,
+        source_path=Path(r"E:\Docs\Tieu chuan ky thuat\Ban tieng Trung\VB_67 TB 10504 2018.pdf"),
+    )
+    assert cn_name.startswith("TB 10504-2018 Phuong phap lap ho so nghien cuu tien kha thi")
+    assert cn_name.endswith(" (TQ).pdf")
+    assert is_standardized_filename(cn_name) is True
+
+    # 2. Previously renamed v2.0.2 file in "Ban tieng Trung" gets " (TQ)" immediately without re-running AI or duplicating code
+    upgrade_cn = build_standardized_filename(
+        "TB 10020-2017 Tieu chuan thiet ke cong trinh phong chong thien tai.pdf",
+        source_path=Path(
+            r"E:\Docs\Tieu chuan ky thuat\Ban tieng Trung\TB 10020-2017 Tieu chuan thiet ke cong trinh phong chong thien tai.pdf"
+        ),
+    )
+    assert upgrade_cn == "TB 10020-2017 Tieu chuan thiet ke cong trinh phong chong thien tai (TQ).pdf"
+    assert is_standardized_filename(upgrade_cn) is True
+
+    # 3. Re-renaming a file that already ends with (TQ) never produces "(TQ) (TQ)"
+    re_cn = build_standardized_filename(
+        upgrade_cn,
+        doc_type="Tiêu chuẩn",
+        doc_number="TB 10020-2017",
+        summary="Tiêu chuẩn thiết kế công trình phòng chống thiên tai (TQ)",
+        document_language="TQ",
+    )
+    assert re_cn == upgrade_cn
+    assert "(TQ) (TQ)" not in re_cn
+
+    # 4. fit_filename_to_path_limit preserves trailing " (TQ)" even in deeply nested Windows directories!
+    deep_dir = Path("E:/" + "/".join(["VeryLongSubfolderName"] * 8))
+    fitted = fit_filename_to_path_limit(deep_dir, cn_name, limit=250)
+    assert fitted.endswith(" (TQ).pdf")
+    assert len(str(deep_dir)) + 1 + len(fitted) + 4 <= 250
 
 
 def test_v202_adhoc_rename_uses_fast_page_count_and_page1_only_for_thick_standards(
@@ -368,6 +441,7 @@ def test_v202_adhoc_rename_uses_fast_page_count_and_page1_only_for_thick_standar
                 "doc_number": "TB 10002—2017 / PJ 460—2017",
                 "doc_type": "Tiêu chuẩn",
                 "summary": "QUY PHẠM THIẾT KẾ CẦU VÀ CỐNG ĐƯỜNG SẮT",
+                "document_language": "VN",
             }
 
     spy = _SpyPdfEngine()
@@ -386,5 +460,6 @@ def test_v202_adhoc_rename_uses_fast_page_count_and_page1_only_for_thick_standar
     assert spy.inspect_called is False
     assert spy.rendered_pages == [1]  # NEVER renders page 331 or interior pages!
     assert item.page_count == 331
-    assert item.proposed_name == "TB 10002-2017 Quy pham thiet ke cau va cong duong sat.pdf"
+    assert item.document_language == "VN"
+    assert item.proposed_name == "TB 10002-2017 Quy pham thiet ke cau va cong duong sat (VN).pdf"
 

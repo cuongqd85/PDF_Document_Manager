@@ -67,6 +67,7 @@ class AdHocFileItem:
     doc_number: str | None = None
     issuer_name: str | None = None
     summary: str | None = None
+    document_language: str | None = None
     proposed_name: str = ""
     source_info: str = ""
     selected: bool = True
@@ -135,6 +136,8 @@ class AdHocRenameService:
             doc_number=item.doc_number,
             issuer_name=item.issuer_name,
             summary=item.summary,
+            document_language=item.document_language,
+            source_path=item.file_path,
             rename_config=rename_config,
         )
         return fit_filename_to_path_limit(item.file_path.parent, raw)
@@ -176,6 +179,7 @@ class AdHocRenameService:
                     doc_number=db_doc.doc_number,
                     issuer_name=db_doc.issuer_name,
                     summary=db_doc.summary,
+                    document_language=(db_doc.pdf_metadata or {}).get("document_language"),
                     already_standardized=already_std,
                     selected=(not already_std) if select_only_unrenamed else True,
                     source_info=(
@@ -351,7 +355,9 @@ class AdHocRenameService:
             item.doc_number = result.doc_number
             item.issuer_name = result.issuer_name
             item.summary = result.summary or item.summary
-            item.source_info = f"{source_tag} · {item.doc_type or 'Văn bản'}"
+            item.document_language = result.document_language or item.document_language
+            lang_disp = f" ({item.document_language})" if (item.document_language and is_standard_doc(item.doc_type, item.doc_number, item.summary, item.file_path.name)) else ""
+            item.source_info = f"{source_tag} · {item.doc_type or 'Văn bản'}{lang_disp}"
         elif not item.error_message:
             item.source_info = "Từ tên file (không đọc được text)"
 

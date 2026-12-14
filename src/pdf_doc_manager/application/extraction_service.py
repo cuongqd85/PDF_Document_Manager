@@ -1761,6 +1761,8 @@ class ExtractionService:
             doc.project_match_source = result.project_match_source
         if "document_group" not in locked_set:
             doc.document_group = result.document_group
+        if result.document_language:
+            doc.pdf_metadata["document_language"] = result.document_language
         if "keywords" not in locked_set:
             doc.keywords = ", ".join(result.keywords) if result.keywords else None
 

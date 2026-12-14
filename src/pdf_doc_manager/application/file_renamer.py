@@ -50,6 +50,7 @@ from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     is_standard_code,
 )
 from pdf_doc_manager.infrastructure.extraction.normalizer import (
+    detect_document_language,
     strip_accents,
     to_matching_upper,
 )
@@ -102,7 +103,7 @@ _STANDARD_FILENAME_RE = re.compile(
     rf"(?:PLHD|HD)_[A-Za-z0-9\-\.]{{1,40}}_[A-Za-z0-9][A-Za-z0-9\-\. _]*\.(?:pdf|docx?)|"
     rf"{_DESIGN_STAGE_PREFIXES_RE}_[A-Za-z0-9][A-Za-z0-9\-\. ]*(?:_[A-Za-z0-9][A-Za-z0-9\-\. ]*)*\.(?:pdf|docx?)|"
     rf"{_DESIGN_STAGE_PREFIXES_RE} [A-Za-z0-9][A-Za-z0-9\- ]+\.(?:pdf|docx?)|"
-    rf"(?:TC|QC|QCVN) [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?))$",
+    rf"(?:TC|QC|QCVN) [A-Z][A-Za-z0-9\- ]+ \((?:TQ-VN|EN-VN|TQ-EN|TQ|VN|EN|JP|KR|FR|DE|RU)\)\.(?:pdf|docx?))$",
 )
 
 _STANDARD_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
@@ -132,7 +133,13 @@ _STANDARD_COVER_BOILERPLATE_RE = re.compile(
     r")[\s:,\-–—]*(?:(?:TB|GB)\b[\s:,\-–—]*)?",
     re.IGNORECASE,
 )
-_ASCII_TITLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\- ]+$")
+_ASCII_STD_TITLE_WITH_LANG_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9\- ]+ \((?:TQ-VN|EN-VN|TQ-EN|TQ|VN|EN|JP|KR|FR|DE|RU)\)$"
+)
+_TRAILING_STD_LANG_TAG_RE = re.compile(
+    r"\s*\((?:TQ-VN|EN-VN|TQ-EN|CN-VN|TQ|CN|VN|EN|JP|KR|FR|DE|RU)\)\s*$",
+    re.IGNORECASE,
+)
 
 _APPRAISAL_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
     {
@@ -433,7 +440,8 @@ def is_standardized_filename(file_name: str | Path) -> bool:
         return False
     if _LEGACY_UNOPTIMIZED_DESIGN_STEM_RE.match(name):
         return False
-    # Recognize standardized technical standard filenames: e.g. "TB 10001-2016 Quy pham thiet ke nen duong sat.pdf"
+    # Recognize standardized technical standard filenames with language tag:
+    # e.g. "TB 10001-2016 Quy pham thiet ke nen duong sat (VN).pdf", "TB 10504-2018 ... (TQ).pdf"
     ext_low = Path(name).suffix.lower()
     if ext_low in (".pdf", ".doc", ".docx"):
         stem_chk = Path(name).stem
@@ -442,7 +450,7 @@ def is_standardized_filename(file_name: str | Path) -> bool:
             fmt_std = format_standard_code_for_filename(std_head)
             if fmt_std and stem_chk.startswith(fmt_std + " "):
                 rest_title = stem_chk[len(fmt_std) + 1 :].strip()
-                if rest_title and _ASCII_TITLE_RE.fullmatch(rest_title):
+                if rest_title and _ASCII_STD_TITLE_WITH_LANG_RE.fullmatch(rest_title):
                     return True
     if not _STANDARD_FILENAME_RE.match(name):
         return False
@@ -1688,6 +1696,12 @@ def fit_filename_to_path_limit(
     avail = limit - dir_len - len(ext) - _SUFFIX_RESERVE
     if avail < 12:
         return filename
+    m_lang = _TRAILING_STD_LANG_TAG_RE.search(stem)
+    if m_lang and avail > len(m_lang.group(0)) + 10:
+        lang_tail = m_lang.group(0).rstrip()
+        base_stem = stem[: m_lang.start()].rstrip(" _-.")
+        trimmed = _trim_on_word_boundary(base_stem, avail - len(lang_tail))
+        return f"{trimmed}{lang_tail}{ext}"
     trimmed = _trim_on_word_boundary(stem, avail)
     return f"{trimmed}{ext}"
 
@@ -1723,6 +1737,8 @@ def build_standardized_filename(
     doc_number: str | None = None,
     issuer_name: str | None = None,
     summary: str | None = None,
+    document_language: str | None = None,
+    source_path: str | Path | None = None,
     tokens: Sequence[str] | None = None,
     max_summary_words: int | None = None,
     max_name_length: int | None = None,
@@ -1885,6 +1901,19 @@ def build_standardized_filename(
                 if len([w for w in re.split(r"[^A-Za-z0-9]+", stripped_code_title) if w]) >= 2:
                     ascii_std_title = stripped_code_title
 
+        # Remove any existing trailing language tag like "(TQ)" / "(VN)" / "(EN)" before re-appending canonical tag
+        if ascii_std_title:
+            ascii_std_title = _TRAILING_STD_LANG_TAG_RE.sub("", ascii_std_title).strip(" :,-")
+
+        lang_tag = detect_document_language(
+            explicit_lang=document_language,
+            summary=summary,
+            issuer_name=issuer_name,
+            source_path=source_path or original_name,
+            std_code=raw_std_code,
+        )
+        lang_suffix = f" ({lang_tag})" if lang_tag else ""
+
         std_title_slug = _slug_summary(
             ascii_std_title,
             stem_fallback,
@@ -1894,14 +1923,18 @@ def build_standardized_filename(
             compress_shorthands=False,
         )
         if std_title_slug:
-            avail_title = max(12, cap - len(std_prefix) - 1 - len(ext))
+            avail_title = max(12, cap - len(std_prefix) - 1 - len(lang_suffix) - len(ext))
             if len(std_title_slug) > avail_title:
                 std_title_slug = _trim_on_word_boundary(std_title_slug, avail_title) or "Tieu chuan"
-            joined = f"{std_prefix} {std_title_slug}".strip()
+            joined = f"{std_prefix} {std_title_slug}{lang_suffix}".strip()
         else:
-            joined = std_prefix
+            joined = f"{std_prefix}{lang_suffix}".strip()
         if len(joined) + len(ext) > cap:
-            joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
+            if lang_suffix and cap - len(ext) - len(lang_suffix) >= 12:
+                base_part = joined[: -len(lang_suffix)].rstrip(" _-.")
+                joined = f"{_trim_on_word_boundary(base_part, cap - len(ext) - len(lang_suffix))}{lang_suffix}"
+            else:
+                joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
         candidate = f"{joined}{ext}"
         return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
 
@@ -2747,6 +2780,8 @@ def rename_or_move_document(
             doc_number=result.doc_number,
             issuer_name=result.issuer_name,
             summary=result.summary,
+            document_language=result.document_language,
+            source_path=src,
             rename_config=cfg,
         )
     else:
