@@ -3,6 +3,7 @@ extraction to propose clean standardized filenames, previewing PDFs, and renamin
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import threading
 from pathlib import Path
@@ -38,6 +39,7 @@ from pdf_doc_manager.application.document_service import DocumentService
 from pdf_doc_manager.application.file_renamer import _is_file_safe, sanitize_target_filename
 from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.infrastructure.ai.multi_provider_client import MultiProviderAiClient
+from pdf_doc_manager.infrastructure.ocr.pipeline import CancellationToken
 from pdf_doc_manager.infrastructure.pdf.factory import create_pdf_engine
 from pdf_doc_manager.infrastructure.watcher.win_context_menu import (
     install_windows_context_menu,
@@ -74,27 +76,40 @@ class _AdHocExtractWorker(QThread):
         self._use_ai = use_ai
         self._high_dpi_full_page = high_dpi_full_page
         self._cancel_event = threading.Event()
+        self._cancel_token = CancellationToken()
 
     def request_stop(self) -> None:
         self._cancel_event.set()
+        self._cancel_token.cancel()
 
     def run(self) -> None:
         cfg = self._settings_service.get_config()
         pdf_engine = create_pdf_engine()
         ai_client = MultiProviderAiClient(cfg.ai) if self._use_ai else None
-        total = len(self._indices)
+        valid_indices = [i for i in self._indices if 0 <= i < len(self._items)]
+        total = len(valid_indices)
         ok_count = 0
         err_count = 0
         cancelled = False
 
-        for step, row_idx in enumerate(self._indices, start=1):
-            if self._cancel_event.is_set():
-                cancelled = True
-                break
-            if not (0 <= row_idx < len(self._items)):
-                continue
+        if total == 0:
+            self.finished_batch.emit(0, 0, False)
+            return
+
+        if self._use_ai and ai_client is not None and ai_client.is_configured():
+            eff_workers = max(1, min(int(ai_client.recommended_workers() or 1), total))
+            mode_label = f"AI song song ({eff_workers} luồng)" if eff_workers > 1 else "AI"
+        elif self._use_ai:
+            eff_workers = 1
+            mode_label = "AI"
+        else:
+            eff_workers = max(1, min(4, int(os.cpu_count() or 2), total))
+            mode_label = f"Text/OCR ({eff_workers} luồng)" if eff_workers > 1 else "Text/OCR"
+
+        def _process_one(row_idx: int) -> tuple[int, bool]:
             item = self._items[row_idx]
-            self.progress_changed.emit(step - 1, total, f"({step}/{total}) {item.file_path.name}")
+            if self._cancel_event.is_set():
+                return row_idx, False
             try:
                 self._service.extract_and_propose_item(
                     item,
@@ -105,17 +120,76 @@ class _AdHocExtractWorker(QThread):
                     high_dpi_full_page=self._high_dpi_full_page,
                     ai_client=ai_client,
                     pdf_engine=pdf_engine,
+                    cancellation_token=self._cancel_token,
                 )
-                if item.error_message:
-                    err_count += 1
-                else:
-                    ok_count += 1
+                return row_idx, not bool(item.error_message)
             except Exception as exc:
                 item.error_message = str(exc)
                 item.source_info = f"⚠ Lỗi: {str(exc)[:60]}"
-                err_count += 1
-            self.item_updated.emit(row_idx)
-            self.progress_changed.emit(step, total, f"({step}/{total}) Xong {item.file_path.name}")
+                return row_idx, False
+
+        self.progress_changed.emit(0, total, f"{mode_label}: (0/{total}) Đang khởi chạy...")
+
+        if eff_workers <= 1:
+            for step, row_idx in enumerate(valid_indices, start=1):
+                if self._cancel_event.is_set():
+                    cancelled = True
+                    break
+                item = self._items[row_idx]
+                self.progress_changed.emit(step - 1, total, f"({step}/{total}) {item.file_path.name}")
+                _, is_ok = _process_one(row_idx)
+                if is_ok:
+                    ok_count += 1
+                else:
+                    err_count += 1
+                self.item_updated.emit(row_idx)
+                self.progress_changed.emit(step, total, f"({step}/{total}) Xong {item.file_path.name}")
+        else:
+            completed = 0
+            with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="adhoc-extract") as pool:
+                in_flight = {}
+                idx_iter = iter(valid_indices)
+                # Keep a bounded queue of 2x workers so pressing Stop cancels remaining items immediately
+                prefetch = eff_workers * 2
+                for _ in range(prefetch):
+                    if self._cancel_event.is_set():
+                        cancelled = True
+                        break
+                    nxt = next(idx_iter, None)
+                    if nxt is None:
+                        break
+                    in_flight[pool.submit(_process_one, nxt)] = nxt
+
+                while in_flight:
+                    for fut in as_completed(list(in_flight.keys())):
+                        row_idx = in_flight.pop(fut)
+                        if self._cancel_event.is_set():
+                            cancelled = True
+                            for pending_fut in list(in_flight.keys()):
+                                pending_fut.cancel()
+                            in_flight.clear()
+                            break
+                        try:
+                            _, is_ok = fut.result()
+                        except Exception as exc:
+                            item = self._items[row_idx]
+                            item.error_message = str(exc)
+                            item.source_info = f"⚠ Lỗi: {str(exc)[:60]}"
+                            is_ok = False
+                        completed += 1
+                        if is_ok:
+                            ok_count += 1
+                        else:
+                            err_count += 1
+                        self.item_updated.emit(row_idx)
+                        done_name = self._items[row_idx].file_path.name
+                        self.progress_changed.emit(
+                            completed, total, f"{mode_label}: ({completed}/{total}) Xong {done_name}"
+                        )
+                        nxt = next(idx_iter, None)
+                        if nxt is not None and not self._cancel_event.is_set():
+                            in_flight[pool.submit(_process_one, nxt)] = nxt
+                        break
 
         self.finished_batch.emit(ok_count, err_count, cancelled)
 
@@ -813,8 +887,12 @@ class AdHocRenameDialog(QDialog):
         def _work() -> tuple[bytes | None, int, str | None]:
             try:
                 eng = self.doc_service.pdf_engine
-                info = eng.inspect_document(file_path)
-                total_p = max(1, int(info.page_count or 1))
+                fast_count_fn = getattr(eng, "get_page_count", None)
+                if callable(fast_count_fn):
+                    total_p = max(1, int(fast_count_fn(file_path) or 1))
+                else:
+                    info = eng.inspect_document(file_path)
+                    total_p = max(1, int(info.page_count or 1))
                 eff_p = max(1, min(page_no, total_p))
                 png = eng.render_page_image(file_path, page_number=eff_p, dpi=130)
                 return png, total_p, None

@@ -112,6 +112,7 @@ _STANDARD_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
         "TIEU CHUAN QUOC GIA",
         "TIEU CHUAN CONG NGHIEP",
         "TIEU CHUAN / QUY CHUAN",
+        "QUY CHUAN / TIEU CHUAN",
         "QUY CHUAN",
         "QUY CHUAN KY THUAT",
         "QUY PHAM",
@@ -127,9 +128,8 @@ _STANDARD_TITLE_CUE_RE = re.compile(
 )
 _STANDARD_COVER_BOILERPLATE_RE = re.compile(
     r"^(?:UDC\s+)?(?:"
-    r"Tieu\s+chuan\s+cong\s+nghiep\s+(?:cua\s+)?Cong\s+hoa\s+Nhan\s+Dan\s+Trung\s+Hoa|"
-    r"Tieu\s+chuan\s+quoc\s+gia\s+(?:cua\s+)?(?:Cong\s+hoa\s+Nhan\s+Dan\s+Trung\s+Hoa|Viet\s+Nam)"
-    r")[\s:,\-–—]*",
+    r"Tieu\s+chuan\s+(?:cong\s+nghiep|nganh|quoc\s+gia)\s+(?:cua\s+)?(?:nuoc\s+)?(?:Cong\s+hoa\s+Nhan\s+Dan\s+Trung\s+Hoa|Viet\s+Nam)"
+    r")[\s:,\-–—]*(?:(?:TB|GB)\b[\s:,\-–—]*)?",
     re.IGNORECASE,
 )
 _ASCII_TITLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\- ]+$")
@@ -274,9 +274,15 @@ def is_standard_doc(
             return True
         if file_name and up_type in ("", "VB", "VAN BAN", "PHI VAN BAN", "HS", "HO SO"):
             stem = Path(str(file_name)).stem
-            std_from_name = extract_standard_code(stem[:48])
+            stem_no_idx = re.sub(
+                r"^(?:(?:VB|CV|HS|TC)[\s_\-]+)?\d{1,4}[\s_\-\.]+",
+                "",
+                stem,
+                flags=re.IGNORECASE,
+            ).strip()
+            std_from_name = extract_standard_code(stem_no_idx[:48])
             if std_from_name:
-                head_norm = re.sub(r"[\s_\-]+", "", re.sub(r"^\d{1,3}[\s_\-\.]+", "", stem)[:24]).upper()
+                head_norm = re.sub(r"[\s_\-]+", "", stem_no_idx[:24]).upper()
                 std_norm = re.sub(r"[\s_\-]+", "", std_from_name).upper()
                 if head_norm.startswith(std_norm[: min(6, len(std_norm))]):
                     return True
@@ -641,6 +647,7 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "TIEU CHUAN QUOC GIA": "TC",
     "TIEU CHUAN CONG NGHIEP": "TC",
     "TIEU CHUAN / QUY CHUAN": "TC",
+    "QUY CHUAN / TIEU CHUAN": "TC",
     "QUY CHUAN": "QC",
     "QUY CHUAN KY THUAT": "QC",
     "QUY PHAM": "QP",
@@ -1528,6 +1535,7 @@ def _slug_summary(
     *,
     word_separator: str = " ",
     doc_type_code: str | None = None,
+    compress_shorthands: bool = True,
 ) -> str:
     sep = word_separator if word_separator in SUPPORTED_RENAME_SEPARATORS else " "
     ascii_txt = strip_accents(summary or "").strip()
@@ -1545,7 +1553,8 @@ def _slug_summary(
         trimmed_proj = _PROJECT_TAIL_STRIP_RE.sub("", ascii_txt).strip(" ,;:-")
         if len([w for w in re.split(r"[^A-Za-z0-9]+", trimmed_proj) if w]) >= 3:
             ascii_txt = trimmed_proj
-        ascii_txt = _compress_summary_shorthands(ascii_txt)
+        if compress_shorthands:
+            ascii_txt = _compress_summary_shorthands(ascii_txt)
     if not ascii_txt:
         ascii_txt = strip_accents(fallback_stem or "").strip()
     ascii_txt = _STRAY_PLACEHOLDER_TOKEN_RE.sub(" ", ascii_txt).strip()
@@ -1833,27 +1842,41 @@ def build_standardized_filename(
         if raw_std_code:
             std_prefix = format_standard_code_for_filename(raw_std_code)
         else:
-            std_prefix = "QCVN" if "QUY CHUAN" in up_doc_type else "TC"
+            std_prefix = (
+                "QCVN"
+                if up_doc_type in ("QUY CHUAN", "QUY CHUAN KY THUAT")
+                else "TC"
+            )
 
         raw_std_title = (summary or "").strip()
         if not raw_std_title:
             raw_std_title = orig_path.stem
-            # Strip leading list index like "1. " or "1_"
-            raw_std_title = re.sub(r"^\s*\d{1,3}[\s_\-\.]+", "", raw_std_title).strip()
+            # Strip leading list index like "1. " or "VB_24 "
+            raw_std_title = re.sub(
+                r"^\s*(?:(?:VB|CV|HS|TC)[\s_\-]+)?\d{1,4}[\s_\-\.]+",
+                "",
+                raw_std_title,
+                flags=re.IGNORECASE,
+            ).strip()
             raw_std_title = _strip_standard_prefix(raw_std_title, doc_type_code=doc_type_slug)
 
         ascii_std_title = strip_accents(raw_std_title).strip()
-        # Remove duplicate leading standard code from title so it's not repeated twice
+        # Strip verbose cover boilerplate like "UDC Tieu chuan nganh cua nuoc Cong hoa Nhan Dan Trung Hoa — TB" if title remains
+        if ascii_std_title:
+            stripped_bp = _STANDARD_COVER_BOILERPLATE_RE.sub("", ascii_std_title).strip(" :,-")
+            if len([w for w in re.split(r"[^A-Za-z0-9]+", stripped_bp) if w]) >= 2:
+                ascii_std_title = stripped_bp
+        # Remove duplicate leading standard code (and optional secondary code like "/ PJ 460-2017") from title
         if raw_std_code and ascii_std_title:
-            code_in_title = extract_standard_code(ascii_std_title[:48])
+            code_in_title = extract_standard_code(ascii_std_title[:56])
             if code_in_title:
                 # Build flexible pattern matching raw_std_code with spaces/dashes/slashes/colons
                 code_tokens = [
                     re.escape(tok) for tok in re.split(r"[\s/\-:_]+", code_in_title) if tok
                 ]
-                norm_pat = r"[\s/\-:_]*".join(code_tokens)
+                norm_pat = r"[\s/\-:_\u2010-\u2015\u2212]*".join(code_tokens)
                 stripped_code_title = re.sub(
-                    rf"^\s*{norm_pat}[\s:,\-–—]*",
+                    rf"^\s*{norm_pat}(?:\s*[/,;]\s*[A-Z]{{1,4}}\s*[\-\u2010-\u2015\u2212]?\s*\d{{1,6}}(?:[:\-\u2010-\u2015\u2212]\d{{2,4}})?)?[\s:,\-–—]*",
                     "",
                     ascii_std_title,
                     count=1,
@@ -1861,11 +1884,6 @@ def build_standardized_filename(
                 ).strip()
                 if len([w for w in re.split(r"[^A-Za-z0-9]+", stripped_code_title) if w]) >= 2:
                     ascii_std_title = stripped_code_title
-        # Strip verbose cover boilerplate like "UDC Tieu chuan cong nghiep cua Cong hoa Nhan Dan Trung Hoa" if title remains
-        if ascii_std_title:
-            stripped_bp = _STANDARD_COVER_BOILERPLATE_RE.sub("", ascii_std_title).strip(" :,-")
-            if len([w for w in re.split(r"[^A-Za-z0-9]+", stripped_bp) if w]) >= 2:
-                ascii_std_title = stripped_bp
 
         std_title_slug = _slug_summary(
             ascii_std_title,
@@ -1873,6 +1891,7 @@ def build_standardized_filename(
             max_words=eff_max_words,
             word_separator=eff_summary_sep,
             doc_type_code=None,
+            compress_shorthands=False,
         )
         if std_title_slug:
             avail_title = max(12, cap - len(std_prefix) - 1 - len(ext))
@@ -2312,6 +2331,7 @@ def resolve_ban_qlda_archive_subfolder(
             "TIEU CHUAN QUOC GIA",
             "TIEU CHUAN CONG NGHIEP",
             "TIEU CHUAN / QUY CHUAN",
+            "QUY CHUAN / TIEU CHUAN",
             "QUY CHUAN",
             "QUY CHUAN KY THUAT",
             "QUY PHAM",

@@ -47,18 +47,25 @@ _CN_DOC_NUM_RE = re.compile(
 )
 
 # Technical Standards & Norms (Vietnamese TCVN/QCVN/TCXD/TCCS/TCN, Chinese TB/GB/Q-CR/JTG/CJJ/DL/SL/JGJ, International ISO/IEC/EN/UIC/ASTM/DIN/JIS)
-# Carefully excludes Vietnamese "Thông báo" numbers like "125/TB-UBND" or "TB 125-BQLDA" by requiring 4-5 digits + year for bare TB/GB.
+# Supports ASCII hyphen (-), Unicode en/em-dash (–/—), minus (−), colon (:), or space before a 4-digit year (e.g. "TB 10002—2017", "TB 10035 2018").
+# Carefully excludes Vietnamese "Thông báo" numbers like "125/TB-UBND" or "TB 125-BQLDA" by requiring 4-6 digits + 4-digit year for bare TB/GB.
+_STD_DASH = r"[\-\u2010-\u2015\u2212]"
+_STD_YR_SEP = r"(?:[:\-\u2010-\u2015\u2212]|\s+)"
 _STANDARD_CODE_RE = re.compile(
-    r"(?<![A-Za-z0-9])("
-    r"(?P<vn_std>TCVN|QCVN|TCXDVN|TCXD|TCCS)\s*[-_]?\s*(?P<vn_num>\d{1,6}(?:[\.\-]\d{1,3}){0,2}(?:[:\-](?:19|20)?\d{2})?(?:[/\-][A-ZĐ]{2,12})?)"
-    r"|(?P<tcn_pfx>\d{2}\s*TCN)\s*[-_]?\s*(?P<tcn_num>\d{1,5}(?:[\.\-]\d{1,3}){0,2}(?:[:\-](?:19|20)?\d{2})?)"
-    r"|(?P<cn_rec>(?:TB|GB|JTG|CJJ|DL|SL|JGJ|YB|HG|SY|QC|JT|DB\d{2}|SH|NB|YD|GA|AQ|NY|HJ)[/\-]T|Q[/\-]CR|TJ[/\-]GW)\s*[-_]?\s*(?P<cn_rec_num>[A-Z]?\d{1,6}(?:[\.\-]\d{1,3}){0,2}[:\-](?:19|20)?\d{2})"
-    r"|(?P<cn_mand>TB|GB)\s*[-_]?\s*(?P<cn_mand_num>\d{4,5}(?:\.\d{1,2})?[:\-](?:19|20)\d{2})"
-    r"|(?P<cn_ind>JTG|JTJ|CJJ|JGJ|CECS|TZ|SL)\s*[-_]?\s*(?P<cn_ind_num>[A-Z]?\d{1,5}(?:[\.\-]\d{1,3}){0,2}[:\-](?:19|20)?\d{2})"
-    r"|(?P<intl_pfx>ISO(?:/IEC)?|IEC|BS\s+EN|EN|DIN|JIS)\s+(?P<intl_num>[A-Z]?\d{2,6}(?:[\.\-]\d{1,3}){0,2}(?:[:\-](?:19|20)\d{2})?)"
-    r"|(?P<uic_pfx>UIC)\s+(?P<uic_num>\d{3,4}(?:-\d{1,2})?R?)"
-    r"|(?P<astm_pfx>ASTM)\s+(?P<astm_num>[A-Z]\d{1,4}(?:/[A-Z]\d{1,4}M?)?(?:-\d{2,4})?)"
-    r")(?![A-Za-z0-9])",
+    rf"(?<![A-Za-z0-9])("
+    rf"(?P<vn_std>TCVN|QCVN|TCXDVN|TCXD|TCCS)\s*(?:{_STD_DASH}|_)?\s*(?P<vn_num>\d{{1,6}}(?:[\.\-\u2010-\u2015\u2212]\d{{1,3}}){{0,2}}(?:{_STD_YR_SEP}(?:19|20)\d{{2}}|[:\-\u2010-\u2015\u2212]\d{{2}})?(?:[/\-][A-ZĐ]{{2,12}})?)"
+    rf"|(?P<tcn_pfx>\d{{2}}\s*TCN)\s*(?:{_STD_DASH}|_)?\s*(?P<tcn_num>\d{{1,5}}(?:[\.\-\u2010-\u2015\u2212]\d{{1,3}}){{0,2}}(?:{_STD_YR_SEP}(?:19|20)\d{{2}}|[:\-\u2010-\u2015\u2212]\d{{2}})?)"
+    rf"|(?P<cn_rec>(?:TB|GB|JTG|CJJ|DL|SL|JGJ|YB|HG|SY|QC|JT|DB\d{{2}}|SH|NB|YD|GA|AQ|NY|HJ)[/\-]T|Q[/\-]CR|TJ[/\-]GW)\s*(?:{_STD_DASH}|_)?\s*(?P<cn_rec_num>[A-Z]?\d{{1,6}}(?:[\.\-\u2010-\u2015\u2212]\d{{1,3}}){{0,2}}(?:{_STD_YR_SEP}(?:19|20)\d{{2}}|[:\-\u2010-\u2015\u2212]\d{{2}}))"
+    rf"|(?P<cn_mand>TB|GB)\s*(?:{_STD_DASH}|_)?\s*(?P<cn_mand_num>\d{{4,6}}(?:\.\d{{1,2}})?{_STD_YR_SEP}(?:19|20)\d{{2}})"
+    rf"|(?P<cn_ind>JTG|JTJ|CJJ|JGJ|CECS|TZ|SL)\s*(?:{_STD_DASH}|_)?\s*(?P<cn_ind_num>[A-Z]?\d{{1,5}}(?:[\.\-\u2010-\u2015\u2212]\d{{1,3}}){{0,2}}(?:{_STD_YR_SEP}(?:19|20)\d{{2}}|[:\-\u2010-\u2015\u2212]\d{{2}}))"
+    rf"|(?P<intl_pfx>ISO(?:/IEC)?|IEC|BS\s+EN|EN|DIN|JIS)\s+(?P<intl_num>[A-Z]?\d{{2,6}}(?:[\.\-\u2010-\u2015\u2212]\d{{1,3}}){{0,2}}(?:{_STD_YR_SEP}(?:19|20)\d{{2}})?)"
+    rf"|(?P<uic_pfx>UIC)\s+(?P<uic_num>\d{{3,4}}(?:{_STD_DASH}\d{{1,2}})?R?)"
+    rf"|(?P<astm_pfx>ASTM)\s+(?P<astm_num>[A-Z]\d{{1,4}}(?:/[A-Z]\d{{1,4}}M?)?(?:{_STD_DASH}\d{{2,4}})?)"
+    rf")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_SECONDARY_STD_REF_TAIL_RE = re.compile(
+    rf"^[\s/,;(]+(?:[A-Z]{{1,4}}\s*{_STD_DASH}?\s*\d{{1,6}}(?:[:\-\u2010-\u2015\u2212]\d{{2,4}})?)\)?\s*$",
     re.IGNORECASE,
 )
 
@@ -79,7 +86,11 @@ def _format_standard_match(m: re.Match[str]) -> str:
         if pfx:
             num = m.group(num_key) or ""
             clean_pfx = re.sub(r"\s+", " ", pfx.strip()).upper()
-            clean_num = re.sub(r"\s+", "", num.strip()).upper()
+            # Normalize Unicode dashes (–, —, −) to ASCII '-' and space before 4-digit year to '-'
+            clean_num = re.sub(r"[\u2010-\u2015\u2212]+", "-", num.strip()).upper()
+            clean_num = re.sub(r"\s+(?=(?:19|20)\d{2}\b)", "-", clean_num)
+            clean_num = re.sub(r"\s+", "", clean_num)
+            clean_num = re.sub(r"-{2,}", "-", clean_num)
             return f"{clean_pfx} {clean_num}".strip()
     return re.sub(r"\s+", " ", m.group(1).strip()).upper()
 
@@ -96,12 +107,17 @@ def extract_standard_code(text: str | None) -> str | None:
 
 
 def is_standard_code(value: str | None) -> bool:
-    """Return True when `value` itself is a technical standard/norm code (e.g. `TB 10001-2016`, `TCVN 9362:2012`)."""
+    """Return True when `value` is a technical standard/norm code (including paired archive refs like `TB 10002—2017 / PJ 460—2017`)."""
     raw = (value or "").strip()
     if not raw:
         return False
-    m = _STANDARD_CODE_RE.fullmatch(raw)
-    return m is not None
+    m = _STANDARD_CODE_RE.match(raw)
+    if m is None:
+        return False
+    tail = raw[m.end() :].strip()
+    if not tail:
+        return True
+    return _SECONDARY_STD_REF_TAIL_RE.match(tail) is not None
 
 
 def format_standard_code_for_filename(code: str | None) -> str:

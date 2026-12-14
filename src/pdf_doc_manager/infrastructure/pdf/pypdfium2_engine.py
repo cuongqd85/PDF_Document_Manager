@@ -430,6 +430,21 @@ class Pypdfium2Engine:
                 if doc is not None:
                     doc.close()
 
+    def get_page_count(self, file_path: Path) -> int:
+        """O(1) page count lookup without iterating/extracting text from all pages (critical for 200-500 page PDFs)."""
+        if not os.path.exists(to_windows_long_path(file_path)):
+            return 0
+        with _PDFIUM_LOCK:
+            doc = None
+            try:
+                doc = _open_pdf_document(file_path)
+                return max(0, int(len(doc)))
+            except Exception:
+                return 0
+            finally:
+                if doc is not None:
+                    doc.close()
+
     def inspect_document(self, file_path: Path) -> PdfDocumentInfo:
         """Inspect PDF structure, page count, page sizes, metadata, and text presence."""
         if not os.path.exists(to_windows_long_path(file_path)):

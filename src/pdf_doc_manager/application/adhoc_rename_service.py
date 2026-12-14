@@ -20,6 +20,7 @@ from pdf_doc_manager.application.file_renamer import (
     fit_filename_to_path_limit,
     is_contract_or_minutes_doc,
     is_design_or_survey_dossier_doc,
+    is_standard_doc,
     is_standardized_filename,
     is_technical_dossier_doc,
 )
@@ -215,6 +216,7 @@ class AdHocRenameService:
         high_dpi_full_page: bool = False,
         ai_client: Any | None = None,
         pdf_engine: IPdfEngine | None = None,
+        cancellation_token: Any | None = None,
     ) -> AdHocFileItem:
         """Re-extract metadata from `item.file_path` (AI Vision or local Text/OCR) and update `item.proposed_name`."""
         item.error_message = ""
@@ -225,10 +227,15 @@ class AdHocRenameService:
 
         eng = pdf_engine or self.pdf_engine
         try:
-            info = eng.inspect_document(item.file_path)
-            item.page_count = max(1, int(info.page_count or 1))
+            fast_count_fn = getattr(eng, "get_page_count", None)
+            if callable(fast_count_fn):
+                cnt = int(fast_count_fn(item.file_path) or 0)
+                item.page_count = max(1, cnt or int(item.page_count or 1))
+            else:
+                info = eng.inspect_document(item.file_path)
+                item.page_count = max(1, int(info.page_count or 1))
         except Exception as exc:
-            logger.debug("inspect_document fallback for %s: %s", item.file_path.name, exc)
+            logger.debug("page_count lookup fallback for %s: %s", item.file_path.name, exc)
             item.page_count = max(1, int(item.page_count or 1))
 
         result: ExtractionResult | None = None
@@ -238,27 +245,35 @@ class AdHocRenameService:
         if use_ai and ai_config is not None:
             client = ai_client or MultiProviderAiClient(ai_config)
             if getattr(client, "is_configured", lambda: False)():
-                use_full_page = bool(
-                    high_dpi_full_page
+                is_std_or_cover = bool(
+                    is_standard_doc(item.doc_type, item.doc_number, item.summary, item.file_path.name)
                     or is_design_or_survey_dossier_doc(item.doc_type, item.summary, item.file_path.name)
                     or is_technical_dossier_doc(item.doc_type, item.file_path.name)
+                    or item.page_count >= 30
+                )
+                use_full_page = bool(
+                    high_dpi_full_page
+                    or is_std_or_cover
                     or is_contract_or_minutes_doc(item.doc_type, item.file_path.name)
                 )
                 try:
                     if use_full_page:
                         want_footer = (
                             2 <= item.page_count <= 15
-                            and not is_design_or_survey_dossier_doc(
-                                item.doc_type, item.summary, item.file_path.name
-                            )
+                            and not is_std_or_cover
                         )
+                        # Fast crisp cover render (150 DPI / 1120px) when high_dpi_full_page=False so thick
+                        # standards & dossiers never waste time rendering 200+ DPI or probing interior pages.
+                        eff_dpi = 220 if high_dpi_full_page else (150 if is_std_or_cover else 185)
+                        eff_width = 1360 if high_dpi_full_page else (1120 if is_std_or_cover else 1240)
+                        eff_max_bytes = 220_000 if high_dpi_full_page else (145_000 if is_std_or_cover else 185_000)
                         jpeg_bytes = build_full_page1_high_dpi_jpeg(
                             eng,
                             item.file_path,
-                            dpi=220 if high_dpi_full_page else 200,
-                            max_width_px=1360 if high_dpi_full_page else 1280,
-                            jpeg_quality=int(getattr(ai_config, "jpeg_quality", 80) or 80),
-                            max_bytes=220_000 if high_dpi_full_page else 195_000,
+                            dpi=eff_dpi,
+                            max_width_px=eff_width,
+                            jpeg_quality=int(getattr(ai_config, "jpeg_quality", 78) or 78),
+                            max_bytes=eff_max_bytes,
                             page_count=item.page_count,
                             include_last_page_footer=want_footer,
                         )
@@ -273,11 +288,19 @@ class AdHocRenameService:
                             max_width_px=min(1024, int(getattr(ai_config, "max_width_px", 1024) or 1024)),
                             jpeg_quality=int(getattr(ai_config, "jpeg_quality", 78) or 78),
                         )
-                    payload = client.extract_metadata_from_image(
-                        jpeg_bytes,
-                        file_name=item.file_path.name,
-                        page_count=item.page_count,
-                    )
+                    try:
+                        payload = client.extract_metadata_from_image(
+                            jpeg_bytes,
+                            file_name=item.file_path.name,
+                            page_count=item.page_count,
+                            cancellation_token=cancellation_token,
+                        )
+                    except TypeError:
+                        payload = client.extract_metadata_from_image(
+                            jpeg_bytes,
+                            file_name=item.file_path.name,
+                            page_count=item.page_count,
+                        )
                     result = build_extraction_result_from_ai_payload(
                         payload,
                         file_path=item.file_path,

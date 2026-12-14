@@ -53,6 +53,7 @@ TECHNICAL_DOSSIER_DOC_TYPES_UPPER: frozenset[str] = frozenset(
         "TIEU CHUAN QUOC GIA",
         "TIEU CHUAN CONG NGHIEP",
         "TIEU CHUAN / QUY CHUAN",
+        "QUY CHUAN / TIEU CHUAN",
         "QUY CHUAN",
         "QUY CHUAN KY THUAT",
         "QUY PHAM",

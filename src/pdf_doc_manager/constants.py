@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v2.0.1."""
+"""Application-wide constants for PDF Document Manager v2.0.2."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."

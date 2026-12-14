@@ -78,6 +78,7 @@ from pdf_doc_manager.infrastructure.ai.multi_provider_client import (
 from pdf_doc_manager.infrastructure.ai.proxy_vision_client import ProxyQuotaError
 from pdf_doc_manager.application.file_renamer import (
     is_contract_or_minutes_doc,
+    is_standard_doc,
     is_technical_dossier_doc,
 )
 from pdf_doc_manager.infrastructure.ai.scan_image_optimizer import (
@@ -972,24 +973,33 @@ class ExtractionService:
             default=0.0,
         )
         is_heavy_cad_sheet = (bytes_per_page >= 15 * 1024 * 1024) or (p1_max_pt > 1250.0)
-        auto_full_page_hint = is_contract_or_minutes_doc(
-            doc.doc_type,
-            doc.file_name,
-            include_non_admin=False,
-            review_status=doc.review_status,
-        ) or is_technical_dossier_doc(doc.doc_type, doc.file_name)
+        auto_full_page_hint = (
+            is_contract_or_minutes_doc(
+                doc.doc_type,
+                doc.file_name,
+                include_non_admin=False,
+                review_status=doc.review_status,
+            )
+            or is_technical_dossier_doc(doc.doc_type, doc.file_name)
+            or is_standard_doc(doc.doc_type, doc.doc_number, doc.summary, doc.file_name)
+            or page_count >= 30
+        )
         use_full_page_stage1 = bool(
             high_dpi_full_page
             or (page_count > 1 and auto_full_page_hint and not is_heavy_cad_sheet)
         )
         if use_full_page_stage1:
+            is_std_or_thick = bool(
+                is_standard_doc(doc.doc_type, doc.doc_number, doc.summary, doc.file_name)
+                or page_count >= 30
+            )
             jpeg_bytes = build_full_page1_high_dpi_jpeg(
                 pdf_engine,
                 file_path,
-                dpi=220 if high_dpi_full_page else 200,
-                max_width_px=1360 if high_dpi_full_page else 1280,
+                dpi=220 if high_dpi_full_page else (150 if is_std_or_thick else 190),
+                max_width_px=1360 if high_dpi_full_page else (1120 if is_std_or_thick else 1280),
                 jpeg_quality=int(getattr(ai_config, "jpeg_quality", 80) or 80),
-                max_bytes=220_000 if high_dpi_full_page else 195_000,
+                max_bytes=220_000 if high_dpi_full_page else (145_000 if is_std_or_thick else 195_000),
             )
         else:
             jpeg_bytes = build_optimized_scan_jpeg(

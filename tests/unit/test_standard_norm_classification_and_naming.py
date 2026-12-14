@@ -253,3 +253,138 @@ def test_offline_and_ai_reconciliation_for_standards() -> None:
     validated = DocumentCrossValidator().validate(ai_res)
     assert "MISSING_OR_INVALID_DATE" not in validated.warning_codes
     assert "MISSING_DOC_NUMBER" not in validated.warning_codes
+
+
+def test_v202_em_dash_space_year_dual_code_and_boilerplate_edge_cases() -> None:
+    """Reproduces every edge case from the 88-PDF railway standard batch screenshot."""
+    # 1. Unicode em-dash + paired PJ code: "TB 10002—2017 / PJ 460—2017"
+    assert extract_standard_code("TB 10002—2017 / PJ 460—2017") == "TB 10002-2017"
+    assert is_standard_code("TB 10002—2017 / PJ 460—2017") is True
+    name_tb2 = build_standardized_filename(
+        "VB_2 TB 100002 2017.pdf",
+        doc_type="Tiêu chuẩn",
+        doc_number="TB 10002—2017 / PJ 460—2017",
+        summary="QUY PHẠM THIẾT KẾ CẦU VÀ CỐNG ĐƯỜNG SẮT",
+    )
+    assert name_tb2 == "TB 10002-2017 Quy pham thiet ke cau va cong duong sat.pdf"
+    assert is_standardized_filename(name_tb2) is True
+
+    # 2. Space-separated year in filename when doc_number is missing: "VB_24 TB 10035 2018.pdf"
+    assert extract_standard_code("VB_24 TB 10035 2018") == "TB 10035-2018"
+    assert extract_standard_code("VB_27 TB10041 2018") == "TB 10041-2018"
+    meta_vb24 = parse_filename_metadata("VB_24 TB 10035 2018.pdf")
+    assert meta_vb24.doc_number == "TB 10035-2018"
+    assert meta_vb24.doc_type_hint == "Tiêu chuẩn"
+    name_vb24 = build_standardized_filename(
+        "VB_24 TB 10035 2018.pdf",
+        doc_type="Tiêu chuẩn",
+        doc_number=None,
+        summary="Quy phạm Thiết kế Kết cấu Nền đất Đường sắt Đặc biệt",
+    )
+    assert name_vb24 == "TB 10035-2018 Quy pham Thiet ke Ket cau Nen dat Duong sat Dac biet.pdf"
+    assert is_standardized_filename(name_vb24) is True
+
+    # 3. "Quy chuẩn / Tiêu chuẩn" + Chinese industry boilerplate must NEVER turn into "QCVN Tieu chuan nganh..."
+    name_vb3 = build_standardized_filename(
+        "VB_3 TB 10003 2016.pdf",
+        doc_type="Quy chuẩn / Tiêu chuẩn",
+        doc_number=None,
+        summary="Tiêu chuẩn ngành của nước Cộng hòa Nhân dân Trung Hoa — TB Quy phạm thiết kế hầm đường sắt",
+    )
+    assert name_vb3 == "TB 10003-2016 Quy pham thiet ke ham duong sat.pdf"
+    assert is_standardized_filename(name_vb3) is True
+
+    # 4. Do NOT corrupt "thiết kế cơ sở bảo trì" into "TKCS bao tri" inside standard titles!
+    name_vb21 = build_standardized_filename(
+        "VB_21 TB 10028 2016.pdf",
+        doc_type="Tiêu chuẩn",
+        doc_number="TB 10028-2016",
+        summary="Quy phạm thiết kế cơ sở bảo trì đoàn tàu điện động lực",
+    )
+    assert "TKCS" not in name_vb21
+    assert name_vb21 == "TB 10028-2016 Quy pham thiet ke co so bao tri doan tau dien dong luc.pdf"
+
+    # 5. AI payload with em-dash + secondary PJ code normalizes cleanly to "TB 10002-2017"
+    ai_res = build_extraction_result_from_ai_payload(
+        {
+            "is_administrative_document": True,
+            "doc_number": "TB 10002—2017 / PJ 460—2017",
+            "issue_date": "2017-01-02",
+            "doc_type": "Tiêu chuẩn",
+            "issuer_name": "CỤC ĐƯỜNG SẮT NHÀ NƯỚC",
+            "summary": "QUY PHẠM THIẾT KẾ CẦU VÀ CỐNG ĐƯỜNG SẮT",
+            "document_group": "Thiết kế",
+        },
+        file_path=Path("VB_2 TB 100002 2017.pdf"),
+        page_count=331,
+    )
+    assert ai_res.doc_number == "TB 10002-2017"
+    assert ai_res.doc_type == "Tiêu chuẩn"
+
+
+def test_v202_adhoc_rename_uses_fast_page_count_and_page1_only_for_thick_standards(
+    tmp_path: Path,
+    initialized_db,
+) -> None:
+    """AdHocRenameService uses O(1) get_page_count (never full inspect_document) and renders Page 1 only."""
+    from PIL import Image
+    import io
+    from pdf_doc_manager.application.adhoc_rename_service import AdHocFileItem, AdHocRenameService
+    from pdf_doc_manager.config import AiConfig, AutoRenameConfig
+
+    db = initialized_db
+    pdf_file = tmp_path / "VB_2 TB 100002 2017.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 800), color=(255, 255, 255)).save(buf, format="PNG")
+    dummy_png = buf.getvalue()
+
+    class _SpyPdfEngine:
+        def __init__(self) -> None:
+            self.inspect_called = False
+            self.page_count_called = False
+            self.rendered_pages: list[int] = []
+
+        def get_page_count(self, file_path: Path) -> int:
+            self.page_count_called = True
+            return 331
+
+        def inspect_document(self, file_path: Path):  # pragma: no cover - must NOT be called!
+            self.inspect_called = True
+            raise AssertionError("inspect_document must not be called when get_page_count exists!")
+
+        def render_page_image(self, file_path: Path, page_number: int = 1, dpi: int = 150, **kwargs) -> bytes:
+            self.rendered_pages.append(int(page_number))
+            return dummy_png
+
+    class _StubAiClient:
+        def is_configured(self) -> bool:
+            return True
+
+        def extract_metadata_from_image(self, jpeg_bytes: bytes, **kwargs) -> dict[str, object]:
+            return {
+                "is_administrative_document": True,
+                "doc_number": "TB 10002—2017 / PJ 460—2017",
+                "doc_type": "Tiêu chuẩn",
+                "summary": "QUY PHẠM THIẾT KẾ CẦU VÀ CỐNG ĐƯỜNG SẮT",
+            }
+
+    spy = _SpyPdfEngine()
+    svc = AdHocRenameService(db, pdf_engine=spy)  # type: ignore[arg-type]
+    item = AdHocFileItem(file_path=pdf_file)
+    svc.extract_and_propose_item(
+        item,
+        rename_config=AutoRenameConfig(),
+        ai_config=AiConfig(enabled=True, api_keys=["AIzaSyDummyKeyForTest1234567890"]),
+        use_ai=True,
+        high_dpi_full_page=False,
+        ai_client=_StubAiClient(),
+        pdf_engine=spy,  # type: ignore[arg-type]
+    )
+    assert spy.page_count_called is True
+    assert spy.inspect_called is False
+    assert spy.rendered_pages == [1]  # NEVER renders page 331 or interior pages!
+    assert item.page_count == 331
+    assert item.proposed_name == "TB 10002-2017 Quy pham thiet ke cau va cong duong sat.pdf"
+

@@ -308,10 +308,15 @@ def parse_filename_metadata(file_name: str | Path | None) -> FilenameMetadata:
     doc_number: str | None = None
     doc_type_hint: str | None = None
 
-    # 0. Technical standard / norm filenames (e.g. "TB 10001-2016 Quy pham...", "1_TB 10001-2016...", "TCVN 11823-2017...")
+    # 0. Technical standard / norm filenames (e.g. "TB 10001-2016 Quy pham...", "VB_24 TB 10035 2018.pdf", "1_TB 10001-2016...", "TCVN 11823-2017...")
     # Must run BEFORE _DOC_TYPE_PREFIX_RE so "TB 10001-2016" is never misread as "10001/2016" (Thông báo) or "1/TB".
     if tail:
-        tail_no_idx = re.sub(r"^\d{1,3}[\s_\-\.]+(?=[A-Za-z])", "", tail).strip()
+        tail_no_idx = re.sub(
+            r"^(?:(?:VB|CV|HS|TC)[\s_\-]+)?\d{1,4}[\s_\-\.]+(?=[A-Za-z])",
+            "",
+            tail,
+            flags=re.IGNORECASE,
+        ).strip()
         std_cand = extract_standard_code(tail_no_idx[:48])
         if std_cand:
             # Verify the standard code actually starts at/near the head of the filename (not buried in a letter subject)
