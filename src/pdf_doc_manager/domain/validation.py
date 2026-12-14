@@ -48,6 +48,16 @@ TECHNICAL_DOSSIER_DOC_TYPES_UPPER: frozenset[str] = frozenset(
         "BAO CAO THAM TRA",
         "CHUNG CHI / CO-CQ",
         "CHUNG CHI",
+        "TIEU CHUAN",
+        "TIEU CHUAN KY THUAT",
+        "TIEU CHUAN QUOC GIA",
+        "TIEU CHUAN CONG NGHIEP",
+        "TIEU CHUAN / QUY CHUAN",
+        "QUY CHUAN",
+        "QUY CHUAN KY THUAT",
+        "QUY PHAM",
+        "STANDARD",
+        "TECHNICAL STANDARD",
     }
 )
 

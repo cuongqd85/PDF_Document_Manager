@@ -50,6 +50,8 @@
     {"code": "BCKS", "name": "Báo cáo khảo sát", "aliases": ["Bao cao khao sat", "BCKS"]},
     {"code": "BCTT", "name": "Báo cáo thẩm tra", "aliases": ["Bao cao tham tra", "BCTT"]},
     {"code": "BBNT", "name": "Biên bản nghiệm thu", "aliases": ["Bien ban nghiem thu", "BBNT"]},
-    {"code": "CC", "name": "Chứng chỉ / CO-CQ", "aliases": ["Chung chi", "CO-CQ", "CO/CQ", "CC"]}
+    {"code": "CC", "name": "Chứng chỉ / CO-CQ", "aliases": ["Chung chi", "CO-CQ", "CO/CQ", "CC"]},
+    {"code": "TC", "name": "Tiêu chuẩn", "aliases": ["Tieu chuan", "Tieu chuan ky thuat", "Tieu chuan quoc gia", "Tieu chuan cong nghiep", "Quy pham", "Quy pham thiet ke", "Quy pham thi cong", "Quy pham nghiem thu", "TCVN", "TCCS", "TCXD", "TCXDVN", "TC"]},
+    {"code": "QCVN", "name": "Quy chuẩn", "aliases": ["Quy chuan", "Quy chuan ky thuat", "Quy chuan ky thuat quoc gia", "QCVN"]}
   ]
 }

@@ -46,6 +46,84 @@ _CN_DOC_NUM_RE = re.compile(
     r"([\u4e00-\u9fff]{2,14}\s*[〔\[\(（]\s*(?:19|20)\d{2}\s*[〕\]\)）]\s*\d{1,6}\s*号)"
 )
 
+# Technical Standards & Norms (Vietnamese TCVN/QCVN/TCXD/TCCS/TCN, Chinese TB/GB/Q-CR/JTG/CJJ/DL/SL/JGJ, International ISO/IEC/EN/UIC/ASTM/DIN/JIS)
+# Carefully excludes Vietnamese "Thông báo" numbers like "125/TB-UBND" or "TB 125-BQLDA" by requiring 4-5 digits + year for bare TB/GB.
+_STANDARD_CODE_RE = re.compile(
+    r"(?<![A-Za-z0-9])("
+    r"(?P<vn_std>TCVN|QCVN|TCXDVN|TCXD|TCCS)\s*[-_]?\s*(?P<vn_num>\d{1,6}(?:[\.\-]\d{1,3}){0,2}(?:[:\-](?:19|20)?\d{2})?(?:[/\-][A-ZĐ]{2,12})?)"
+    r"|(?P<tcn_pfx>\d{2}\s*TCN)\s*[-_]?\s*(?P<tcn_num>\d{1,5}(?:[\.\-]\d{1,3}){0,2}(?:[:\-](?:19|20)?\d{2})?)"
+    r"|(?P<cn_rec>(?:TB|GB|JTG|CJJ|DL|SL|JGJ|YB|HG|SY|QC|JT|DB\d{2}|SH|NB|YD|GA|AQ|NY|HJ)[/\-]T|Q[/\-]CR|TJ[/\-]GW)\s*[-_]?\s*(?P<cn_rec_num>[A-Z]?\d{1,6}(?:[\.\-]\d{1,3}){0,2}[:\-](?:19|20)?\d{2})"
+    r"|(?P<cn_mand>TB|GB)\s*[-_]?\s*(?P<cn_mand_num>\d{4,5}(?:\.\d{1,2})?[:\-](?:19|20)\d{2})"
+    r"|(?P<cn_ind>JTG|JTJ|CJJ|JGJ|CECS|TZ|SL)\s*[-_]?\s*(?P<cn_ind_num>[A-Z]?\d{1,5}(?:[\.\-]\d{1,3}){0,2}[:\-](?:19|20)?\d{2})"
+    r"|(?P<intl_pfx>ISO(?:/IEC)?|IEC|BS\s+EN|EN|DIN|JIS)\s+(?P<intl_num>[A-Z]?\d{2,6}(?:[\.\-]\d{1,3}){0,2}(?:[:\-](?:19|20)\d{2})?)"
+    r"|(?P<uic_pfx>UIC)\s+(?P<uic_num>\d{3,4}(?:-\d{1,2})?R?)"
+    r"|(?P<astm_pfx>ASTM)\s+(?P<astm_num>[A-Z]\d{1,4}(?:/[A-Z]\d{1,4}M?)?(?:-\d{2,4})?)"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def _format_standard_match(m: re.Match[str]) -> str:
+    """Normalize a regex match of `_STANDARD_CODE_RE` into clean canonical form like `TB 10001-2016`."""
+    for pfx_key, num_key in (
+        ("vn_std", "vn_num"),
+        ("tcn_pfx", "tcn_num"),
+        ("cn_rec", "cn_rec_num"),
+        ("cn_mand", "cn_mand_num"),
+        ("cn_ind", "cn_ind_num"),
+        ("intl_pfx", "intl_num"),
+        ("uic_pfx", "uic_num"),
+        ("astm_pfx", "astm_num"),
+    ):
+        pfx = m.group(pfx_key)
+        if pfx:
+            num = m.group(num_key) or ""
+            clean_pfx = re.sub(r"\s+", " ", pfx.strip()).upper()
+            clean_num = re.sub(r"\s+", "", num.strip()).upper()
+            return f"{clean_pfx} {clean_num}".strip()
+    return re.sub(r"\s+", " ", m.group(1).strip()).upper()
+
+
+def extract_standard_code(text: str | None) -> str | None:
+    """Extract the first technical standard/norm code (e.g. `TB 10001-2016`, `TCVN 11823-2017`, `QCVN 02:2022/BXD`)."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    m = _STANDARD_CODE_RE.search(raw)
+    if not m:
+        return None
+    return _format_standard_match(m)
+
+
+def is_standard_code(value: str | None) -> bool:
+    """Return True when `value` itself is a technical standard/norm code (e.g. `TB 10001-2016`, `TCVN 9362:2012`)."""
+    raw = (value or "").strip()
+    if not raw:
+        return False
+    m = _STANDARD_CODE_RE.fullmatch(raw)
+    return m is not None
+
+
+def format_standard_code_for_filename(code: str | None) -> str:
+    """Format a standard code safely for Windows filenames while preserving `PREFIX NUMBER-YEAR` spacing.
+
+    Examples:
+      - `TB 10001-2016` -> `TB 10001-2016`
+      - `TB/T 3193-2016` -> `TB-T 3193-2016`
+      - `Q/CR 9211-2015` -> `Q-CR 9211-2015`
+      - `TCVN 11823-1:2017` -> `TCVN 11823-1-2017`
+      - `QCVN 02:2022/BXD` -> `QCVN 02-2022-BXD`
+    """
+    extracted = extract_standard_code(code)
+    raw = extracted or (code or "").strip()
+    if not raw:
+        return ""
+    cleaned = raw.replace("/", "-").replace("\\", "-").replace(":", "-")
+    cleaned = re.sub(r"[^A-Za-z0-9\-\.\s]+", "-", cleaned)
+    cleaned = re.sub(r"-{2,}", "-", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" -.")
+    return cleaned[:40]
+
 # English / FIDIC correspondence & contract labels: "Our Ref:", "Ref.:", "Letter No.:", "No.:"
 _EN_DOC_NUM_LABELED_RE = re.compile(
     r"(?<!Your\s)(?:^|\b)(?:Our\s+Ref\.?|Ref\.?|Letter\s+No\.?|Contract\s+No\.?|No\.?)\s*[:\-]?\s*"
@@ -247,9 +325,11 @@ def normalize_doc_number(raw_number: str) -> str:
 
 
 def is_valid_doc_number_structure(value: str | None) -> tuple[bool, float]:
-    """Validate administrative or international FIDIC doc number syntax."""
+    """Validate administrative, technical standard, or international FIDIC doc number syntax."""
     if not value:
         return False, 0.0
+    if is_standard_code(value):
+        return True, 0.95
     raw_lead = re.match(r"^\s*(\d{6}|\d{8})(?=[\s_\-/])", value)
     if raw_lead and is_compact_date_digits(raw_lead.group(1)):
         return False, 0.10
@@ -462,6 +542,20 @@ def extract_doc_number(
                 rule_name = "regex_cn_doc_number"
                 structure_conf = 0.86
                 rule_conf = 0.86
+                break
+
+    # 3c. Technical standard / norm code on cover page (e.g. "TB 10001-2016", "TCVN 11823-2017", "QCVN 02:2022/BXD")
+    if raw_val is None:
+        for ln in candidates:
+            if _is_non_primary_doc_line(ln) or ln.line_index > 18:
+                continue
+            std_code = extract_standard_code(ln.text)
+            if std_code:
+                raw_val = std_code
+                matched_line = ln
+                rule_name = "regex_standard_code"
+                structure_conf = 0.95
+                rule_conf = 0.94
                 break
 
     if raw_val is None:

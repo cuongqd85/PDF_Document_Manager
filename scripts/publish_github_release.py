@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v2.0.0.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v2.0.1.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v2.0.0"
-RELEASE_TITLE = "PDF Document Manager v2.0.0"
+TAG_NAME = "v2.0.1"
+RELEASE_TITLE = "PDF Document Manager v2.0.1"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,25 +249,19 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v1.4.19`–`v1.4.31` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v2.0.0` / `v1.4.19`–`v1.4.31` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v2.0.0\n\n"
-        "Phiên bản **v2.0.0** tổng hợp và hoàn thiện toàn diện hiệu năng xử lý hồ sơ lớn, AI song ngữ, chuẩn hóa tên file Ban QLDA và tích hợp hệ thống Windows:\n\n"
-        "- **Hiệu năng Quét & Trích xuất bản vẽ CAD / Báo cáo FS siêu tốc:**\n"
-        "  - Đọc PDF 1 lượt duy nhất, chặn treo bản vẽ vector khổ lớn (>30 phút → vài giây), hiển thị tiến độ thời gian thực mượt từ `1%` đến `100%` và hủy tức thì.\n"
-        "  - Chống nghẽn khóa PDFium khi chạy AI song song 8 luồng trên bản vẽ CAD nặng, bỏ qua bước OCR/Stage 2 thừa cho Bản vẽ, FS, Hồ sơ thiết kế — **tiết kiệm ~45% quota API**.\n"
-        "- **Trích xuất AI Vision đa nhà cung cấp & Song ngữ Trung – Việt (`LCHNHP`):**\n"
-        "  - Hỗ trợ Gemini, Groq, OpenRouter, Mistral, Ollama và Free Proxy; tự đọc nhãn `Số văn bản:`, lấy ngày ban hành tại chân trang cuối dưới con dấu đỏ, và quét nét nguyên Trang 1 (220 DPI) cho Hợp đồng / PLHĐ / Biên bản / Hồ sơ kỹ thuật.\n"
-        "- **Chuẩn hóa tên file gọn chuẩn Ban QLDA:**\n"
-        "  - Văn bản hành chính & Thẩm định (`BCTD-CQLXD`): giữ tiền tố ngày `YYMMDD`, viết tắt chức danh/cơ quan/thuật ngữ (`TT BXD`, `GPMB`, `V4`, `CT3`, `Cuc3`...), khoảng trắng dễ đọc & tìm kiếm.\n"
-        "  - Hồ sơ Thiết kế (`HSTKKT`, `TKBVTC`, `TKCS`) & Khảo sát (`BCKS`): bỏ ngày tháng & `KhongSo`, giữ số Quyển/Tập La Mã (`QI`, `QII-1`...).\n"
-        "- **Tích hợp Windows & Thao tác hàng loạt mượt mà:**\n"
-        "  - Menu chuột phải trực tiếp trên **Windows Explorer** (chọn 1/nhiều file PDF hoặc thư mục bất kỳ), tự lọc file chưa đổi tên và hỗ trợ **Hoàn tác** an toàn.\n"
-        "  - Tích chọn **Tự khởi động cùng Windows** (chạy ngầm dưới khay hệ thống, không popup thừa khi thu nhỏ), hỗ trợ đồng bộ dữ liệu dùng chung `%LOCALAPPDATA%` giữa bản Portable và bản cài `Setup.exe`.\n"
-        "  - Duyệt đạt hàng loạt theo tích chọn trên mọi trang, tìm kiếm toàn văn FTS5 tức thì và copy/kéo-thả file PDF thẳng sang Gemini / ChatGPT / NotebookLM.\n\n"
+        "## PDF Document Manager v2.0.1\n\n"
+        "Phiên bản **v2.0.1** bổ sung phân loại & đổi tên chuẩn cho **Tiêu chuẩn / Quy chuẩn / Quy phạm** kỹ thuật:\n\n"
+        "- **Đổi tên file chuẩn dạng Tiêu chuẩn / Quy chuẩn (`<Mã tiêu chuẩn> <Tên tiêu chuẩn>`):**\n"
+        "  - Tự động đặt tên không dấu, bỏ tiền tố ngày cho các tiêu chuẩn/quy phạm kỹ thuật (VD: `TB 10001-2016 Quy pham thiet ke nen duong sat.pdf`, `TCVN 11823-1-2017 ...`, `QCVN 02-2022-BXD ...`, `TB-T 3193-2016 ...`, `Q-CR 9211-2015 ...`).\n"
+        "  - Hỗ trợ nhận diện bộ tiêu chuẩn Việt Nam (`TCVN`, `QCVN`, `TCXD`, `TCXDVN`, `TCCS`, `22 TCN`), Trung Quốc (`TB`, `TB/T`, `Q/CR`, `GB`, `GB/T`, `JTG`, `CJJ`, `DL/T`, `SL`, `JGJ`) và quốc tế (`ISO`, `IEC`, `EN`, `UIC`, `ASTM`, `DIN`, `JIS`) mà không nhầm lẫn với `Thông báo` hành chính (`.../TB-...`).\n"
+        "- **Khắc phục triệt để lỗi đọc nhầm `1/TB` & phân loại sai thành `Quyết định`:**\n"
+        "  - Cập nhật `doc_number_parser`, `filename_cross_checker`, `doc_type_classifier`, từ điển `doc_types_nd30.json` và prompt + bộ hậu kiểm AI Vision để phân loại chính xác trang bìa tiêu chuẩn/quy phạm là `Tiêu chuẩn` / `Quy chuẩn`, giữ nguyên đầy đủ mã tiêu chuẩn (như `TB 10001-2016`).\n"
+        "  - Tự khôi phục mã tiêu chuẩn từ tên file gốc/trích yếu khi đổi tên các bản ghi cũ, đồng thời định tuyến lưu trữ về `02_Thiet_ke_Du_toan`.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         f"{abi_line}"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"

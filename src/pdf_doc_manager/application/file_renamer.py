@@ -44,6 +44,11 @@ from pdf_doc_manager.constants import (
     SUPPORTED_RENAME_SEPARATORS,
 )
 from pdf_doc_manager.domain.models import ExtractionResult
+from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
+    extract_standard_code,
+    format_standard_code_for_filename,
+    is_standard_code,
+)
 from pdf_doc_manager.infrastructure.extraction.normalizer import (
     strip_accents,
     to_matching_upper,
@@ -96,8 +101,38 @@ _STANDARD_FILENAME_RE = re.compile(
     rf"{_STANDARD_DATE_PREFIX_VALID} (?:[A-Z]{{2,6}} )?\d{{1,6}}-[A-Z0-9\-\.]{{2,30}} [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?)|"
     rf"(?:PLHD|HD)_[A-Za-z0-9\-\.]{{1,40}}_[A-Za-z0-9][A-Za-z0-9\-\. _]*\.(?:pdf|docx?)|"
     rf"{_DESIGN_STAGE_PREFIXES_RE}_[A-Za-z0-9][A-Za-z0-9\-\. ]*(?:_[A-Za-z0-9][A-Za-z0-9\-\. ]*)*\.(?:pdf|docx?)|"
-    rf"{_DESIGN_STAGE_PREFIXES_RE} [A-Za-z0-9][A-Za-z0-9\- ]+\.(?:pdf|docx?))$",
+    rf"{_DESIGN_STAGE_PREFIXES_RE} [A-Za-z0-9][A-Za-z0-9\- ]+\.(?:pdf|docx?)|"
+    rf"(?:TC|QC|QCVN) [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?))$",
 )
+
+_STANDARD_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
+    {
+        "TIEU CHUAN",
+        "TIEU CHUAN KY THUAT",
+        "TIEU CHUAN QUOC GIA",
+        "TIEU CHUAN CONG NGHIEP",
+        "TIEU CHUAN / QUY CHUAN",
+        "QUY CHUAN",
+        "QUY CHUAN KY THUAT",
+        "QUY PHAM",
+        "STANDARD",
+        "TECHNICAL STANDARD",
+    }
+)
+_STANDARD_TITLE_CUE_RE = re.compile(
+    r"^(?:QUY\s+PHAM\s+(?:THIET\s+KE|THI\s+CONG|NGHIEM\s+THU|KHAO\s+SAT)|"
+    r"TIEU\s+CHUAN\s+(?:QUOC\s+GIA|CONG\s+NGHIEP|KY\s+THUAT|CO\s+SO|NGANH)|"
+    r"QUY\s+CHUAN\s+(?:KY\s+THUAT|QUOC\s+GIA))\b",
+    re.IGNORECASE,
+)
+_STANDARD_COVER_BOILERPLATE_RE = re.compile(
+    r"^(?:UDC\s+)?(?:"
+    r"Tieu\s+chuan\s+cong\s+nghiep\s+(?:cua\s+)?Cong\s+hoa\s+Nhan\s+Dan\s+Trung\s+Hoa|"
+    r"Tieu\s+chuan\s+quoc\s+gia\s+(?:cua\s+)?(?:Cong\s+hoa\s+Nhan\s+Dan\s+Trung\s+Hoa|Viet\s+Nam)"
+    r")[\s:,\-–—]*",
+    re.IGNORECASE,
+)
+_ASCII_TITLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\- ]+$")
 
 _APPRAISAL_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
     {
@@ -208,6 +243,44 @@ _TECHNICAL_DOSSIER_FILENAME_RE = re.compile(
     r")(?:[^A-Z0-9]|$)",
     re.IGNORECASE,
 )
+
+
+def is_standard_doc(
+    doc_type: str | None = None,
+    doc_number: str | None = None,
+    summary: str | None = None,
+    file_name: str | Path | None = None,
+) -> bool:
+    """Return True for technical standards & norms (Tiêu chuẩn / Quy chuẩn / Quy phạm: TB, GB, Q/CR, TCVN, QCVN, ISO...)."""
+    up_type = to_matching_upper(doc_type or "")
+    if up_type in _STANDARD_DOC_TYPE_UPPERS:
+        return True
+    if doc_number and is_standard_code(doc_number):
+        return True
+    # Defense in depth: catch standards whose doc_type was misclassified as Quyết định/Thông báo/empty
+    # (without a real Decree-30 slash-agency number like 125/QĐ-BGTVT) when summary or filename carries a standard cue.
+    num_raw = (doc_number or "").strip()
+    is_admin_slash_number = bool(
+        num_raw
+        and "/" in num_raw
+        and any(
+            tok in num_raw.upper()
+            for tok in ("/QD", "/QĐ", "/CV", "/TTR", "/BC", "/NQ", "/CT", "/TT", "/HD", "/HĐ")
+        )
+    )
+    if not is_admin_slash_number:
+        sum_up = to_matching_upper(summary or "")
+        if sum_up and _STANDARD_TITLE_CUE_RE.search(sum_up):
+            return True
+        if file_name and up_type in ("", "VB", "VAN BAN", "PHI VAN BAN", "HS", "HO SO"):
+            stem = Path(str(file_name)).stem
+            std_from_name = extract_standard_code(stem[:48])
+            if std_from_name:
+                head_norm = re.sub(r"[\s_\-]+", "", re.sub(r"^\d{1,3}[\s_\-\.]+", "", stem)[:24]).upper()
+                std_norm = re.sub(r"[\s_\-]+", "", std_from_name).upper()
+                if head_norm.startswith(std_norm[: min(6, len(std_norm))]):
+                    return True
+    return False
 
 
 def is_design_dossier_doc(
@@ -354,6 +427,17 @@ def is_standardized_filename(file_name: str | Path) -> bool:
         return False
     if _LEGACY_UNOPTIMIZED_DESIGN_STEM_RE.match(name):
         return False
+    # Recognize standardized technical standard filenames: e.g. "TB 10001-2016 Quy pham thiet ke nen duong sat.pdf"
+    ext_low = Path(name).suffix.lower()
+    if ext_low in (".pdf", ".doc", ".docx"):
+        stem_chk = Path(name).stem
+        std_head = extract_standard_code(stem_chk[:48])
+        if std_head:
+            fmt_std = format_standard_code_for_filename(std_head)
+            if fmt_std and stem_chk.startswith(fmt_std + " "):
+                rest_title = stem_chk[len(fmt_std) + 1 :].strip()
+                if rest_title and _ASCII_TITLE_RE.fullmatch(rest_title):
+                    return True
     if not _STANDARD_FILENAME_RE.match(name):
         return False
     stem = Path(name).stem
@@ -552,6 +636,14 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "TIEN DO THI CONG": "BTD",
     "TIEN DO TONG THE": "BTD",
     "BIEN PHAP THI CONG": "BPTC",
+    "TIEU CHUAN": "TC",
+    "TIEU CHUAN KY THUAT": "TC",
+    "TIEU CHUAN QUOC GIA": "TC",
+    "TIEU CHUAN CONG NGHIEP": "TC",
+    "TIEU CHUAN / QUY CHUAN": "TC",
+    "QUY CHUAN": "QC",
+    "QUY CHUAN KY THUAT": "QC",
+    "QUY PHAM": "QP",
     "LETTER": "LET",
     "MINUTES OF MEETING": "MoM",
     "REPORT": "RPT",
@@ -715,6 +807,7 @@ _PRESERVE_UPPER_ACRONYMS: frozenset[str] = frozenset(
         "VCB", "MB", "ACB", "TCB", "SHB", "TPB", "TEDI", "QD", "CV", "BB", "BBLV",
         "BBNT", "BBBG", "BBKT", "BBH", "HD", "PLHD", "PL", "BC", "TB", "GM", "KH",
         "XL", "TV", "NT", "NH", "KM", "BCTC", "TGDA", "CLVH", "VN", "QLCL", "TM", "BT", "BV", "BTD", "DT",
+        "TCVN", "QCVN", "TCXD", "TCXDVN", "TCCS", "TCN", "ISO", "IEC", "UIC", "ASTM", "BTCT", "BTCTDUL",
         "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X",
         "QI", "QII", "QIII", "QIV", "QV", "QVI", "QVII", "QVIII", "QIX", "QX",
     }
@@ -1727,6 +1820,72 @@ def build_standardized_filename(
 
     cap = max(45, int(eff_max_len or 120))
 
+    # Smart Technical Standard / Norm (Tiêu chuẩn / Quy chuẩn / Quy phạm) naming:
+    # Format: `<STD_CODE> <Clean Title>` (e.g. `TB 10001-2016 Quy pham thiet ke nen duong sat.pdf`,
+    # `TCVN 11823-2017 Thiet ke cau duong bo.pdf`, `QCVN 02-2022-BXD So lieu dieu kien tu nhien.pdf`).
+    # Omits date prefix because the standard code already embeds its issue year.
+    if not eff_template and is_standard_doc(doc_type, doc_number, summary, orig_path.name):
+        raw_std_code = (
+            extract_standard_code(doc_number)
+            or extract_standard_code(summary)
+            or extract_standard_code(orig_path.stem)
+        )
+        if raw_std_code:
+            std_prefix = format_standard_code_for_filename(raw_std_code)
+        else:
+            std_prefix = "QCVN" if "QUY CHUAN" in up_doc_type else "TC"
+
+        raw_std_title = (summary or "").strip()
+        if not raw_std_title:
+            raw_std_title = orig_path.stem
+            # Strip leading list index like "1. " or "1_"
+            raw_std_title = re.sub(r"^\s*\d{1,3}[\s_\-\.]+", "", raw_std_title).strip()
+            raw_std_title = _strip_standard_prefix(raw_std_title, doc_type_code=doc_type_slug)
+
+        ascii_std_title = strip_accents(raw_std_title).strip()
+        # Remove duplicate leading standard code from title so it's not repeated twice
+        if raw_std_code and ascii_std_title:
+            code_in_title = extract_standard_code(ascii_std_title[:48])
+            if code_in_title:
+                # Build flexible pattern matching raw_std_code with spaces/dashes/slashes/colons
+                code_tokens = [
+                    re.escape(tok) for tok in re.split(r"[\s/\-:_]+", code_in_title) if tok
+                ]
+                norm_pat = r"[\s/\-:_]*".join(code_tokens)
+                stripped_code_title = re.sub(
+                    rf"^\s*{norm_pat}[\s:,\-–—]*",
+                    "",
+                    ascii_std_title,
+                    count=1,
+                    flags=re.IGNORECASE,
+                ).strip()
+                if len([w for w in re.split(r"[^A-Za-z0-9]+", stripped_code_title) if w]) >= 2:
+                    ascii_std_title = stripped_code_title
+        # Strip verbose cover boilerplate like "UDC Tieu chuan cong nghiep cua Cong hoa Nhan Dan Trung Hoa" if title remains
+        if ascii_std_title:
+            stripped_bp = _STANDARD_COVER_BOILERPLATE_RE.sub("", ascii_std_title).strip(" :,-")
+            if len([w for w in re.split(r"[^A-Za-z0-9]+", stripped_bp) if w]) >= 2:
+                ascii_std_title = stripped_bp
+
+        std_title_slug = _slug_summary(
+            ascii_std_title,
+            stem_fallback,
+            max_words=eff_max_words,
+            word_separator=eff_summary_sep,
+            doc_type_code=None,
+        )
+        if std_title_slug:
+            avail_title = max(12, cap - len(std_prefix) - 1 - len(ext))
+            if len(std_title_slug) > avail_title:
+                std_title_slug = _trim_on_word_boundary(std_title_slug, avail_title) or "Tieu chuan"
+            joined = f"{std_prefix} {std_title_slug}".strip()
+        else:
+            joined = std_prefix
+        if len(joined) + len(ext) > cap:
+            joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
+        candidate = f"{joined}{ext}"
+        return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
+
     # Smart Appraisal Report / Notice (Báo cáo / Thông báo kết quả thẩm định -> BCTD) naming:
     # Always KEEP date prefix + compact `{so}-BCTD-{co_quan}` (or `BCTD-{co_quan}` when unnumbered) + clean summary
     # starting with `Tham dinh ...` (NEVER hijacked into BCNCKT/HSTK without date!).
@@ -2148,6 +2307,14 @@ def resolve_ban_qlda_archive_subfolder(
             "BANG GIA",
             "BAO CAO KHAO SAT",
             "BAO CAO THAM TRA",
+            "TIEU CHUAN",
+            "TIEU CHUAN KY THUAT",
+            "TIEU CHUAN QUOC GIA",
+            "TIEU CHUAN CONG NGHIEP",
+            "TIEU CHUAN / QUY CHUAN",
+            "QUY CHUAN",
+            "QUY CHUAN KY THUAT",
+            "QUY PHAM",
         )
         or "THIET KE" in sum_up
         or "DU TOAN" in sum_up

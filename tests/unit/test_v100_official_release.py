@@ -456,7 +456,7 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
     initialized_db: DatabaseManager,
 ) -> None:
     # Version & pyproject consistency
-    assert APP_VERSION == "2.0.0"
+    assert APP_VERSION == "2.0.1"
     assert APP_COPYRIGHT_FULL == "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
     assert DONATE_ACCOUNT_OWNER == "NGUYỄN HOÀNG CƯỜNG"
     assert DONATE_ACCOUNT_NUMBER == "PSP2632619700000020"
@@ -464,9 +464,9 @@ def test_v100_recent_scan_history_timing_and_about_donate_260px_copy_stk(
 
     repo_root = Path(__file__).resolve().parents[2]
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "2.0.0"
+    assert pyproject["project"]["version"] == "2.0.1"
     donate_txt = (repo_root / "GIOI_THIEU_VA_UNG_HO.txt").read_text(encoding="utf-8")
-    assert "v2.0.0" in donate_txt
+    assert "v2.0.1" in donate_txt
     assert "NGUYỄN HOÀNG CƯỜNG" in donate_txt
     assert "PSP2632619700000020" in donate_txt
 

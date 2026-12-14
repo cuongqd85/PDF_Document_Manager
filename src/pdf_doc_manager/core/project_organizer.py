@@ -136,6 +136,8 @@ DEFAULT_SUBFOLDER_ROUTING_RULES: tuple[dict[str, Any], ...] = (
             "Dự toán / Bảng giá",
             "Báo cáo khảo sát",
             "Báo cáo thẩm tra",
+            "Tiêu chuẩn",
+            "Quy chuẩn",
         ],
         "dossier_groups": ["Khảo sát", "Thiết kế", "Thẩm tra/Thẩm định"],
         "keywords": [

@@ -21,7 +21,9 @@ from pdf_doc_manager.domain.enums import ExtractionMethod, ReviewStatus, TextSou
 from pdf_doc_manager.domain.models import ExtractionResult, FieldTrace
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     compact_doc_number_separators,
+    extract_standard_code,
     is_compact_date_digits,
+    is_standard_code,
     is_valid_doc_number_structure,
     normalize_doc_number,
     split_leading_compact_date,
@@ -306,8 +308,22 @@ def parse_filename_metadata(file_name: str | Path | None) -> FilenameMetadata:
     doc_number: str | None = None
     doc_type_hint: str | None = None
 
+    # 0. Technical standard / norm filenames (e.g. "TB 10001-2016 Quy pham...", "1_TB 10001-2016...", "TCVN 11823-2017...")
+    # Must run BEFORE _DOC_TYPE_PREFIX_RE so "TB 10001-2016" is never misread as "10001/2016" (Thông báo) or "1/TB".
+    if tail:
+        tail_no_idx = re.sub(r"^\d{1,3}[\s_\-\.]+(?=[A-Za-z])", "", tail).strip()
+        std_cand = extract_standard_code(tail_no_idx[:48])
+        if std_cand:
+            # Verify the standard code actually starts at/near the head of the filename (not buried in a letter subject)
+            head_norm = re.sub(r"[\s_\-]+", "", tail_no_idx[:24]).upper()
+            std_norm = re.sub(r"[\s_\-]+", "", std_cand).upper()
+            if head_norm.startswith(std_norm[: min(6, len(std_norm))]):
+                doc_number = std_cand
+                doc_type_hint = "Quy chuẩn" if std_cand.upper().startswith("QCVN") else "Tiêu chuẩn"
+                style = "standard_code"
+
     # 1. Explicit [LoạiVB] [Số]-[KýHiệu]... (standalone or after ISO/YYYYMMDD/YYMMDD date)
-    mt = _DOC_TYPE_PREFIX_RE.match(tail)
+    mt = _DOC_TYPE_PREFIX_RE.match(tail) if doc_number is None else None
     if mt:
         type_tok, num_part, raw_code_part = mt.group(1), mt.group(2), mt.group(3)
         segs = _clean_code_segments(raw_code_part)
@@ -538,8 +554,15 @@ def apply_filename_cross_check(
         new_disp: str | None = None
         rule_used = "filename_doc_number"
 
-        if not cur_norm:
+        # Never overwrite a valid extracted standard code (e.g. "TB 10001-2016") with a non-standard filename guess (e.g. "1/TB")
+        if cur_disp and is_standard_code(cur_disp) and meta.style != "standard_code":
+            new_disp = None
+        elif not cur_norm:
             new_disp = fn_disp
+        elif meta.style == "standard_code":
+            if not (cur_disp and is_standard_code(cur_disp)):
+                new_disp = fn_disp
+                rule_used = "filename_standard_code"
         elif cur_num != fn_num:
             # Handwritten number mismatch! Check if OCR/AI read matching (or more specific) suffix
             if cur_suffix_fold and fn_suffix_fold and (

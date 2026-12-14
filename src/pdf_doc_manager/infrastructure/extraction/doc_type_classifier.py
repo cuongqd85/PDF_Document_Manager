@@ -11,6 +11,7 @@ from pdf_doc_manager.domain.confidence import ConfidenceScorer, FuzzyMatchTier
 from pdf_doc_manager.domain.enums import ExtractionMethod, ReviewStatus, TextSource
 from pdf_doc_manager.domain.models import ExtractionResult, FieldTrace
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
+    is_standard_code,
     is_valid_doc_number_structure,
 )
 from pdf_doc_manager.infrastructure.extraction.layout_zones import DocumentLayout, LineSpan
@@ -97,21 +98,28 @@ def classify_doc_type(
         cname = str(entry["name"])
         canonical_by_upper[to_matching_upper(cname)] = cname
 
-    # 1. Clue from doc_number suffix
+    # 1. Clue from doc_number suffix (or technical standard code like TB 10001-2016 / TCVN / QCVN)
     suffix_type: str | None = None
     if doc_number_normalized:
-        m_code = _DOC_NUMBER_CODE_RE.search(doc_number_normalized)
-        if m_code:
-            code_up = m_code.group(1).upper()
-            if code_up in _SUFFIX_TO_DOC_TYPE:
-                suffix_type = _SUFFIX_TO_DOC_TYPE[code_up]
-            elif code_up == "TT":
-                suffix_type = "Tờ trình" if "TO TRINH" in to_matching_upper(" ".join(l.text for l in layout.header_lines)) else "Thông tư"
-        if suffix_type is None:
-            for seg in re.split(r"[/\-_\.\s]+", doc_number_normalized.upper()):
-                if seg in _EN_CODE_TO_DOC_TYPE:
-                    suffix_type = _EN_CODE_TO_DOC_TYPE[seg]
-                    break
+        if is_standard_code(doc_number_normalized):
+            suffix_type = (
+                "Quy chuẩn"
+                if doc_number_normalized.upper().startswith("QCVN")
+                else "Tiêu chuẩn"
+            )
+        else:
+            m_code = _DOC_NUMBER_CODE_RE.search(doc_number_normalized)
+            if m_code:
+                code_up = m_code.group(1).upper()
+                if code_up in _SUFFIX_TO_DOC_TYPE:
+                    suffix_type = _SUFFIX_TO_DOC_TYPE[code_up]
+                elif code_up == "TT":
+                    suffix_type = "Tờ trình" if "TO TRINH" in to_matching_upper(" ".join(l.text for l in layout.header_lines)) else "Thông tư"
+            if suffix_type is None:
+                for seg in re.split(r"[/\-_\.\s]+", doc_number_normalized.upper()):
+                    if seg in _EN_CODE_TO_DOC_TYPE:
+                        suffix_type = _EN_CODE_TO_DOC_TYPE[seg]
+                        break
 
     # 2. Clue from title heading in page 1 header / opening lines
     title_type: str | None = None
@@ -170,6 +178,40 @@ def classify_doc_type(
                     title_rule = "en_title_heading"
                     break
             if title_type:
+                break
+
+    # 2c. Technical standard / norm cover page headings (Tiêu chuẩn công nghiệp / quốc gia, Quy chuẩn, Quy phạm thiết kế/thi công)
+    if title_type is None:
+        for ln in title_search_lines:
+            up = ln.ascii_upper
+            if not up or "CONG HOA XA HOI" in up or "DOC LAP" in up:
+                continue
+            if up.startswith(("QUY CHUAN KY THUAT", "QUY CHUAN QUOC GIA")):
+                title_type = "Quy chuẩn"
+                title_line = ln
+                title_fuzzy_score = 100.0
+                title_rule = "standard_cover_heading"
+                break
+            if (
+                up.startswith(
+                    (
+                        "TIEU CHUAN CONG NGHIEP",
+                        "TIEU CHUAN QUOC GIA",
+                        "TIEU CHUAN KY THUAT",
+                        "TIEU CHUAN CO SO",
+                        "TIEU CHUAN NGANH",
+                        "QUY PHAM THIET KE",
+                        "QUY PHAM THI CONG",
+                        "QUY PHAM NGHIEM THU",
+                        "QUY PHAM KHAO SAT",
+                    )
+                )
+                or "TIEU CHUAN CONG NGHIEP" in up
+            ):
+                title_type = "Tiêu chuẩn"
+                title_line = ln
+                title_fuzzy_score = 100.0
+                title_rule = "standard_cover_heading"
                 break
 
     # Fuzzy fallback for OCR-corrupted standalone heading lines (short lines, not Kính gửi / Số)
