@@ -180,11 +180,12 @@ def classify_doc_type(
             if title_type:
                 break
 
-    # 2c. Technical standard / norm cover page headings (Tiêu chuẩn công nghiệp / quốc gia, Quy chuẩn, Quy phạm thiết kế/thi công)
+    # 2c. Technical standard / norm cover page headings (Vietnamese, Chinese, English)
     if title_type is None:
         for ln in title_search_lines:
             up = ln.ascii_upper
-            if not up or "CONG HOA XA HOI" in up or "DOC LAP" in up:
+            raw_ln = (ln.text or "").strip()
+            if not raw_ln or "CONG HOA XA HOI" in up or "DOC LAP" in up:
                 continue
             if up.startswith(("QUY CHUAN KY THUAT", "QUY CHUAN QUOC GIA")):
                 title_type = "Quy chuẩn"
@@ -204,9 +205,27 @@ def classify_doc_type(
                         "QUY PHAM THI CONG",
                         "QUY PHAM NGHIEM THU",
                         "QUY PHAM KHAO SAT",
+                        "CODE FOR DESIGN",
+                        "CODE FOR CONSTRUCTION",
+                        "STANDARD FOR DESIGN",
+                        "STANDARD FOR CONSTRUCTION",
+                        "TECHNICAL CODE FOR",
+                        "DESIGN SPECIFICATION FOR",
                     )
                 )
                 or "TIEU CHUAN CONG NGHIEP" in up
+                or any(
+                    zh in raw_ln
+                    for zh in (
+                        "中华人民共和国行业标准",
+                        "中华人民共和国国家标准",
+                        "企业标准",
+                        "设计规范",
+                        "施工规范",
+                        "验收标准",
+                        "技术规范",
+                    )
+                )
             ):
                 title_type = "Tiêu chuẩn"
                 title_line = ln

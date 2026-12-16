@@ -37,6 +37,7 @@ class ExcelExportRequest:
         default_factory=lambda: [c.key for c in DEFAULT_EXPORT_COLUMNS]
     )
     use_relative_links: bool = False
+    include_audit_summary_sheet: bool = False
 
 
 @dataclass(slots=True)
@@ -163,6 +164,7 @@ class ExcelExportService:
             extra_options={
                 "selected_columns": selected_cols,
                 "project_names": proj_map,
+                "include_audit_summary_sheet": bool(request.include_audit_summary_sheet),
             },
         )
         saved_path = self.exporter.export(

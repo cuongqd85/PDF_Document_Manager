@@ -1,4 +1,4 @@
-"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v2.0.3.
+"""Pure-Python GitHub Repository & Release Publisher for PDF Document Manager v2.0.4.
 
 Zero dependency on `git` or `gh` CLI; uses Python standard library (`urllib.request` / `http.client`).
 Reads authentication token strictly from Process or Windows User environment variable `GITHUB_TOKEN` (never hardcoded or written to disk).
@@ -23,8 +23,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPO_NAME = "PDF_Document_Manager"
-TAG_NAME = "v2.0.3"
-RELEASE_TITLE = "PDF Document Manager v2.0.3"
+TAG_NAME = "v2.0.4"
+RELEASE_TITLE = "PDF Document Manager v2.0.4"
 DEFAULT_BRANCH = "main"
 
 API_BASE = "https://api.github.com"
@@ -249,20 +249,26 @@ def build_release_notes(
             f"| `{patch_zip.name}` *(Bản vá nhanh Delta)* | {pm_mb:.2f} MB (`{patch_zip.stat().st_size:,}` bytes) | `{patch_sha}` |\n"
         )
     abi_line = (
-        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v2.0.0`–`v2.0.2` / `v1.4.19`–`v1.4.31` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB)*\n\n"
+        f"- `runtime_abi_hash: {runtime_abi_hash}` *(Người dùng đang chạy `v2.0.0`–`v2.0.3` / `v1.4.19`–`v1.4.31` Portable/Setup sẽ tự tải bản vá Delta siêu nhẹ `AppPatch.zip` ~20 MB)*\n\n"
         if runtime_abi_hash
         else ""
     )
     return (
-        "## PDF Document Manager v2.0.3\n\n"
-        "Phiên bản **v2.0.3** bổ sung tự động gắn **nhãn ngôn ngữ `(TQ)`, `(VN)`, `(EN)`, `(TQ-VN)`, `(EN-VN)`** vào cuối tên file Tiêu chuẩn / Quy chuẩn / Quy phạm:\n\n"
-        "- **Tự động nhận diện ngôn ngữ tài liệu tiêu chuẩn từ AI Vision, text Trang 1 & thư mục chứa:**\n"
-        "  - Tiêu chuẩn bản gốc tiếng Trung (chữ Hán): dịch tên tiêu chuẩn sang tiếng Việt dễ tra cứu và tự gắn `(TQ)` ở cuối (VD: `TB 10504-2018 Phuong phap lap ho so nghien cuu tien kha thi (TQ).pdf`).\n"
-        "  - Tiêu chuẩn tiếng Việt / bản dịch tiếng Việt: tự gắn `(VN)` (VD: `TB 10001-2016 Quy pham thiet ke nen duong sat (VN).pdf`, `TCVN 11823-1-2017 Thiet ke cau duong bo (VN).pdf`).\n"
-        "  - Tiêu chuẩn tiếng Anh / song ngữ: tự gắn `(EN)`, `(TQ-VN)`, `(EN-VN)` (VD: `EN 50126-1-2017 Railway Applications RAMS (EN).pdf`).\n"
-        "- **Bảo vệ nhãn ngôn ngữ & nâng cấp tức thì các file đã đổi tên ở v2.0.1–v2.0.2:**\n"
-        "  - Không bị cắt mất `(TQ)`/`(VN)`/`(EN)` khi đường dẫn Windows dài hoặc tiêu đề dài, và không bao giờ lặp `(TQ) (TQ)`.\n"
-        "  - Các file tiêu chuẩn đã đổi tên trước đó nhưng chưa có nhãn ngôn ngữ sẽ tự động hiện trong danh sách để bổ sung `(TQ)`/`(VN)`/`(EN)` ngay lập tức (dựa theo thư mục như `Ban tieng Trung` hoặc chạy lại AI).\n\n"
+        "## PDF Document Manager v2.0.4\n\n"
+        "Phiên bản **v2.0.4** tập trung sửa triệt để lỗi nhận dạng **văn bản ký số**, chuẩn hóa **Tiêu chuẩn / Bảng biểu**, bổ sung **Quét lại tên** ngay trong tab Đổi tên, đưa **văn bản mới phát hiện lên đầu**, và nâng cấp toàn diện **Liên kết để trả lời & Bảng kê Thanh tra/Kiểm toán**:\n\n"
+        "- **Sửa triệt để lỗi mất Số & Ngày tháng với văn bản Ký số (VGCA / Ban Cơ yếu / AcroForm):**\n"
+        "  - Sửa thứ tự khởi tạo `init_forms()` của PDFium giúp cả khung xem trước PDF lẫn ảnh gửi AI/OCR hiển thị đầy đủ số & ngày ký số.\n"
+        "  - Tự động đọc và ghép trực tiếp số văn bản, ngày/tháng từ PDF Annotation (`Widget`/`FreeText`/`Stamp`) vào các ô trống (`Số:   /...`, `ngày   tháng   năm`).\n"
+        "- **Phân loại & đặt tên chuẩn cho Tiêu chuẩn / Quy phạm & Bảng biểu (diệt lỗi `Van ban` chữ Hán):**\n"
+        "  - Tự nhận diện Tiêu chuẩn đa ngôn ngữ Việt–Trung–Anh (`TB`, `GB`, `TCVN`, `QCVN`, `Code for Design`, `中华人民共和国行业标准`...) không còn bị nhầm sang `CDKT` hay `BCNCKT_Van ban`.\n"
+        "  - Bổ sung phân loại chuyên biệt **Bảng biểu (`BANG_`)** cho bảng tổng hợp/thông số khổ A3, dịch tiêu đề chữ Hán sang Tiếng Việt và chống cắt cụt từ nối tiếng Anh (`and`, `of`, `for`...).\n"
+        "- **Chế độ `🔄 Quét lại tên` & Đưa văn bản mới phát hiện lên trên cùng:**\n"
+        "  - Thêm nút **`🔄 Quét lại tên`** (3 chế độ: Rule Offline, AI chuẩn, AI Scan nét Trang 1) và chọn nhanh các file tên lỗi / Tiêu chuẩn / Bảng biểu / Mới vào 24h ngay trong tab **Đổi tên & Lưu trữ**.\n"
+        "  - Mặc định xếp **Mới phát hiện lên đầu** (`first_seen_at DESC`) đồng bộ trên Danh mục, Đổi tên và Review, kèm nhãn `🆕 Mới vào`.\n"
+        "- **Tối ưu tốc độ, Liên kết trả lời & Bảng kê Thanh tra/Kiểm toán:**\n"
+        "  - Thêm 4 index SQLite mới (`011_perf_indexes.sql`), sửa lỗi đọc nhầm ngày sau `Kính gửi:`, sửa tràn UI `Cài đặt` ở 1280px, đồng bộ Prompt Free Proxy và dọn model AI 404.\n"
+        "  - Thêm quan hệ **`Điều chỉnh / Thay thế`**, hỗ trợ viện dẫn số đầu đỏ Trung Quốc/Hợp đồng/Tiêu chuẩn, nút **`📋 Copy 'Căn cứ...'`** (dán thẳng Word soạn trả lời) & **`📦 Copy cả chuỗi PDF gửi AI`**.\n"
+        "  - Thêm nút **`📋 Cột Kiểm kê (Thanh tra)`** khi xuất Excel (12 cột gọn chuẩn, tự bật Link PDF tương đối không gãy khi copy USB & kèm sheet **`Tổng hợp kiểm kê`**), và tự tạo checkpoint sao lưu DB trước khi đổi tên hàng loạt `≥ 20` tệp.\n\n"
         "### Kiểm tra toàn vẹn (SHA-256 Checksums)\n"
         f"{abi_line}"
         "| Tệp phát hành | Dung lượng | SHA-256 |\n"

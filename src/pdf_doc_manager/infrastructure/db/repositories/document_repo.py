@@ -1567,6 +1567,8 @@ class DocumentRepository:
         "urgency_level": "COALESCE(d.urgency_level, '')",
         "direction": "COALESCE(d.direction, '')",
         "reply_status": "COALESCE(d.reply_status, '')",
+        "first_seen_at": "COALESCE(d.first_seen_at, '')",
+        "mtime_ns": "d.mtime_ns",
         "updated_at": "d.updated_at",
     }
 

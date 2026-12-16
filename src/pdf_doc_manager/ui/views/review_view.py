@@ -61,6 +61,7 @@ from pdf_doc_manager.infrastructure.extraction.reference_linker import (
     RELATION_LABELS_VI,
     ReferenceChainSummary,
     ReferenceLinker,
+    format_decree30_citation_clauses,
 )
 from pdf_doc_manager.ui.external_ai_transfer import (
     build_ai_prompt_context,
@@ -428,6 +429,21 @@ class ReviewView(QWidget):
         gt_l.addWidget(self.btn_save_reply_status, 3, 0, 1, 2)
         chain_l.addWidget(gb_track)
 
+        # Quick Reply-Drafting & Chain Copy Actions (1-click copy Decree-30 citations or all linked PDFs)
+        chain_act_row = QHBoxLayout()
+        chain_act_row.setSpacing(6)
+        self.btn_copy_citations = QPushButton("📋 Copy 'Căn cứ...' (soạn trả lời)")
+        self.btn_copy_citations.setToolTip(
+            "Copy sẵn các dòng '- Căn cứ ...;' theo thể thức NĐ 30 của văn bản hiện tại và toàn bộ chuỗi liên kết để dán thẳng vào Word"
+        )
+        self.btn_copy_chain_pdfs = QPushButton("📦 Copy cả chuỗi PDF gửi AI")
+        self.btn_copy_chain_pdfs.setToolTip(
+            "Copy file PDF hiện tại kèm tất cả file PDF gốc/phúc đáp đã liên kết vào Clipboard để Ctrl+V sang Gemini / ChatGPT dự thảo trả lời"
+        )
+        chain_act_row.addWidget(self.btn_copy_citations)
+        chain_act_row.addWidget(self.btn_copy_chain_pdfs)
+        chain_l.addLayout(chain_act_row)
+
         # Parent References (Căn cứ / Được trả lời)
         self.lbl_parents_hdr = QLabel("⬆ Văn bản gốc / Căn cứ / Được phúc đáp (0)")
         self.lbl_parents_hdr.setStyleSheet("font-weight: 600; color: #0F4C75;")
@@ -573,6 +589,8 @@ class ReviewView(QWidget):
         self.btn_ai_rescan_contracts_minutes.clicked.connect(self._rescan_contracts_and_minutes_ai)
         self.btn_summarize_current.clicked.connect(self._summarize_current)
         self.btn_save_reply_status.clicked.connect(self._save_reply_tracking)
+        self.btn_copy_citations.clicked.connect(self.copy_current_citations_for_reply)
+        self.btn_copy_chain_pdfs.clicked.connect(self.copy_current_chain_pdfs_to_clipboard)
         self.list_parent_refs.itemClicked.connect(self._on_reference_item_clicked)
         self.list_child_replies.itemClicked.connect(self._on_reference_item_clicked)
 
@@ -671,8 +689,11 @@ class ReviewView(QWidget):
                         "Hợp đồng",
                         "Phụ lục hợp đồng",
                         "Hồ sơ thiết kế",
+                        "Bảng biểu",
                         "Bảng tiến độ",
                         "Bản vẽ",
+                        "Tiêu chuẩn",
+                        "Quy chuẩn",
                         "Chỉ dẫn kỹ thuật",
                         "Dự toán / Bảng giá",
                         "Hồ sơ mời thầu",
@@ -737,6 +758,8 @@ class ReviewView(QWidget):
         self.cmb_direction.setEnabled(enabled)
         self.cmb_urgency.setEnabled(enabled)
         self.btn_save_reply_status.setEnabled(enabled)
+        self.btn_copy_citations.setEnabled(enabled)
+        self.btn_copy_chain_pdfs.setEnabled(enabled)
 
     def _apply_project_combo(self, projects: list[Project]) -> None:
         self._cached_projects = list(projects)
@@ -880,7 +903,7 @@ class ReviewView(QWidget):
                     doc_filter,
                     page=req_page,
                     page_size=page_size,
-                    sort_by="issue_date",
+                    sort_by="first_seen_at",
                     sort_desc=True,
                 )
                 total_pages = max(1, (total + page_size - 1) // page_size)
@@ -890,7 +913,7 @@ class ReviewView(QWidget):
                         doc_filter,
                         page=final_page,
                         page_size=page_size,
-                        sort_by="issue_date",
+                        sort_by="first_seen_at",
                         sort_desc=True,
                     )
             else:
@@ -1155,6 +1178,41 @@ class ReviewView(QWidget):
         target_id = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(target_id, int):
             self.open_document_by_id(target_id)
+
+    def copy_current_citations_for_reply(self) -> str:
+        """Copy ready-to-paste Decree-30 'Căn cứ ...;' clauses for current doc + linked chain."""
+        if self._current_doc is None:
+            return ""
+        text = format_decree30_citation_clauses(self._current_doc, self._current_chain)
+        if not text:
+            self.status_message.emit("Chưa có dữ liệu căn cứ để copy.")
+            return ""
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+        line_cnt = len(text.splitlines())
+        self.status_message.emit(
+            f"Đã copy {line_cnt} dòng 'Căn cứ ...;' vào Clipboard — bấm Ctrl+V vào Word để soạn trả lời!"
+        )
+        return text
+
+    def copy_current_chain_pdfs_to_clipboard(self) -> int:
+        """Copy current PDF + all resolved linked parent/child PDFs to Clipboard for AI reply drafting."""
+        if self._current_doc is None or self._current_doc.id is None:
+            return 0
+        chain_ids: list[int] = [int(self._current_doc.id)]
+        if self._current_chain is not None:
+            for entry in (*self._current_chain.parent_references, *self._current_chain.child_replies):
+                if entry.linked_doc_id is not None and int(entry.linked_doc_id) not in chain_ids:
+                    chain_ids.append(int(entry.linked_doc_id))
+        docs = self.doc_service.get_documents_by_ids(chain_ids)
+        paths = [d.file_path for d in docs if d.file_path]
+        if not paths:
+            self.status_message.emit("Không tìm thấy đường dẫn PDF hợp lệ trong chuỗi liên kết.")
+            return 0
+        ok, msg, count = copy_files_to_clipboard(paths)
+        self.status_message.emit(msg)
+        return count if ok else 0
 
     def _load_document(
         self,
@@ -1651,7 +1709,7 @@ class ReviewView(QWidget):
                     doc_filter,
                     page=page,
                     page_size=batch,
-                    sort_by="issue_date",
+                    sort_by="first_seen_at",
                     sort_desc=True,
                 )
             else:

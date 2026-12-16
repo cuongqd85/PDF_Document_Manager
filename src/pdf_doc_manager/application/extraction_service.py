@@ -603,6 +603,28 @@ class ExtractionService:
                 f"Document #{document_id} chưa có nội dung trang (cần chạy Phase 1/2 trước)."
             )
 
+        page1_refreshed = False
+        # On force_reextract for local native-text PDFs (especially digitally signed / annotated PDFs),
+        # refresh Page 1 text via pdf_engine so newly supported Widget/FreeText annotations (VGCA number/date)
+        # are spliced into the text without needing a full folder rescan.
+        if (
+            force_reextract
+            and pages
+            and pages[0].text_source == TextSource.PDF_TEXT
+            and doc.file_sync_state == FileSyncState.READY
+            and doc.file_path
+        ):
+            try:
+                fpath = Path(doc.file_path)
+                if fpath.is_file():
+                    eng = pdf_engine or create_pdf_engine()
+                    refreshed_p1 = eng.extract_page_text(fpath, 1)
+                    if refreshed_p1.raw_text and refreshed_p1.raw_text.strip() != (pages[0].raw_text or "").strip():
+                        pages[0] = refreshed_p1
+                        page1_refreshed = True
+            except Exception as exc:
+                logger.debug("Không làm mới Page 1 annotation doc #%d: %s", document_id, exc)
+
         has_conflict = self._hydrate_ocr_blocks_and_detect_conflict(document_id, pages)
         if _preloaded_context is not None:
             folder, projects, aliases_by_project = _preloaded_context
@@ -841,7 +863,7 @@ class ExtractionService:
         )
         self.doc_repo.upsert_document(
             doc,
-            pages=None,
+            pages=(pages if page1_refreshed else None),
             sync_fts=True,
             audit_entry=audit_entry,
         )

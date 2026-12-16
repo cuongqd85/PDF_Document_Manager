@@ -23,6 +23,7 @@ def test_default_pdf_engine_and_watcher_settings(tmp_path: Path) -> None:
 def test_portable_mode_via_flag_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
     monkeypatch.delenv("PDF_DOC_MANAGER_DATA_DIR", raising=False)
     monkeypatch.delenv("PDF_DOC_MANAGER_PORTABLE", raising=False)
     app_root = tmp_path / "app_root"

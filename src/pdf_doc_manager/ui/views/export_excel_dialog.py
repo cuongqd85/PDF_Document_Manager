@@ -33,6 +33,7 @@ from pdf_doc_manager.application.excel_export_service import (
 )
 from pdf_doc_manager.application.settings_service import SettingsService
 from pdf_doc_manager.infrastructure.export.excel_exporter import (
+    AUDIT_EXPORT_COLUMN_KEYS,
     COLUMN_SPEC_BY_KEY,
     DEFAULT_EXPORT_COLUMNS,
     ExcelExportError,
@@ -98,12 +99,17 @@ class ExcelExportDialog(QDialog):
         self.btn_col_all = QPushButton("Chọn tất cả")
         self.btn_col_none = QPushButton("Bỏ chọn tất cả")
         self.btn_col_default = QPushButton(f"Mặc định ({len(DEFAULT_EXPORT_COLUMNS)} cột)")
+        self.btn_col_audit = QPushButton("📋 Cột Kiểm kê (Thanh tra)")
+        self.btn_col_audit.setToolTip(
+            "Chọn nhanh 12 cột chuẩn Thanh tra / Kiểm toán, tự bật Link tương đối (copy sang USB không gãy link) & Sheet Tổng hợp kiểm kê"
+        )
         self.btn_col_up = QPushButton("▲ Lên")
         self.btn_col_down = QPushButton("▼ Xuống")
         for b in (
             self.btn_col_all,
             self.btn_col_none,
             self.btn_col_default,
+            self.btn_col_audit,
             self.btn_col_up,
             self.btn_col_down,
         ):
@@ -136,9 +142,14 @@ class ExcelExportDialog(QDialog):
         vo.addLayout(file_row)
 
         self.chk_relative_links = QCheckBox(
-            "Sử dụng đường dẫn tương đối cho Link PDF (nếu cùng ổ đĩa)"
+            "Sử dụng đường dẫn tương đối cho Link PDF (copy sang USB nộp kiểm toán không gãy link)"
         )
+        self.chk_audit_summary = QCheckBox(
+            "📋 Kèm Sheet 'Tổng hợp kiểm kê' (Thống kê theo Nhóm / Loại VB / Thư mục / Năm)"
+        )
+        self.chk_audit_summary.setChecked(True)
         vo.addWidget(self.chk_relative_links)
+        vo.addWidget(self.chk_audit_summary)
         root.addWidget(gb_out)
 
         # 4. Progress & actions
@@ -171,6 +182,7 @@ class ExcelExportDialog(QDialog):
         self.btn_col_all.clicked.connect(lambda: self._set_all_columns(True))
         self.btn_col_none.clicked.connect(lambda: self._set_all_columns(False))
         self.btn_col_default.clicked.connect(self._reset_default_columns)
+        self.btn_col_audit.clicked.connect(self.apply_audit_preset)
         self.btn_col_up.clicked.connect(lambda: self._move_column(-1))
         self.btn_col_down.clicked.connect(lambda: self._move_column(1))
         self.btn_browse_dir.clicked.connect(self._browse_dir)
@@ -228,6 +240,20 @@ class ExcelExportDialog(QDialog):
         self.list_columns.clear()
         for spec in DEFAULT_EXPORT_COLUMNS:
             self._add_column_item(spec.key, spec.header, checked=True)
+
+    def apply_audit_preset(self) -> None:
+        """One-click preset for Audit / Inspection dossier inventory (12 clean columns + relative links + summary sheet)."""
+        self.list_columns.clear()
+        audit_set = set(AUDIT_EXPORT_COLUMN_KEYS)
+        for key in AUDIT_EXPORT_COLUMN_KEYS:
+            spec = COLUMN_SPEC_BY_KEY.get(key)
+            if spec is not None:
+                self._add_column_item(spec.key, spec.header, checked=True)
+        for spec in DEFAULT_EXPORT_COLUMNS:
+            if spec.key not in audit_set:
+                self._add_column_item(spec.key, spec.header, checked=False)
+        self.chk_relative_links.setChecked(True)
+        self.chk_audit_summary.setChecked(True)
 
     def _move_column(self, delta: int) -> None:
         row = self.list_columns.currentRow()
@@ -313,6 +339,7 @@ class ExcelExportDialog(QDialog):
             sort_desc=self.sort_desc,
             selected_columns=cols,
             use_relative_links=self.chk_relative_links.isChecked(),
+            include_audit_summary_sheet=self.chk_audit_summary.isChecked(),
         )
 
         self.btn_export.setEnabled(False)

@@ -1,10 +1,10 @@
-"""Application-wide constants for PDF Document Manager v2.0.3."""
+"""Application-wide constants for PDF Document Manager v2.0.4."""
 
 from __future__ import annotations
 
 APP_NAME = "PDF Document Manager"
 APP_SLUG = "PDFDocumentManager"
-APP_VERSION = "2.0.3"
+APP_VERSION = "2.0.4"
 APP_AUTHOR = "Nguyễn Hoàng Cường"
 APP_COPYRIGHT = "Copyright © 2026 Nguyễn Hoàng Cường"
 APP_COPYRIGHT_FULL = "Copyright © 2026 Nguyễn Hoàng Cường. All rights reserved."
@@ -14,7 +14,7 @@ DONATE_ACCOUNT_NUMBER = "PSP2632619700000020"
 DONATE_CHANNEL = "Ví MoMo hoặc Quét mã VietQR qua mọi ứng dụng ngân hàng"
 DONATE_SUGGESTED_NOTE = "Ung ho PDF Document Manager"
 
-EXTRACTION_PIPELINE_VERSION = "3.10.0"
+EXTRACTION_PIPELINE_VERSION = "3.11.0"
 
 # v1.3.1 Universal Multi-Provider AI Hub & Gemini flash-lite-latest Default Routing
 AUTO_MODEL_ROUTING_MODE = "auto"
@@ -32,8 +32,6 @@ FAST_SCAN_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-2.5-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-flash",
-    "gemini-3.8-flash-lite",
-    "gemini-3.5-flash-lite",
     "gemma-3-27b-it",
 )
 REASONING_GEMINI_MODELS: tuple[str, ...] = (
@@ -47,8 +45,6 @@ SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-2.5-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-flash",
-    "gemini-3.8-flash-lite",
-    "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
     "gemma-3-27b-it",
 )
@@ -58,20 +54,13 @@ CUSTOM_SELECTABLE_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-flash-latest",
     "gemini-2.5-flash",
     "gemini-3-flash-preview",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.8-flash-lite",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
+    "gemma-3-27b-it",
 )
 CONNECTION_TEST_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-flash-lite-latest",
     "gemini-2.5-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-flash",
-    "gemini-3.8-flash-lite",
-    "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
 )
 VERTEX_EXPRESS_FALLBACK_MODELS: tuple[str, ...] = CONNECTION_TEST_FALLBACK_MODELS
@@ -94,7 +83,7 @@ OPENAI_COMPATIBLE_PRESETS: dict[str, dict[str, object]] = {
         "name": "Groq",
         "provider_type": "openai_compatible",
         "base_url": "https://api.groq.com/openai/v1",
-        "model": "qwen/qwen3.8-27b",
+        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
         "supports_vision": True,
         "requires_api_key": True,
         "key_prefix": "gsk_",

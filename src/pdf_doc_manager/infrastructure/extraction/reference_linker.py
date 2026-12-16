@@ -31,6 +31,7 @@ from pdf_doc_manager.infrastructure.db.repositories.document_repo import (
 )
 from pdf_doc_manager.infrastructure.extraction.doc_number_parser import (
     compact_doc_number_separators,
+    extract_standard_code,
     normalize_doc_number,
 )
 from pdf_doc_manager.infrastructure.extraction.normalizer import (
@@ -44,10 +45,12 @@ logger = get_logger("infrastructure.extraction.reference_linker")
 REL_CAN_CU = "CAN_CU"
 REL_PHUC_DAP = "PHUC_DAP"
 REL_KEM_THEO = "KEM_THEO"
+REL_DIEU_CHINH = "DIEU_CHINH"
 REL_LIEN_QUAN = "LIEN_QUAN"
 
 RELATION_LABELS_VI: dict[str, str] = {
     REL_PHUC_DAP: "Phúc đáp / Trả lời",
+    REL_DIEU_CHINH: "Điều chỉnh / Thay thế / Bổ sung",
     REL_CAN_CU: "Căn cứ pháp lý / Dẫn chiếu",
     REL_KEM_THEO: "Kèm theo / Đính kèm",
     REL_LIEN_QUAN: "Văn bản liên quan",
@@ -62,6 +65,32 @@ _DOC_NUM_TOKEN_RE = re.compile(
 _EN_REF_TOKEN_RE = re.compile(
     r"(?:Letter\s+No\.?|Ref\.?\s*No\.?|Contract\s+No\.?)\s*[:#]?\s*([A-Z0-9][A-Z0-9\-/\.]{3,32})",
     re.IGNORECASE,
+)
+
+# Chinese red-header document numbers: e.g. "四院老河海研〔2026〕068号"
+_CN_REF_TOKEN_RE = re.compile(
+    r"([\u4e00-\u9fff]{2,14}\s*[〔\[\(（]\s*(?:19|20)\d{2}\s*[〕\]\)）]\s*\d{1,6}\s*号)"
+)
+
+# Contract / Addendum explicit numbers (including non-slash forms like "HĐ-TV-01/2026" or "11-2026-HDTV")
+_CONTRACT_REF_TOKEN_RE = re.compile(
+    r"(?:H[ợo]p\s+đ[ồo]ng(?:\s+(?:t[ưu]\s+v[ấa]n|x[âa]y\s+l[ắa]p|thi\s+c[ôo]ng|tr[ọo]n\s+g[óo]i))?|"
+    r"Ph[ụu]\s+l[ụu]c\s+h[ợo]p\s+đ[ồo]ng)\s*(?:s[ốo]|No\.?)\s*[:\.\-]?\s*"
+    r"([A-Z0-9][A-Z0-9Đ/\-\.]{2,34})",
+    re.IGNORECASE,
+)
+
+_DIEU_CHINH_CUES: tuple[str, ...] = (
+    "DIEU CHINH",
+    "THAY THE",
+    "SUA DOI",
+    "BO SUNG",
+    "BAI BO",
+    "HUY BO",
+    "AMENDING",
+    "SUPERSEDING",
+    "REPLACING",
+    "SUPERCEDE",
 )
 
 _PHUC_DAP_CUES: tuple[str, ...] = (
@@ -109,7 +138,7 @@ REFERENCE_AI_SCHEMA: dict[str, Any] = {
                     "cited_doc_number": {"type": "STRING"},
                     "relation_type": {
                         "type": "STRING",
-                        "enum": [REL_PHUC_DAP, REL_CAN_CU, REL_KEM_THEO, REL_LIEN_QUAN],
+                        "enum": [REL_PHUC_DAP, REL_DIEU_CHINH, REL_CAN_CU, REL_KEM_THEO, REL_LIEN_QUAN],
                     },
                     "context": {"type": "STRING"},
                 },
@@ -170,6 +199,8 @@ def _classify_relation_from_context(context_before: str) -> str:
     up = to_matching_upper(context_before)
     if any(cue in up for cue in _PHUC_DAP_CUES):
         return REL_PHUC_DAP
+    if any(cue in up for cue in _DIEU_CHINH_CUES):
+        return REL_DIEU_CHINH
     if any(cue in up for cue in _KEM_THEO_CUES):
         return REL_KEM_THEO
     if any(cue in up for cue in _CAN_CU_CUES):
@@ -181,6 +212,14 @@ def _clean_cited_number(raw: str) -> tuple[str, str] | None:
     cleaned = raw.strip(" .,;:()[]{}\"'")
     if not cleaned or _DATE_LIKE_RE.match(cleaned):
         return None
+    # Preserve Chinese red-header numbers intact (e.g. "四院老河海研〔2026〕068号")
+    if _CN_REF_TOKEN_RE.fullmatch(cleaned):
+        compact_cn = re.sub(r"\s+", "", cleaned)
+        return compact_cn, compact_cn
+    # Preserve technical standard codes intact (e.g. "TB 10093-2017", "TCVN 11823-2017")
+    std_code = extract_standard_code(cleaned)
+    if std_code and len(cleaned) <= 40:
+        return std_code, std_code.upper()
     # Reject ratio/scale tokens like 1/500 or pure numeric fractions
     if re.match(r"^\d+/\d+$", cleaned):
         return None
@@ -216,7 +255,7 @@ def extract_document_citations(
         # Skip standalone header "Số: <own>" lines unless they also contain a citation cue
         seg_up = to_matching_upper(line)
         is_header_own_line = seg_up.startswith(("SO:", "SO ")) and not any(
-            c in seg_up for c in (*_PHUC_DAP_CUES, *_CAN_CU_CUES, *_KEM_THEO_CUES)
+            c in seg_up for c in (*_PHUC_DAP_CUES, *_DIEU_CHINH_CUES, *_CAN_CU_CUES, *_KEM_THEO_CUES)
         )
 
         matches: list[tuple[int, int, str]] = []
@@ -224,6 +263,16 @@ def extract_document_citations(
             matches.append((m.start(), m.end(), m.group(1)))
         for m in _EN_REF_TOKEN_RE.finditer(line):
             matches.append((m.start(), m.end(), m.group(1)))
+        for m in _CN_REF_TOKEN_RE.finditer(line):
+            matches.append((m.start(), m.end(), m.group(1)))
+        for m in _CONTRACT_REF_TOKEN_RE.finditer(line):
+            matches.append((m.start(1), m.end(1), m.group(1)))
+        # Technical standards cited in text (e.g. "theo tiêu chuẩn TB 10093-2017 / TCVN 11823-2017")
+        if any(kw in seg_up for kw in ("TIEU CHUAN", "QUY CHUAN", "QUY PHAM", "STANDARD", "CODE", "TCVN", "QCVN")):
+            std_hit = extract_standard_code(line)
+            if std_hit:
+                idx_s = line.upper().find(std_hit.split()[0].upper())
+                matches.append((max(0, idx_s), min(len(line), max(0, idx_s) + len(std_hit)), std_hit))
 
         for start, end, raw_tok in matches:
             cleaned = _clean_cited_number(raw_tok)
@@ -305,7 +354,7 @@ def extract_citations_with_ai(
         if own_alnum and _alnum_key(norm) == own_alnum:
             continue
         rel = str(item.get("relation_type") or REL_CAN_CU).strip().upper()
-        if rel not in (REL_PHUC_DAP, REL_CAN_CU, REL_KEM_THEO, REL_LIEN_QUAN):
+        if rel not in (REL_PHUC_DAP, REL_DIEU_CHINH, REL_CAN_CU, REL_KEM_THEO, REL_LIEN_QUAN):
             rel = REL_LIEN_QUAN
         out.append(
             ExtractedCitation(
@@ -634,3 +683,88 @@ class ReferenceLinker:
             child_replies=children,
             unresolved_citations=unresolved,
         )
+
+
+def _format_iso_date_vn(iso_date: str | None) -> str:
+    raw = (iso_date or "").strip()[:10]
+    if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+        return f"ngày {raw[8:10]}/{raw[5:7]}/{raw[0:4]}"
+    return ""
+
+
+def _clean_summary_for_citation(summary: str | None) -> str:
+    s = normalize_inline_whitespace(summary or "").strip(" .;,:")
+    if not s:
+        return ""
+    s = re.sub(r"^(?:V/v|V[ềe]\s+vi[ệe]c)\s*[:\.\-]?\s*", "", s, flags=re.IGNORECASE).strip()
+    if s and s[:1].isupper() and len(s) > 1 and s[1:2].islower():
+        s = s[:1].lower() + s[1:]
+    return s
+
+
+def format_decree30_citation_clauses(
+    current_doc: Any,
+    chain: ReferenceChainSummary | None = None,
+) -> str:
+    """Format Decree-30 'Căn cứ ...' lines for current doc + linked parent/child references (ready to paste into Word)."""
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def _add_clause(
+        doc_type: str | None,
+        doc_num: str | None,
+        issue_date: str | None,
+        issuer: str | None,
+        summary: str | None,
+    ) -> None:
+        num = (doc_num or "").strip()
+        key = _alnum_key(num) or (summary or "").strip().lower()[:60]
+        if not key or key in seen:
+            return
+        seen.add(key)
+        dtype = (doc_type or "Văn bản").strip()
+        parts: list[str] = [f"- Căn cứ {dtype}"]
+        if num:
+            parts.append(f"số {num}")
+        d_txt = _format_iso_date_vn(issue_date)
+        if d_txt:
+            parts.append(d_txt)
+        iss = (issuer or "").strip()
+        if iss:
+            parts.append(f"của {iss}")
+        s_clean = _clean_summary_for_citation(summary)
+        if s_clean:
+            parts.append(f"về việc {s_clean}")
+        lines.append(" ".join(parts) + ";")
+
+    if current_doc is not None:
+        _add_clause(
+            getattr(current_doc, "doc_type", None),
+            getattr(current_doc, "doc_number", None),
+            getattr(current_doc, "issue_date", None),
+            getattr(current_doc, "issuer_name", None),
+            getattr(current_doc, "summary", None),
+        )
+
+    if chain is not None:
+        for entry in chain.parent_references:
+            _add_clause(
+                entry.linked_doc_type,
+                entry.linked_doc_number or entry.cited_doc_number,
+                entry.linked_issue_date,
+                entry.linked_issuer,
+                entry.linked_summary,
+            )
+        for entry in chain.child_replies:
+            _add_clause(
+                entry.linked_doc_type,
+                entry.linked_doc_number or entry.cited_doc_number,
+                entry.linked_issue_date,
+                entry.linked_issuer,
+                entry.linked_summary,
+            )
+        for entry in chain.unresolved_citations:
+            if entry.cited_doc_number:
+                _add_clause("Văn bản", entry.cited_doc_number, None, None, None)
+
+    return "\n".join(lines)

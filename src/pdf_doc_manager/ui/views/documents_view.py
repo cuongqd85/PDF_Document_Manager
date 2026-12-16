@@ -185,7 +185,7 @@ class DocumentsView(QWidget):
         self._page = 1
         self._page_size = self.MAX_PAGE_SIZE
         self._total = 0
-        self._sort_by = "issue_date"
+        self._sort_by = "first_seen_at"
         self._sort_desc = True
         self._filter_options_dirty = True
         self._pending_preset: dict[str, object] | None = None
@@ -315,6 +315,18 @@ class DocumentsView(QWidget):
             "Lọc nhanh văn bản mới chưa đổi tên (đậm xanh), chưa trích xuất/chờ AI (đậm cam), hoặc đã đổi tên chuẩn"
         )
 
+        self.cmb_sort_order = QComboBox()
+        self.cmb_sort_order.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.cmb_sort_order.addItem("Sắp xếp: Mới phát hiện ↑", ("first_seen_at", True))
+        self.cmb_sort_order.addItem("Sắp xếp: Ngày ban hành ↓", ("issue_date", True))
+        self.cmb_sort_order.addItem("Sắp xếp: Cập nhật gần nhất", ("updated_at", True))
+        self.cmb_sort_order.addItem("Sắp xếp: Tên file A → Z", ("file_name", False))
+        self.cmb_sort_order.setToolTip(
+            "Mặc định đưa các văn bản vừa mới phát hiện vào thư mục lên trên cùng danh sách."
+        )
+
         for b in (
             self.btn_send_to_ai,
             self.btn_open_source,
@@ -323,6 +335,7 @@ class DocumentsView(QWidget):
             self.btn_requeue_ai,
             self.btn_rename_std,
             self.cmb_rename_state,
+            self.cmb_sort_order,
             self.btn_export_excel,
             self.btn_duplicates,
             self.btn_delete,
@@ -594,6 +607,7 @@ class DocumentsView(QWidget):
         self.model.checked_changed.connect(self._on_checked_count_changed)
         self.btn_rename_std.clicked.connect(self._on_rename_std_clicked)
         self.cmb_rename_state.currentIndexChanged.connect(self._on_apply_filters)
+        self.cmb_sort_order.currentIndexChanged.connect(self._on_sort_combo_changed)
         self.btn_open_source.clicked.connect(self._on_open_source_clicked)
         self.act_ai_copy_file.triggered.connect(self.copy_selected_files_to_clipboard)
         self.act_ai_open_gemini.triggered.connect(lambda: self.send_selected_to_external_ai("gemini"))
@@ -1067,6 +1081,14 @@ class DocumentsView(QWidget):
         total_pages = max(1, (self._total + self._page_size - 1) // self._page_size)
         if self._page < total_pages:
             self._page += 1
+            self.reload(refresh_filters=False)
+
+    def _on_sort_combo_changed(self) -> None:
+        data = self.cmb_sort_order.currentData()
+        if isinstance(data, tuple) and len(data) == 2:
+            self._sort_by = str(data[0])
+            self._sort_desc = bool(data[1])
+            self._page = 1
             self.reload(refresh_filters=False)
 
     def _on_header_clicked(self, logical_index: int) -> None:

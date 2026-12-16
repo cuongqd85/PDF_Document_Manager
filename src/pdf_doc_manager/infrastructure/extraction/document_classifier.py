@@ -536,6 +536,56 @@ def classify_engineering_document(
             rule_name="engineering_schedule",
         )
 
+    # 10a2. Bảng biểu / Bảng tổng hợp kỹ thuật (BANG) — A3/A4 engineering summary tables, parameter tables, lists (VN/CN/EN)
+    # Never classify a formal Standard cover (TB/GB/TCVN/设计规范) as a table.
+    _std_cover_cues = (
+        "TIEU CHUAN CONG NGHIEP",
+        "TIEU CHUAN QUOC GIA",
+        "QUY PHAM THIET KE",
+        "CODE FOR DESIGN",
+    )
+    _is_std_cover = any(c in head_upper for c in _std_cover_cues) or any(
+        zh in p1_raw[:800] for zh in ("中华人民共和国行业标准", "中华人民共和国国家标准", "设计规范", "施工规范")
+    )
+    _table_cjk_cues = ("汇总表", "统计表", "一览表", "明细表", "对照表", "技术标准表", "参数表", "工程量表")
+    _table_vn_en_cues = (
+        "BANG TONG HOP",
+        "BANG THONG KE",
+        "BANG THONG SO",
+        "BANG SO SANH",
+        "BIEU TONG HOP",
+        "BIEU THONG KE",
+        "BANG CHI TIET KHOI LUONG",
+        "DANH MUC BAN VE",
+        "SUMMARY TABLE",
+        "TECHNICAL PARAMETERS TABLE",
+        "TECHNICAL STANDARDS TABLE",
+    )
+    has_table_head = (not _is_std_cover) and (
+        any(cue in head_upper for cue in _table_vn_en_cues)
+        or any(zh in "\n".join(head_lines[:10]) for zh in _table_cjk_cues)
+    )
+    if not has_strict_admin_type and not has_vv_header and has_table_head:
+        tbl_summary = existing_summary
+        if not tbl_summary:
+            for ln in head_lines[:10]:
+                up_ln = to_matching_upper(ln)
+                if (
+                    any(k in up_ln for k in ("BANG ", "BIEU ", "DANH MUC", "TABLE"))
+                    or any(zh in ln for zh in _table_cjk_cues)
+                ) and len(ln.strip()) >= 4:
+                    tbl_summary = ln.strip()[:220]
+                    break
+        return EngineeringClassificationResult(
+            doc_type="Bảng biểu",
+            doc_type_code="BANG",
+            document_group="Thiết kế",
+            doc_number=existing_doc_number,
+            summary=tbl_summary,
+            confidence=0.92,
+            rule_name="engineering_table_schedule",
+        )
+
     # 10b. Hồ sơ thiết kế (HSTK) — design dossiers, TKKT, TKBVTC, TKCS, thuyết minh thiết kế
     # Note: pure single-sheet landscape CAD drawings with explicit "BẢN VẼ" / "TỶ LỆ 1:" fall through to rule 11 (Bản vẽ).
     landscape = is_landscape_page(p1) if p1 is not None else False

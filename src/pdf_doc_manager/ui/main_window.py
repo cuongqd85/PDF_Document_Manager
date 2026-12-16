@@ -617,6 +617,7 @@ class MainWindow(QMainWindow):
                 page_cache=self.pdf_page_cache,
             )
             view.files_updated.connect(self._on_data_mutated)
+            view.rescan_names_requested.connect(self._on_rename_rescan_requested)
             view.set_scope_folder_ids(scope_fids)
             self._replace_stack_placeholder(index, view)
             return view
@@ -1488,6 +1489,24 @@ class MainWindow(QMainWindow):
             )
         except Exception as exc:
             QMessageBox.critical(self, "Lỗi xóa tài liệu", f"Không thể xóa tài liệu: {exc}")
+
+    def _on_rename_rescan_requested(self, doc_ids: list[int], mode: str) -> None:
+        """Re-scan metadata & regenerate target filenames for selected docs directly from RenameView."""
+        unique_ids = [int(d) for d in dict.fromkeys(doc_ids) if d is not None]
+        if not unique_ids:
+            return
+        # Clear cached rendered page images so updated form/signature annotations render fresh immediately
+        try:
+            self.pdf_page_cache.clear()
+        except Exception:
+            pass
+        eff_mode = (mode or "AI").strip().upper()
+        if eff_mode == "RULE":
+            self._enqueue_extract_batch(unique_ids)
+        elif eff_mode == "AI_HIGH_DPI":
+            self._enqueue_ai_extract_batch(unique_ids, high_dpi_full_page=True)
+        else:
+            self._enqueue_ai_extract_batch(unique_ids, high_dpi_full_page=False)
 
     def _enqueue_extract_batch(self, doc_ids: list[int]) -> None:
         if not doc_ids:

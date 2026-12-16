@@ -575,41 +575,46 @@ def extract_issue_date(
 
     # 4. Last-page signature-block date fallback (standard on bilingual Chinese-Vietnamese red-header letters
     #    where Page 1 has no date and the official issue date sits below the signature/seal on the last page).
+    #    NEVER bypass `header_locked` on a 1-page Vietnamese administrative letter without CJK cues.
     if iso_val is None and layout.lines:
         last_page_no = max(ln.page_number for ln in layout.lines)
         tail_lines = [ln for ln in layout.lines if ln.page_number == last_page_no][-18:]
-        for ln in reversed(tail_lines):
-            txt_clean = ln.text.strip()
-            if not txt_clean or len(txt_clean) > 72:
-                continue
-            if _is_excluded_date_line(ln):
-                continue
-            norm_ln_text = normalize_ocr_date_artifacts(txt_clean)
-            m_vn = _VN_DATE_FULL_RE.search(norm_ln_text)
-            if m_vn and not _is_preceded_by_citation_or_meeting(norm_ln_text, m_vn.start(1)):
-                raw_phrase, d_str, m_str, y_str = m_vn.groups()
-                try:
-                    parsed = date(int(y_str), int(m_str), int(d_str))
-                    raw_val = clean_issue_date_raw(raw_phrase) or raw_phrase.strip()
-                    iso_val = parsed.isoformat()
-                    matched_line = ln
-                    rule_name = "regex_vn_date_last_page_footer"
-                    structure_conf = 0.93
-                    rule_conf = 0.94
-                    break
-                except ValueError:
-                    pass
-            cn_hit = _search_cn_date(txt_clean)
-            if cn_hit is not None:
-                raw_phrase, parsed, m_start = cn_hit
-                if not _is_preceded_by_citation_or_meeting(txt_clean, m_start):
-                    raw_val = raw_phrase
-                    iso_val = parsed.isoformat()
-                    matched_line = ln
-                    rule_name = "regex_cn_date_last_page_footer"
-                    structure_conf = 0.93
-                    rule_conf = 0.94
-                    break
+        tail_raw = "\n".join(ln.text for ln in tail_lines)
+        has_cjk_tail = bool(re.search(r"[\u4e00-\u9fff]", tail_raw))
+        allow_tail_fallback = (last_page_no > 1) or (not layout.header_locked) or has_cjk_tail
+        if allow_tail_fallback:
+            for ln in reversed(tail_lines):
+                txt_clean = ln.text.strip()
+                if not txt_clean or len(txt_clean) > 72:
+                    continue
+                if _is_excluded_date_line(ln):
+                    continue
+                norm_ln_text = normalize_ocr_date_artifacts(txt_clean)
+                m_vn = _VN_DATE_FULL_RE.search(norm_ln_text)
+                if m_vn and not _is_preceded_by_citation_or_meeting(norm_ln_text, m_vn.start(1)):
+                    raw_phrase, d_str, m_str, y_str = m_vn.groups()
+                    try:
+                        parsed = date(int(y_str), int(m_str), int(d_str))
+                        raw_val = clean_issue_date_raw(raw_phrase) or raw_phrase.strip()
+                        iso_val = parsed.isoformat()
+                        matched_line = ln
+                        rule_name = "regex_vn_date_last_page_footer"
+                        structure_conf = 0.93
+                        rule_conf = 0.94
+                        break
+                    except ValueError:
+                        pass
+                cn_hit = _search_cn_date(txt_clean)
+                if cn_hit is not None:
+                    raw_phrase, parsed, m_start = cn_hit
+                    if not _is_preceded_by_citation_or_meeting(txt_clean, m_start):
+                        raw_val = raw_phrase
+                        iso_val = parsed.isoformat()
+                        matched_line = ln
+                        rule_name = "regex_cn_date_last_page_footer"
+                        structure_conf = 0.93
+                        rule_conf = 0.94
+                        break
 
     if iso_val is None or matched_line is None:
         default_src = layout.page_sources.get(1, TextSource.UNKNOWN)

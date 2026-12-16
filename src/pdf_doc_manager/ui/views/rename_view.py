@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -48,7 +49,9 @@ from pdf_doc_manager.application.file_renamer import (
     is_design_or_survey_dossier_doc,
     is_document_renamed,
     is_document_unextracted,
+    is_standard_doc,
     is_standardized_filename,
+    is_table_doc,
     resolve_ban_qlda_archive_subfolder,
     resolve_live_source_path,
 )
@@ -522,10 +525,26 @@ class RenameFullScreenDialog(QDialog):
         self.accept()
 
 
+def _is_recently_discovered(doc: DocumentRecord, hours: float = 24.0) -> bool:
+    """Return True when `doc.first_seen_at` falls within the most recent `hours` window."""
+    raw = (getattr(doc, "first_seen_at", None) or "").strip()
+    if not raw:
+        return False
+    try:
+        ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=float(hours))
+        return ts >= cutoff
+    except Exception:
+        return False
+
+
 class RenameView(QWidget):
     """Dedicated workspace for batch file renaming, copy-renaming, and Ban QLDA 6-folder archive filing."""
 
     files_updated = Signal()
+    rescan_names_requested = Signal(list, str)
     data_loaded = Signal()
 
     COL_CHECK = 0
@@ -559,6 +578,7 @@ class RenameView(QWidget):
         self._archive_choice: dict[int, str] = {}
         self._custom_targets: dict[int, str] = {}
         self._renamed_ids: set[int] = set()
+        self._renamed_cache: dict[tuple[int | None, str], bool] = {}
         self._last_previewed_doc_id: int | None = None
         self.history_service = RenameHistoryService(doc_service.db)
 
@@ -586,15 +606,24 @@ class RenameView(QWidget):
         hdr.addStretch(1)
         self.cmb_rename_filter = QComboBox()
         self.cmb_rename_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.cmb_rename_filter.addItem("Tất cả (mới chưa đổi tên lên đầu)", "ALL")
+        self.cmb_rename_filter.addItem("Tất cả (mới vào lên đầu)", "ALL")
         self.cmb_rename_filter.addItem("● Chỉ file chưa đổi tên", "UNRENAMED")
         self.cmb_rename_filter.addItem("⏳ Chỉ file chưa trích xuất / chờ AI", "UNEXTRACTED")
         self.cmb_rename_filter.addItem("✔ Chỉ file đã đổi tên chuẩn", "RENAMED")
         self.cmb_rename_filter.setToolTip(
-            "File mới chưa đổi tên được in đậm màu xanh dương và đưa lên đầu bảng; file đã đổi tên hiển thị chữ thường dịu."
+            "Văn bản mới phát hiện vào thư mục và file chưa đổi tên được đưa lên đầu bảng; file đã đổi tên hiển thị chữ thường dịu."
+        )
+        self.cmb_sort_order = QComboBox()
+        self.cmb_sort_order.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.cmb_sort_order.addItem("Sắp xếp: Mới phát hiện lên đầu", "FIRST_SEEN")
+        self.cmb_sort_order.addItem("Sắp xếp: Ngày ban hành mới nhất", "ISSUE_DATE")
+        self.cmb_sort_order.addItem("Sắp xếp: Tên file A → Z", "FILE_NAME")
+        self.cmb_sort_order.setToolTip(
+            "Chọn thứ tự hiển thị danh sách: mặc định đưa văn bản vừa mới đưa vào thư mục lên trên cùng."
         )
         self.btn_refresh = QPushButton("Làm mới danh sách")
         hdr.addWidget(self.cmb_rename_filter)
+        hdr.addWidget(self.cmb_sort_order)
         hdr.addWidget(self.btn_refresh)
         root.addLayout(hdr)
 
@@ -757,6 +786,18 @@ class RenameView(QWidget):
         self.act_select_design_dossiers = self.quick_select_menu.addAction(
             "📐 Chọn Hồ sơ Thiết kế & Khảo sát — HSTKKT / TKBVTC / BCKS (mọi trang)"
         )
+        self.act_select_bad_names = self.quick_select_menu.addAction(
+            "⚠ Chọn các VB tên lỗi / 'Van ban' / thiếu số-ngày (mọi trang)"
+        )
+        self.act_select_standards = self.quick_select_menu.addAction(
+            "📘 Chọn các Tiêu chuẩn / Quy phạm (mọi trang)"
+        )
+        self.act_select_tables = self.quick_select_menu.addAction(
+            "📊 Chọn các Bảng biểu / Bảng tổng hợp (mọi trang)"
+        )
+        self.act_select_recent = self.quick_select_menu.addAction(
+            "🆕 Chọn các VB mới phát hiện 24h gần nhất (mọi trang)"
+        )
         self.quick_select_menu.addSeparator()
         self.act_select_all_pages = self.quick_select_menu.addAction(
             "✓ Chọn tất cả (mọi trang)"
@@ -789,6 +830,21 @@ class RenameView(QWidget):
         self.btn_open_fullscreen.setToolTip(
             "Mở bảng xem trước đổi tên của trang hiện tại trong cửa sổ riêng rộng toàn màn hình để dễ rà soát & chỉnh sửa"
         )
+        self.btn_rescan_names = QPushButton("🔄 Quét lại tên")
+        self.btn_rescan_names.setToolTip(
+            "Quét lại metadata & dựng lại tên đích chuẩn cho các văn bản đang tích chọn [✓] (chọn chế độ Rule Offline, AI chuẩn hoặc AI Scan nét Tr.1)"
+        )
+        self.rescan_menu = QMenu(self.btn_rescan_names)
+        self.act_rescan_rule = self.rescan_menu.addAction(
+            "⚡ Quét lại nhanh (Quy tắc Offline + Annotation ký số)"
+        )
+        self.act_rescan_ai = self.rescan_menu.addAction(
+            "✨ Quét lại bằng AI (Tiêu chuẩn — Header + Footer)"
+        )
+        self.act_rescan_ai_hd = self.rescan_menu.addAction(
+            "🔬 Quét lại chuyên sâu AI — Scan nét Trang 1 (Ký số / Bảng biểu A3 / Tiêu chuẩn)"
+        )
+        self.btn_rescan_names.setMenu(self.rescan_menu)
         self.btn_smart_file_selected = QPushButton("🗂️ Xếp thư mục Dự án thông minh")
         self.btn_smart_file_selected.setToolTip(
             "Tự động đổi tên & xếp các tệp đã tích chọn vào 9 thư mục chuẩn của Dự án (có thể Hoàn tác)"
@@ -807,6 +863,7 @@ class RenameView(QWidget):
             self.chk_allow_restandardize,
             self.btn_toggle_preview,
             self.btn_open_fullscreen,
+            self.btn_rescan_names,
             self.btn_smart_file_selected,
             self.btn_execute,
         ):
@@ -883,6 +940,10 @@ class RenameView(QWidget):
         self.act_select_design_dossiers.triggered.connect(
             self.select_design_dossiers_all_pages
         )
+        self.act_select_bad_names.triggered.connect(self.select_problematic_names_all_pages)
+        self.act_select_standards.triggered.connect(self.select_standards_all_pages)
+        self.act_select_tables.triggered.connect(self.select_tables_all_pages)
+        self.act_select_recent.triggered.connect(self.select_recent_discovered_all_pages)
         self.act_select_all_pages.triggered.connect(lambda: self._set_all_checked(True))
         self.act_select_none_pages.triggered.connect(lambda: self._set_all_checked(False))
         self.btn_select_none.clicked.connect(lambda: self._set_all_checked(False))
@@ -894,8 +955,12 @@ class RenameView(QWidget):
         self.btn_adhoc_rename.clicked.connect(lambda _=False: self.open_adhoc_rename_dialog())
         self.btn_toggle_preview.toggled.connect(self._on_toggle_preview)
         self.btn_open_fullscreen.clicked.connect(self.open_fullscreen_dialog)
+        self.act_rescan_rule.triggered.connect(lambda: self.request_rescan_selected("RULE"))
+        self.act_rescan_ai.triggered.connect(lambda: self.request_rescan_selected("AI"))
+        self.act_rescan_ai_hd.triggered.connect(lambda: self.request_rescan_selected("AI_HIGH_DPI"))
         self.btn_refresh.clicked.connect(self.reload)
         self.cmb_rename_filter.currentIndexChanged.connect(self.reload)
+        self.cmb_sort_order.currentIndexChanged.connect(self.reload)
         self.btn_smart_file_selected.clicked.connect(self.smart_file_selected)
         self.btn_execute.clicked.connect(self.execute_selected)
         self.tbl_files.itemChanged.connect(self._on_table_item_changed)
@@ -1259,10 +1324,18 @@ class RenameView(QWidget):
     # Data loading & pagination (v1.4.6: no more hard 100-file cap)
     # ------------------------------------------------------------------
     def reload(self) -> None:
-        """Load ALL matching indexed documents asynchronously, putting pending/unrenamed files first."""
+        """Load ALL matching indexed documents asynchronously, keeping newly discovered files at the top."""
         filter_mode = str(self.cmb_rename_filter.currentData() or "ALL")
+        sort_mode = str(self.cmb_sort_order.currentData() or "FIRST_SEEN")
         scope_fid = self._scope_folder_id
         scope_fids = list(self._scope_folder_ids)
+
+        if sort_mode == "ISSUE_DATE":
+            req_sort_by, req_sort_desc = "issue_date", True
+        elif sort_mode == "FILE_NAME":
+            req_sort_by, req_sort_desc = "file_name", False
+        else:
+            req_sort_by, req_sort_desc = "first_seen_at", True
 
         def _work() -> tuple[list[DocumentRecord], set[int]]:
             collected: list[DocumentRecord] = []
@@ -1277,8 +1350,8 @@ class RenameView(QWidget):
                     ),
                     page=page,
                     page_size=batch,
-                    sort_by="issue_date",
-                    sort_desc=True,
+                    sort_by=req_sort_by,
+                    sort_desc=req_sort_desc,
                 )
                 collected.extend(rows)
                 if not rows or len(collected) >= int(total) or len(rows) < batch:
@@ -1302,18 +1375,23 @@ class RenameView(QWidget):
                     if is_document_renamed(r.file_name, doc_id=r.id, renamed_doc_ids=renamed_ids)
                 ]
             else:
-                # Stable sort: new / not-yet-renamed documents appear first, already-renamed below
-                collected.sort(
-                    key=lambda r: 1
-                    if is_document_renamed(r.file_name, doc_id=r.id, renamed_doc_ids=renamed_ids)
-                    else 0
-                )
+                # Stable 3-tier sort preserving newest-discovered order inside each tier:
+                # 0: unrenamed files, 1: newly discovered (<24h) even if pre-standardized, 2: older renamed files
+                def _tier(rec: DocumentRecord) -> int:
+                    if not is_document_renamed(rec.file_name, doc_id=rec.id, renamed_doc_ids=renamed_ids):
+                        return 0
+                    if sort_mode == "FIRST_SEEN" and _is_recently_discovered(rec):
+                        return 1
+                    return 2
+
+                collected.sort(key=_tier)
             return collected, renamed_ids
 
         def _on_done(payload: tuple[list[DocumentRecord], set[int]]) -> None:
             rows, renamed_ids = payload
             self._all_documents = list(rows)
             self._renamed_ids = set(renamed_ids)
+            self._renamed_cache.clear()
             valid_ids = {int(d.id) for d in self._all_documents if d.id is not None}
             for store in (self._check_state, self._archive_choice, self._custom_targets):
                 for stale in [k for k in store if k not in valid_ids]:
@@ -1354,9 +1432,15 @@ class RenameView(QWidget):
     # Per-document selection state (persists across pages)
     # ------------------------------------------------------------------
     def _is_already_renamed(self, doc: DocumentRecord) -> bool:
-        return is_document_renamed(
+        key = (doc.id, doc.file_name)
+        cached = self._renamed_cache.get(key)
+        if cached is not None:
+            return cached
+        val = is_document_renamed(
             doc.file_name, doc_id=doc.id, renamed_doc_ids=self._renamed_ids
         )
+        self._renamed_cache[key] = val
+        return val
 
     def _default_checked(self, doc: DocumentRecord) -> bool:
         if doc.file_sync_state == FileSyncState.MISSING:
@@ -1486,20 +1570,33 @@ class RenameView(QWidget):
                 )
                 self.tbl_files.setCellWidget(r, self.COL_ARCHIVE_DIR, cmb_sub)
 
-                # Col 4: status
+                # Col 4: status (highlight newly discovered files within last 24h)
+                is_recent = _is_recently_discovered(doc)
                 if already_renamed:
-                    status_txt = "✔ Đã đổi tên (được bảo vệ)"
+                    status_txt = (
+                        "🆕 Mới vào · ✔ Đã đổi tên (được bảo vệ)"
+                        if is_recent
+                        else "✔ Đã đổi tên (được bảo vệ)"
+                    )
                     st_item = QTableWidgetItem(status_txt)
                     st_item.setForeground(done_status_fg)
                     st_item.setBackground(done_status_bg)
                 elif unextracted:
-                    status_txt = "⏳ Chưa trích xuất xong"
+                    status_txt = (
+                        "🆕 Mới vào · ⏳ Chờ trích xuất"
+                        if is_recent
+                        else "⏳ Chưa trích xuất xong"
+                    )
                     st_item = QTableWidgetItem(status_txt)
                     st_item.setFont(bold_font)
                     st_item.setForeground(unextracted_fg)
                     st_item.setBackground(unextracted_bg)
                 else:
-                    status_txt = "● Mới — chưa đổi tên"
+                    status_txt = (
+                        "🆕 Mới vào — chưa đổi tên"
+                        if is_recent
+                        else "● Mới — chưa đổi tên"
+                    )
                     st_item = QTableWidgetItem(status_txt)
                     st_item.setFont(bold_font)
                     st_item.setForeground(pending_orig_fg)
@@ -1625,6 +1722,90 @@ class RenameView(QWidget):
         self._update_selected_counter()
         return count
 
+    def select_problematic_names_all_pages(self) -> int:
+        """Select ALL documents whose proposed target filename is generic ('Van ban'), unextracted, or needs review."""
+        rcfg = self._active_rename_config()
+        count = 0
+        for doc in self._all_documents:
+            if doc.id is None:
+                continue
+            target_low = self._target_for(doc, rcfg).lower()
+            has_van_ban = any(tok in target_low for tok in ("van ban", "van_ban", "van-ban"))
+            needs_check = (
+                has_van_ban
+                or is_document_unextracted(doc)
+                or doc.review_status.value in ("REVIEW_REQUIRED", "ERROR")
+            )
+            self._check_state[int(doc.id)] = needs_check
+            if needs_check:
+                count += 1
+        self._sync_visible_checkboxes()
+        self._update_selected_counter()
+        return count
+
+    def select_standards_all_pages(self) -> int:
+        """Select ALL Technical Standards & Norms (TB, GB, TCVN, QCVN, ISO...) across ALL pages."""
+        count = 0
+        for doc in self._all_documents:
+            if doc.id is None:
+                continue
+            want = is_standard_doc(doc.doc_type, doc.doc_number, doc.summary, doc.file_name)
+            self._check_state[int(doc.id)] = want
+            if want:
+                count += 1
+        self._sync_visible_checkboxes()
+        self._update_selected_counter()
+        return count
+
+    def select_tables_all_pages(self) -> int:
+        """Select ALL Tables / Summary Schedules (Bảng biểu / Bảng tổng hợp) across ALL pages."""
+        count = 0
+        for doc in self._all_documents:
+            if doc.id is None:
+                continue
+            want = is_table_doc(doc.doc_type, doc.doc_number, doc.summary, doc.file_name)
+            self._check_state[int(doc.id)] = want
+            if want:
+                count += 1
+        self._sync_visible_checkboxes()
+        self._update_selected_counter()
+        return count
+
+    def select_recent_discovered_all_pages(self, hours: float = 24.0) -> int:
+        """Select ALL documents newly discovered in watched folders within the last `hours`."""
+        count = 0
+        for doc in self._all_documents:
+            if doc.id is None:
+                continue
+            want = _is_recently_discovered(doc, hours=hours)
+            self._check_state[int(doc.id)] = want
+            if want:
+                count += 1
+        self._sync_visible_checkboxes()
+        self._update_selected_counter()
+        return count
+
+    def request_rescan_selected(
+        self,
+        mode: str = "AI",
+        *,
+        docs: list[DocumentRecord] | None = None,
+    ) -> int:
+        """Emit `rescan_names_requested` for checked (or specified) docs and clear stale custom targets."""
+        targets = list(docs) if docs is not None else self.selected_documents_all_pages()
+        doc_ids = [int(d.id) for d in targets if d.id is not None]
+        if not doc_ids:
+            QMessageBox.information(
+                self,
+                "Chưa chọn văn bản",
+                "Vui lòng tích chọn [✓] ít nhất 1 văn bản để quét lại tên.",
+            )
+            return 0
+        for did in doc_ids:
+            self._custom_targets.pop(did, None)
+        self.rescan_names_requested.emit(doc_ids, (mode or "AI").strip().upper())
+        return len(doc_ids)
+
     def selected_documents_all_pages(self) -> list[DocumentRecord]:
         return [d for d in self._all_documents if d.id is not None and self._is_checked(d)]
 
@@ -1640,6 +1821,8 @@ class RenameView(QWidget):
             f"Đã chọn {len(selected)} / {total} tệp (● {unrenamed_total} chưa đổi tên · ✔ {renamed_total} đã chuẩn{prot_txt})"
         )
         self.btn_select_all.setText(f"Chọn nhanh [✓] ({total})")
+        self.btn_rescan_names.setText(f"🔄 Quét lại tên ({len(selected)})")
+        self.btn_rescan_names.setEnabled(len(selected) > 0)
         self.btn_execute.setText(f"Thực thi Đổi tên && Lưu trữ ({actionable} tệp)")
         self.btn_execute.setEnabled(actionable > 0)
         self.btn_smart_file_selected.setEnabled(len(selected) > 0)
@@ -1802,6 +1985,17 @@ class RenameView(QWidget):
             return 0, 0, []
 
         self._persist_rename_preferences()
+
+        # Auto-safety DB checkpoint before bulk rename/move (>= 20 files) so user always has instant rollback
+        if len(plan) >= 20:
+            try:
+                from pdf_doc_manager.application.backup_service import BackupService
+
+                BackupService(
+                    self.doc_service.db, self.settings_service.config
+                ).create_auto_safety_checkpoint(f"pre_bulk_rename_{len(plan)}")
+            except Exception:
+                pass
 
         succeeded = 0
         skipped = 0
@@ -1967,6 +2161,10 @@ class RenameView(QWidget):
         n_sel = len(targets)
 
         menu = QMenu(self)
+        rescan_sub = menu.addMenu(f"🔄 Quét lại tên ({n_sel} tệp)")
+        act_ctx_rule = rescan_sub.addAction("⚡ Quét lại nhanh (Quy tắc Offline + Annotation ký số)")
+        act_ctx_ai = rescan_sub.addAction("✨ Quét lại bằng AI (Tiêu chuẩn)")
+        act_ctx_ai_hd = rescan_sub.addAction("🔬 Quét lại chuyên sâu AI — Scan nét Trang 1")
         act_adhoc = menu.addAction(
             f"✨ Rà soát, trích xuất lại & Đề xuất đổi tên ({n_sel} tệp)..."
         )
@@ -1982,7 +2180,13 @@ class RenameView(QWidget):
         chosen = menu.exec(self.tbl_files.viewport().mapToGlobal(pos))  # type: ignore[arg-type]
         if chosen is None:
             return
-        if chosen == act_adhoc:
+        if chosen == act_ctx_rule:
+            self.request_rescan_selected("RULE", docs=targets)
+        elif chosen == act_ctx_ai:
+            self.request_rescan_selected("AI", docs=targets)
+        elif chosen == act_ctx_ai_hd:
+            self.request_rescan_selected("AI_HIGH_DPI", docs=targets)
+        elif chosen == act_adhoc:
             paths = [d.file_path for d in targets if d.file_path]
             self.open_adhoc_rename_dialog(initial_paths=paths, auto_extract=True)
         elif chosen == act_execute:

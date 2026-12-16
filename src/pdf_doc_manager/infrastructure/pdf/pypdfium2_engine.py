@@ -87,9 +87,324 @@ def _is_password_error(exc: Exception) -> bool:
     return "password" in msg or "incorrect password" in msg
 
 
-def _open_pdf_document(file_path: Path) -> Any:
-    """Open a PDF in read-only mode via pypdfium2 with Windows long-path support."""
-    return pdfium.PdfDocument(to_windows_long_path(file_path))
+def _open_pdf_document(file_path: Path, *, init_forms: bool = False) -> Any:
+    """Open a PDF in read-only mode via pypdfium2 with Windows long-path support.
+
+    When `init_forms=True`, initializes the PDFium form environment IMMEDIATELY
+    before any `len(doc)` or `doc.get_page()` calls (required by PDFium so
+    `FORM_OnAfterLoadPage` and `FPDF_FFLDraw` render AcroForm/VGCA signature
+    widgets, numbers, and dates).
+    """
+    doc = pdfium.PdfDocument(to_windows_long_path(file_path))
+    if init_forms:
+        try:
+            doc.init_forms()
+        except Exception:
+            pass
+    return doc
+
+
+_TEXT_BEARING_ANNOT_SUBTYPES: frozenset[int] = frozenset(
+    {
+        int(getattr(pdfium_raw, "FPDF_ANNOT_WIDGET", 20)),
+        int(getattr(pdfium_raw, "FPDF_ANNOT_FREETEXT", 3)),
+        int(getattr(pdfium_raw, "FPDF_ANNOT_STAMP", 13)),
+        int(getattr(pdfium_raw, "FPDF_ANNOT_TEXT", 1)),
+        int(getattr(pdfium_raw, "FPDF_ANNOT_WATERMARK", 22)),
+        int(getattr(pdfium_raw, "FPDF_ANNOT_UNKNOWN", 0)),
+    }
+)
+_ANNOT_HIDDEN_FLAGS = int(getattr(pdfium_raw, "FPDF_ANNOT_FLAG_HIDDEN", 2)) | int(
+    getattr(pdfium_raw, "FPDF_ANNOT_FLAG_INVISIBLE", 1)
+)
+_PAGEOBJ_TEXT = int(getattr(pdfium_raw, "FPDF_PAGEOBJ_TEXT", 1))
+_PAGEOBJ_FORM = int(getattr(pdfium_raw, "FPDF_PAGEOBJ_FORM", 5))
+_BLANK_NUM_LINE_SPLICE_RE = re.compile(
+    r"((?:S[ốoóồộỗổ]|SO|S6)\s*[:\.\-]?\s*)([\._\-\s]{0,30})(/\s*[A-ZĐ][A-ZĐ0-9]{1,14}(?:-[A-ZĐ0-9\.]{1,15})*)",
+    re.IGNORECASE,
+)
+_BLANK_DAY_MONTH_SPLICE_RE = re.compile(
+    r"(ng[àaáảãạ]y)([\s.\u2026_\-/]*)(th[áaàảãạ]ng)([\s.\u2026_\-/]*)(n[ăaằắẵặ]m\s*(?:19|20)\d{2})",
+    re.IGNORECASE,
+)
+_BLANK_DAY_ONLY_SPLICE_RE = re.compile(
+    r"(ng[àaáảãạ]y)([\s.\u2026_\-/]*)(th[áaàảãạ]ng\s*\d{1,2}\s*n[ăaằắẵặ]m\s*(?:19|20)\d{2})",
+    re.IGNORECASE,
+)
+_BLANK_MONTH_ONLY_SPLICE_RE = re.compile(
+    r"(ng[àaáảãạ]y\s*\d{1,2}\s*th[áaàảãạ]ng)([\s.\u2026_\-/]*)(n[ăaằắẵặ]m\s*(?:19|20)\d{2})",
+    re.IGNORECASE,
+)
+
+
+def _decode_pdfium_utf16(nbytes: int, fill_fn: Any) -> str:
+    """Invoke a PDFium UTF-16-LE string getter safely and decode to stripped str."""
+    if nbytes <= 2 or nbytes > 65536:
+        return ""
+    buf = (ctypes.c_ushort * ((nbytes + 1) // 2))()
+    written = int(fill_fn(buf, nbytes) or 0)
+    if written <= 2:
+        return ""
+    raw = bytes(buf)[:written]
+    return raw.decode("utf-16-le", errors="ignore").rstrip("\x00").strip()
+
+
+def _collect_pageobj_text(page_obj: Any, textpage_raw: Any, out: list[str], depth: int = 0) -> None:
+    if not page_obj or depth > 4:
+        return
+    try:
+        obj_type = int(pdfium_raw.FPDFPageObj_GetType(page_obj))
+    except Exception:
+        return
+    if obj_type == _PAGEOBJ_TEXT:
+        try:
+            nbytes = int(pdfium_raw.FPDFTextObj_GetText(page_obj, textpage_raw, None, 0) or 0)
+            txt = _decode_pdfium_utf16(
+                nbytes,
+                lambda b, sz: pdfium_raw.FPDFTextObj_GetText(page_obj, textpage_raw, b, sz),
+            )
+            if txt:
+                out.append(txt)
+        except Exception:
+            return
+    elif obj_type == _PAGEOBJ_FORM:
+        try:
+            cnt = int(pdfium_raw.FPDFFormObj_CountObjects(page_obj) or 0)
+            for i in range(min(cnt, 128)):
+                child = pdfium_raw.FPDFFormObj_GetObject(page_obj, i)
+                _collect_pageobj_text(child, textpage_raw, out, depth + 1)
+        except Exception:
+            return
+
+
+def _extract_page_annotation_items(
+    page: Any,
+    textpage: Any,
+    formenv: Any,
+    page_width: float,
+    page_height: float,
+) -> list[tuple[str, BoundingBox]]:
+    """Extract visible text + BoundingBox from Widget/FreeText/Stamp PDF annotations (read-only)."""
+    items: list[tuple[str, BoundingBox]] = []
+    try:
+        annot_count = max(0, int(pdfium_raw.FPDFPage_GetAnnotCount(page.raw)))
+    except Exception:
+        return items
+    if annot_count <= 0:
+        return items
+
+    textpage_raw = getattr(textpage, "raw", None) if textpage is not None else None
+    formenv_raw = getattr(formenv, "raw", None) if formenv is not None else None
+
+    for idx in range(min(annot_count, 200)):
+        annot = None
+        try:
+            annot = pdfium_raw.FPDFPage_GetAnnot(page.raw, idx)
+            if not annot:
+                continue
+            try:
+                flags = int(pdfium_raw.FPDFAnnot_GetFlags(annot) or 0)
+                if flags & _ANNOT_HIDDEN_FLAGS:
+                    continue
+            except Exception:
+                pass
+            try:
+                subtype = int(pdfium_raw.FPDFAnnot_GetSubtype(annot))
+                if subtype not in _TEXT_BEARING_ANNOT_SUBTYPES:
+                    continue
+            except Exception:
+                pass
+
+            rect = pdfium_raw.FS_RECTF()
+            if not pdfium_raw.FPDFAnnot_GetRect(annot, ctypes.byref(rect)):
+                continue
+            bbox = BoundingBox(
+                x0=float(rect.left),
+                y0=float(rect.bottom),
+                x1=float(rect.right),
+                y1=float(rect.top),
+                page_width=page_width,
+                page_height=page_height,
+            )
+
+            parts: list[str] = []
+            # 1. AcroForm field value via formenv
+            if formenv_raw is not None:
+                try:
+                    nbytes = int(
+                        pdfium_raw.FPDFAnnot_GetFormFieldValue(formenv_raw, annot, None, 0) or 0
+                    )
+                    val = _decode_pdfium_utf16(
+                        nbytes,
+                        lambda b, sz: pdfium_raw.FPDFAnnot_GetFormFieldValue(
+                            formenv_raw, annot, b, sz
+                        ),
+                    )
+                    if val:
+                        parts.append(val)
+                except Exception:
+                    pass
+            # 2. Raw /V and /Contents annotation string entries
+            if not parts:
+                for key in (b"V", b"Contents"):
+                    try:
+                        nbytes = int(
+                            pdfium_raw.FPDFAnnot_GetStringValue(annot, key, None, 0) or 0
+                        )
+                        val = _decode_pdfium_utf16(
+                            nbytes,
+                            lambda b, sz, k=key: pdfium_raw.FPDFAnnot_GetStringValue(
+                                annot, k, b, sz
+                            ),
+                        )
+                        if val and val not in parts:
+                            parts.append(val)
+                    except Exception:
+                        continue
+            # 3. Embedded text objects in appearance stream (/AP)
+            if not parts:
+                try:
+                    obj_cnt = int(pdfium_raw.FPDFAnnot_GetObjectCount(annot) or 0)
+                    for oidx in range(min(obj_cnt, 128)):
+                        pobj = pdfium_raw.FPDFAnnot_GetObject(annot, oidx)
+                        _collect_pageobj_text(pobj, textpage_raw, parts)
+                except Exception:
+                    pass
+
+            joined = normalize_inline_whitespace(" ".join(parts))
+            if joined:
+                items.append((joined, bbox))
+        except Exception:
+            continue
+        finally:
+            if annot is not None:
+                try:
+                    pdfium_raw.FPDFPage_CloseAnnot(annot)
+                except Exception:
+                    pass
+    return items
+
+
+def _splice_header_annotations_into_text(
+    raw_text: str,
+    annot_items: list[tuple[str, BoundingBox]],
+    page_width: float,
+    page_height: float,
+) -> str:
+    """Splice digital-signature header Widget/FreeText numbers & dates into blank Page-1 placeholders."""
+    if not annot_items:
+        return raw_text
+
+    # Header band in PDF bottom-up coordinates: top 45% of page (y1 >= 0.55 * page_height)
+    header_items: list[tuple[str, BoundingBox]] = []
+    for txt, bbox in annot_items:
+        if page_height <= 0 or bbox.y1 >= page_height * 0.55:
+            header_items.append((txt, bbox))
+    if not header_items:
+        return raw_text
+
+    # Sort top-to-bottom (descending y1), then left-to-right (ascending x0)
+    header_items.sort(key=lambda it: (-round(it[1].y1 / 12.0), it[1].x0))
+    updated = raw_text or ""
+    consumed: set[int] = set()
+
+    # 1. Splice missing document number digits into blank "Số:    /TB-BXD"
+    if _BLANK_NUM_LINE_SPLICE_RE.search(updated):
+        left_cands: list[tuple[int, str, float]] = []
+        for idx, (txt, bbox) in enumerate(header_items):
+            clean = txt.strip()
+            # Left half of page (or full doc number matching digits/slash)
+            if page_width > 0 and bbox.x0 > page_width * 0.52:
+                continue
+            m_num = re.fullmatch(r"(?:S[ốo]\s*[:\.]?\s*)?(\d{1,6}(?:/[A-ZĐ0-9\-]+)?)", clean, re.IGNORECASE)
+            if m_num:
+                left_cands.append((idx, m_num.group(1), bbox.x0))
+        if left_cands:
+            c_idx, num_val, _ = left_cands[0]
+            if "/" in num_val:
+                updated = _BLANK_NUM_LINE_SPLICE_RE.sub(
+                    lambda m: f"{m.group(1)}{num_val}",
+                    updated,
+                    count=1,
+                )
+            else:
+                updated = _BLANK_NUM_LINE_SPLICE_RE.sub(
+                    lambda m: f"{m.group(1)}{num_val}{m.group(3)}",
+                    updated,
+                    count=1,
+                )
+            consumed.add(c_idx)
+
+    # 2. Splice missing day/month numbers into blank "ngày   tháng   năm 2026"
+    right_nums: list[tuple[int, int, float]] = []
+    right_full_date: tuple[int, str] | None = None
+    for idx, (txt, bbox) in enumerate(header_items):
+        if idx in consumed:
+            continue
+        if page_width > 0 and bbox.x1 < page_width * 0.42:
+            continue
+        clean = txt.strip()
+        if re.search(r"ng[àaáảãạ]y\s*\d{1,2}\s*th[áaàảãạ]ng\s*\d{1,2}", clean, re.IGNORECASE):
+            right_full_date = (idx, clean)
+            break
+        m_dig = re.fullmatch(r"0?(\d{1,2})", clean)
+        if m_dig:
+            val = int(m_dig.group(1))
+            if 1 <= val <= 31:
+                right_nums.append((idx, val, bbox.x0))
+
+    if right_full_date is not None and (
+        _BLANK_DAY_MONTH_SPLICE_RE.search(updated)
+        or _BLANK_DAY_ONLY_SPLICE_RE.search(updated)
+        or _BLANK_MONTH_ONLY_SPLICE_RE.search(updated)
+    ):
+        d_idx, full_d = right_full_date
+        updated = _BLANK_DAY_MONTH_SPLICE_RE.sub(full_d, updated, count=1)
+        consumed.add(d_idx)
+    elif right_nums:
+        # Sort left-to-right: first number is day (1..31), second is month (1..12)
+        right_nums.sort(key=lambda item: item[2])
+        if _BLANK_DAY_MONTH_SPLICE_RE.search(updated) and len(right_nums) >= 2:
+            d_idx, day_v, _ = right_nums[0]
+            m_idx, mon_v, _ = right_nums[1]
+            if 1 <= day_v <= 31 and 1 <= mon_v <= 12:
+                updated = _BLANK_DAY_MONTH_SPLICE_RE.sub(
+                    lambda m: f"{m.group(1)} {day_v:02d} {m.group(3)} {mon_v:02d} {m.group(5)}",
+                    updated,
+                    count=1,
+                )
+                consumed.add(d_idx)
+                consumed.add(m_idx)
+        elif _BLANK_DAY_ONLY_SPLICE_RE.search(updated):
+            d_idx, day_v, _ = right_nums[0]
+            if 1 <= day_v <= 31:
+                updated = _BLANK_DAY_ONLY_SPLICE_RE.sub(
+                    lambda m: f"{m.group(1)} {day_v:02d} {m.group(3)}",
+                    updated,
+                    count=1,
+                )
+                consumed.add(d_idx)
+        elif _BLANK_MONTH_ONLY_SPLICE_RE.search(updated):
+            m_idx, mon_v, _ = right_nums[0]
+            if 1 <= mon_v <= 12:
+                updated = _BLANK_MONTH_ONLY_SPLICE_RE.sub(
+                    lambda m: f"{m.group(1)} {mon_v:02d} {m.group(3)}",
+                    updated,
+                    count=1,
+                )
+                consumed.add(m_idx)
+
+    # Append any remaining substantial unconsumed header annotation texts not already in raw_text
+    extra_lines: list[str] = []
+    norm_existing = normalize_inline_whitespace(updated).lower()
+    for idx, (txt, _bbox) in enumerate(header_items):
+        if idx in consumed:
+            continue
+        if len(txt) >= 4 and txt.lower() not in norm_existing:
+            extra_lines.append(txt)
+    if extra_lines:
+        updated = (updated.rstrip() + "\n" + "\n".join(extra_lines)).strip()
+    return updated
 
 
 _SIG_CA_ORG_TERMS: tuple[str, ...] = (
@@ -363,7 +678,7 @@ class Pypdfium2Engine:
         *,
         include_blocks: bool = True,
     ) -> PageContent:
-        """Extract text, page size, and optional text rects for a 0-based page index."""
+        """Extract text, page size, optional text rects, and Page-1 annotation text for a 0-based page index."""
         page = doc.get_page(page_index)
         textpage = None
         try:
@@ -395,6 +710,28 @@ class Pypdfium2Engine:
                                         page_width=width,
                                         page_height=height,
                                     ),
+                                    confidence=1.0,
+                                )
+                            )
+            # On Page 1, also inspect visible Widget/FreeText/Stamp annotations (VGCA/CA numbers & dates)
+            if page_index == 0:
+                annot_items = _extract_page_annotation_items(
+                    page,
+                    textpage,
+                    getattr(doc, "formenv", None),
+                    width,
+                    height,
+                )
+                if annot_items:
+                    raw_text = _splice_header_annotations_into_text(
+                        raw_text, annot_items, width, height
+                    )
+                    if include_blocks:
+                        for atxt, abbox in annot_items:
+                            blocks.append(
+                                PageTextBlock(
+                                    text=atxt,
+                                    bbox=abbox,
                                     confidence=1.0,
                                 )
                             )
@@ -560,7 +897,7 @@ class Pypdfium2Engine:
         with _PDFIUM_LOCK:
             doc = None
             try:
-                doc = _open_pdf_document(file_path)
+                doc = _open_pdf_document(file_path, init_forms=(page_number == 1))
                 self._validate_page_number(page_number, len(doc))
                 return self._extract_page_content_from_doc(doc, page_number - 1)
             finally:
@@ -577,7 +914,7 @@ class Pypdfium2Engine:
         with _PDFIUM_LOCK:
             doc = None
             try:
-                doc = _open_pdf_document(file_path)
+                doc = _open_pdf_document(file_path, init_forms=True)
                 total = len(doc)
                 pages: list[PageContent] = []
                 for idx in range(total):
@@ -629,7 +966,7 @@ class Pypdfium2Engine:
         doc = None
         try:
             with _PDFIUM_LOCK:
-                doc = _open_pdf_document(file_path)
+                doc = _open_pdf_document(file_path, init_forms=True)
                 page_count = len(doc)
                 raw_meta = doc.get_metadata_dict(skip_empty=True)
                 metadata = {str(k): str(v) for k, v in raw_meta.items() if v is not None}
@@ -681,6 +1018,18 @@ class Pypdfium2Engine:
                                 page1_annot_count = 0
                         textpage = page.get_textpage()
                         raw_text = textpage.get_text_range() or ""
+                        if idx == 0 and page1_annot_count > 0:
+                            annot_items = _extract_page_annotation_items(
+                                page,
+                                textpage,
+                                getattr(doc, "formenv", None),
+                                w,
+                                h,
+                            )
+                            if annot_items:
+                                raw_text = _splice_header_annotations_into_text(
+                                    raw_text, annot_items, w, h
+                                )
                     finally:
                         if textpage is not None:
                             textpage.close()
@@ -849,22 +1198,43 @@ class Pypdfium2Engine:
 
                 header_annots = 0
                 annot_rects: list[dict[str, float]] = []
+                header_annot_rects: list[dict[str, float]] = []
                 for idx in range(annot_count):
                     annot = None
                     try:
                         annot = pdfium_raw.FPDFPage_GetAnnot(page.raw, idx)
                         rect = pdfium_raw.FS_RECTF()
                         if pdfium_raw.FPDFAnnot_GetRect(annot, ctypes.byref(rect)):
+                            left_f = float(rect.left)
+                            bottom_f = float(rect.bottom)
+                            right_f = float(rect.right)
+                            top_f = float(rect.top)
                             annot_rects.append(
                                 {
-                                    "left": float(rect.left),
-                                    "bottom": float(rect.bottom),
-                                    "right": float(rect.right),
-                                    "top": float(rect.top),
+                                    "left": left_f,
+                                    "bottom": bottom_f,
+                                    "right": right_f,
+                                    "top": top_f,
                                 }
                             )
-                            if page_h > 0 and float(rect.top) >= page_h * 0.50:
+                            if page_h > 0 and top_f >= page_h * 0.50:
                                 header_annots += 1
+                                norm_x0 = max(0.0, min(1.0, left_f / page_w)) if page_w > 0 else 0.0
+                                norm_x1 = max(0.0, min(1.0, right_f / page_w)) if page_w > 0 else 1.0
+                                norm_y0 = max(0.0, min(1.0, (page_h - top_f) / page_h))
+                                norm_y1 = max(0.0, min(1.0, (page_h - bottom_f) / page_h))
+                                header_annot_rects.append(
+                                    {
+                                        "x0": norm_x0,
+                                        "y0": min(norm_y0, norm_y1),
+                                        "x1": norm_x1,
+                                        "y1": max(norm_y0, norm_y1),
+                                        "left": left_f,
+                                        "bottom": bottom_f,
+                                        "right": right_f,
+                                        "top": top_f,
+                                    }
+                                )
                     except Exception:
                         continue
                     finally:
@@ -881,6 +1251,7 @@ class Pypdfium2Engine:
                     "page_width": page_w,
                     "page_height": page_h,
                     "annot_rects": annot_rects,
+                    "header_annot_rects": header_annot_rects,
                 }
             except Exception as exc:
                 logger.debug("Không kiểm tra được annotation PDF (%s): %s", file_path, exc)
@@ -889,6 +1260,7 @@ class Pypdfium2Engine:
                     "annot_count": 0,
                     "header_annot_count": 0,
                     "annot_rects": [],
+                    "header_annot_rects": [],
                 }
             finally:
                 if page is not None:
@@ -909,7 +1281,10 @@ class Pypdfium2Engine:
             page = None
             bitmap = None
             try:
-                doc = _open_pdf_document(file_path)
+                # CRITICAL: init_forms() MUST run right after opening the PDF, BEFORE len(doc)
+                # and doc.get_page(), otherwise page.formenv is None and FPDF_FFLDraw never runs
+                # (leaving VGCA / digital-signature Widget numbers & dates completely blank).
+                doc = _open_pdf_document(file_path, init_forms=True)
                 page_count = max(1, len(doc))
                 self._validate_page_number(page_number, page_count)
                 page = doc.get_page(page_number - 1)
@@ -928,11 +1303,6 @@ class Pypdfium2Engine:
                     if (is_heavy_cad_page and max_dimension and max_dimension > 0)
                     else max_dimension
                 )
-                if not is_heavy_cad_page:
-                    try:
-                        doc.init_forms()
-                    except Exception:
-                        pass
                 scale = _compute_clamped_scale(page_w_pt, page_h_pt, dpi, eff_cap)
                 if is_heavy_cad_page:
                     bitmap = page.render(
@@ -990,7 +1360,10 @@ class Pypdfium2Engine:
             page = None
             bitmap = None
             try:
-                doc = _open_pdf_document(file_path)
+                # CRITICAL: init_forms() MUST run right after opening the PDF, BEFORE len(doc)
+                # and doc.get_page(), otherwise page.formenv is None and FPDF_FFLDraw never runs
+                # (leaving VGCA / digital-signature Widget numbers & dates completely blank).
+                doc = _open_pdf_document(file_path, init_forms=True)
                 page_count = max(1, len(doc))
                 self._validate_page_number(page_number, page_count)
                 page = doc.get_page(page_number - 1)
@@ -1009,11 +1382,6 @@ class Pypdfium2Engine:
                     if (is_heavy_cad_page and max_dimension and max_dimension > 0)
                     else max_dimension
                 )
-                if not is_heavy_cad_page:
-                    try:
-                        doc.init_forms()
-                    except Exception:
-                        pass
                 scale = _compute_clamped_scale(page_w_pt, page_h_pt, dpi, eff_cap)
                 if is_heavy_cad_page:
                     bitmap = page.render(

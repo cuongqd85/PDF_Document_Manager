@@ -29,8 +29,10 @@ class ReviewService:
         folder_ids: list[int] | tuple[int, ...] | None = None,
         page: int = 1,
         page_size: int = 100,
+        sort_by: str = "first_seen_at",
+        sort_desc: bool = True,
     ) -> tuple[list[DocumentRecord], int, dict[int, str]]:
-        """List documents requiring review (REVIEW_REQUIRED, NEEDS_REVIEW, ERROR), scoped to `folder_ids` or `folder_id`."""
+        """List documents requiring review (REVIEW_REQUIRED, NEEDS_REVIEW, ERROR), newest discovered first."""
         statuses = (
             [status_filter]
             if status_filter
@@ -51,8 +53,8 @@ class ReviewService:
             flt.to_repo_dict(),
             page=page,
             page_size=page_size,
-            sort_by="overall_confidence",
-            sort_desc=False,
+            sort_by=sort_by,
+            sort_desc=sort_desc,
         )
         proj_map = {
             p.id: p.name for p in self.project_repo.list_projects() if p.id is not None

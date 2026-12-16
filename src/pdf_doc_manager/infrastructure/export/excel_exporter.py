@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
+from pdf_doc_manager.application.file_renamer import is_standardized_filename
 from pdf_doc_manager.application.summary_service import format_list_for_display
 from pdf_doc_manager.domain.enums import PdfType, ReviewStatus
 from pdf_doc_manager.domain.models import DocumentRecord, ExportOptions
@@ -75,6 +76,21 @@ DEFAULT_EXPORT_COLUMNS: list[ExcelColumnSpec] = [
 COLUMN_SPEC_BY_KEY: dict[str, ExcelColumnSpec] = {
     col.key: col for col in DEFAULT_EXPORT_COLUMNS
 }
+
+AUDIT_EXPORT_COLUMN_KEYS: tuple[str, ...] = (
+    "stt",
+    "doc_number",
+    "issue_date",
+    "doc_type",
+    "issuer_name",
+    "summary",
+    "document_group",
+    "reply_status",
+    "file_name",
+    "folder_path",
+    "review_status",
+    "pdf_link",
+)
 
 
 def _parse_iso_date(value: str | None) -> date | str:
@@ -293,6 +309,18 @@ class OpenPyxlExcelExporter:
         last_col_letter = get_column_letter(len(specs))
         ws.auto_filter.ref = f"A1:{last_col_letter}{total + 1}"
 
+        # Optional Audit / Inspection inventory summary sheet (Thanh tra / Kiểm toán)
+        if bool(extra.get("include_audit_summary_sheet")):
+            self._write_audit_summary_sheet(
+                wb,
+                docs_to_write,
+                header_font=header_font,
+                header_fill=header_fill,
+                header_align=header_align,
+                body_font=body_font,
+                cell_border=cell_border,
+            )
+
         try:
             save_workbook_atomic(wb, output_path)
         except PermissionError as exc:
@@ -307,3 +335,105 @@ class OpenPyxlExcelExporter:
             wb.close()
 
         return output_path
+
+    @staticmethod
+    def _write_audit_summary_sheet(
+        wb: Any,
+        docs: list[DocumentRecord],
+        *,
+        header_font: Any,
+        header_fill: Any,
+        header_align: Any,
+        body_font: Any,
+        cell_border: Any,
+    ) -> None:
+        """Append a styled 'Tổng hợp kiểm kê' sheet for audit/inspection reconciliation."""
+        from collections import Counter
+        from openpyxl.styles import Alignment, Font, PatternFill
+
+        ws_sum = wb.create_sheet(title="Tổng hợp kiểm kê", index=0)
+        ws_sum.column_dimensions["A"].width = 44
+        ws_sum.column_dimensions["B"].width = 16
+        ws_sum.column_dimensions["C"].width = 16
+
+        title_font = Font(name="Segoe UI", size=13, bold=True, color="1B3A5C")
+        sec_fill = PatternFill(fill_type="solid", fgColor="E2E8F0")
+        sec_font = Font(name="Segoe UI", size=10, bold=True, color="1B3A5C")
+
+        ws_sum.cell(row=1, column=1, value="BẢNG TỔNG HỢP KIỂM KÊ HỒ SƠ (THANH TRA / KIỂM TOÁN)").font = title_font
+        ws_sum.cell(
+            row=2,
+            column=1,
+            value=f"Tổng số tệp trong bảng kê: {len(docs)}",
+        ).font = sec_font
+
+        std_cnt = sum(1 for d in docs if is_standardized_filename(d.file_name))
+        verified_cnt = sum(
+            1
+            for d in docs
+            if d.review_status in (ReviewStatus.AUTO_VERIFIED, ReviewStatus.HUMAN_VERIFIED)
+        )
+        missing_num_cnt = sum(1 for d in docs if not (d.doc_number or "").strip())
+
+        row = 4
+
+        def _write_section(title: str, pairs: list[tuple[str, int]]) -> None:
+            nonlocal row
+            ws_sum.cell(row=row, column=1, value=title).font = header_font
+            ws_sum.cell(row=row, column=1).fill = header_fill
+            ws_sum.cell(row=row, column=1).alignment = header_align
+            ws_sum.cell(row=row, column=1).border = cell_border
+            ws_sum.cell(row=row, column=2, value="Số lượng").font = header_font
+            ws_sum.cell(row=row, column=2).fill = header_fill
+            ws_sum.cell(row=row, column=2).alignment = header_align
+            ws_sum.cell(row=row, column=2).border = cell_border
+            ws_sum.cell(row=row, column=3, value="Tỷ lệ (%)").font = header_font
+            ws_sum.cell(row=row, column=3).fill = header_fill
+            ws_sum.cell(row=row, column=3).alignment = header_align
+            ws_sum.cell(row=row, column=3).border = cell_border
+            row += 1
+            total_n = max(1, len(docs))
+            for lbl, cnt in pairs:
+                c1 = ws_sum.cell(row=row, column=1)
+                write_safe_excel_text_cell(c1, lbl)
+                c1.font = body_font
+                c1.border = cell_border
+                c2 = ws_sum.cell(row=row, column=2, value=int(cnt))
+                c2.font = body_font
+                c2.alignment = Alignment(horizontal="center")
+                c2.border = cell_border
+                c3 = ws_sum.cell(row=row, column=3, value=round((cnt / total_n) * 100.0, 1))
+                c3.font = body_font
+                c3.alignment = Alignment(horizontal="center")
+                c3.border = cell_border
+                row += 1
+            row += 1
+
+        _write_section(
+            "1. TÌNH TRẠNG CHUẨN HÓA & RÀ SOÁT",
+            [
+                ("Đã đặt tên chuẩn hóa", std_cnt),
+                ("Chưa đổi tên chuẩn", len(docs) - std_cnt),
+                ("Đã duyệt / Tự động đạt", verified_cnt),
+                ("Cần rà soát / Kiểm tra thêm", len(docs) - verified_cnt),
+                ("Hồ sơ không có số hiệu (kỹ thuật / tiêu chuẩn / thiếu số)", missing_num_cnt),
+            ],
+        )
+
+        by_group = Counter((d.document_group or "Chưa phân nhóm") for d in docs).most_common()
+        _write_section("2. PHÂN BỔ THEO NHÓM HỒ SƠ", by_group)
+
+        by_type = Counter((d.doc_type or "Chưa phân loại") for d in docs).most_common()
+        _write_section("3. PHÂN BỔ THEO LOẠI VĂN BẢN", by_type)
+
+        by_folder = Counter((Path(d.folder_path).name or d.folder_path or "Khác") for d in docs).most_common(30)
+        _write_section("4. PHÂN BỔ THEO THƯ MỤC LƯU TRỮ (TOP 30)", by_folder)
+
+        by_year = sorted(
+            Counter(((d.issue_date or "")[:4] or "Không rõ năm") for d in docs).items(),
+            key=lambda kv: kv[0],
+            reverse=True,
+        )
+        _write_section("5. PHÂN BỔ THEO NĂM BAN HÀNH", by_year)
+        ws_sum.cell(row=row, column=1, value="Ghi chú: Bấm sang sheet 'Danh mục tài liệu' để xem bảng kê chi tiết & mở link PDF.").font = sec_font
+        ws_sum.cell(row=row, column=1).fill = sec_fill

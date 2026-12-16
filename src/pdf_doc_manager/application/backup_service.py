@@ -318,6 +318,65 @@ class BackupService:
         )
         return self._create_backup_internal(target, note=note, record_last=True)
 
+    def create_auto_safety_checkpoint(
+        self,
+        reason: str = "auto",
+        *,
+        max_keep: int = 5,
+    ) -> BackupResult | None:
+        """Create a lightweight WAL-safe auto-checkpoint and rotate older checkpoints (best-effort)."""
+        try:
+            ckpt_dir = self.default_backup_dir() / "auto_checkpoints"
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            safe_reason = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in (reason or "auto"))[:40]
+            target = ckpt_dir / self.suggest_backup_filename(prefix=f"AutoCheckpoint_{safe_reason}")
+            res = self._create_backup_internal(target, note=f"Auto safety checkpoint: {reason}", record_last=False)
+            # Rotate older auto-checkpoints keeping newest `max_keep`
+            existing = sorted(
+                ckpt_dir.glob("AutoCheckpoint_*.zip"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for old in existing[max(1, int(max_keep)) :]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            return res
+        except Exception as exc:
+            logger.debug("Bỏ qua lỗi tạo auto-checkpoint (%s): %s", reason, exc)
+            return None
+
+    def ensure_periodic_backup(
+        self,
+        interval_days: int = 7,
+        *,
+        max_keep: int = 5,
+    ) -> BackupResult | None:
+        """Create an automatic periodic backup if the last backup is older than `interval_days`."""
+        try:
+            counts = self._collect_counts()
+            if counts.get("documents", 0) <= 0:
+                return None
+            last = self.get_last_backup_info()
+            if last and last.get("created_at"):
+                try:
+                    last_dt = datetime.fromisoformat(str(last["created_at"]).replace("Z", "+00:00"))
+                    if last_dt.tzinfo is None:
+                        last_dt = last_dt.replace(tzinfo=timezone.utc)
+                    age_days = (datetime.now(timezone.utc) - last_dt).total_seconds() / 86400.0
+                    if age_days < float(max(1, interval_days)):
+                        return None
+                except Exception:
+                    pass
+            res = self.create_auto_safety_checkpoint("periodic_7d", max_keep=max_keep)
+            if res is not None:
+                self._record_last_backup_info(res)
+            return res
+        except Exception as exc:
+            logger.debug("Bỏ qua lỗi kiểm tra sao lưu định kỳ: %s", exc)
+            return None
+
     def _max_supported_schema_version(self) -> str:
         discovered = self.db.migrator.discover_migrations()
         if not discovered:

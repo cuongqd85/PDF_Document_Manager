@@ -742,7 +742,7 @@ class SettingsView(QWidget):
             "Tự động nhường quyền 100% khi bạn đã nhập API Key cá nhân hoặc bật Ollama Local."
         )
         self.chk_strict_local_only = QCheckBox(
-            "Chế độ Hồ sơ Mật / Nội bộ — Khóa cứng Cloud API (chỉ Offline & Ollama nội bộ)"
+            "Chế độ Hồ sơ Mật — Khóa Cloud API (chỉ Offline & Ollama)"
         )
         self.chk_strict_local_only.setToolTip(
             "Khi bật: chặn tuyệt đối mọi kết nối ra Internet (cả Key cá nhân lẫn Free Proxy). "
@@ -1102,7 +1102,10 @@ class SettingsView(QWidget):
         rename_note_row.addLayout(rename_btn_row)
 
         self.chk_minimize_to_tray = QCheckBox(
-            "Thu nhỏ xuống khay hệ thống (System Tray) khi đóng cửa sổ (im lặng, không hiện popup)"
+            "Thu nhỏ xuống khay hệ thống (System Tray) khi đóng cửa sổ"
+        )
+        self.chk_minimize_to_tray.setToolTip(
+            "Khi đóng cửa sổ chính sẽ thu nhỏ im lặng xuống khay hệ thống, không hiện popup gây phiền."
         )
         self.chk_auto_start_windows = QCheckBox(
             "Tự khởi động cùng Windows (chạy ngầm dưới khay hệ thống)"

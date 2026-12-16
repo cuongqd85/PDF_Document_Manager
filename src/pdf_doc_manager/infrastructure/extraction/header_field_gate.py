@@ -190,7 +190,8 @@ def overlaps_header_field_lines(
     """Return True if any normalized annotation rect intersects the doc-number/date header band."""
     if not annot_rects:
         return False
-    # Inspect normalized [x0, y0, x1, y1] or dict rectangles if provided by pdf_engine
+    # Normalize line bboxes to top-down [0..1] ratios so both PDF_TEXT (bottom-up pt)
+    # and OCR (top-down px) match normalized `header_annot_rects` accurately.
     field_y_ranges: list[tuple[float, float]] = []
     lines = getattr(layout1, "header_lines", None) or getattr(layout1, "lines", None) or []
     for ln in lines[:20]:
@@ -200,13 +201,28 @@ def overlaps_header_field_lines(
             if bbox is not None:
                 y0 = float(getattr(bbox, "y0", 0.0) or 0.0)
                 y1 = float(getattr(bbox, "y1", 0.0) or 0.0)
+                ph = float(getattr(bbox, "page_height", 0.0) or 0.0)
                 if y1 > y0:
-                    field_y_ranges.append((y0, y1))
+                    if ph > 1.0 and max(y0, y1) > 1.5:
+                        src = getattr(ln, "text_source", None)
+                        is_pdf_bottom_up = getattr(src, "value", "") == "PDF_TEXT"
+                        if is_pdf_bottom_up:
+                            ny0 = max(0.0, min(1.0, (ph - y1) / ph))
+                            ny1 = max(0.0, min(1.0, (ph - y0) / ph))
+                        else:
+                            ny0 = max(0.0, min(1.0, y0 / ph))
+                            ny1 = max(0.0, min(1.0, y1 / ph))
+                        field_y_ranges.append((min(ny0, ny1), max(ny0, ny1)))
+                    else:
+                        field_y_ranges.append((y0, y1))
 
     for rect in annot_rects:
         if isinstance(rect, dict):
-            ry0 = float(rect.get("y0", 0.0) or 0.0)
-            ry1 = float(rect.get("y1", 0.0) or 0.0)
+            if "y0" in rect or "y1" in rect:
+                ry0 = float(rect.get("y0", 0.0) or 0.0)
+                ry1 = float(rect.get("y1", 0.0) or 0.0)
+            else:
+                continue
         elif isinstance(rect, (list, tuple)) and len(rect) >= 4:
             ry0, ry1 = float(rect[1]), float(rect[3])
         else:
@@ -215,11 +231,12 @@ def overlaps_header_field_lines(
             ry0, ry1 = ry1, ry0
         if field_y_ranges:
             for fy0, fy1 in field_y_ranges:
-                if ry0 <= fy1 and ry1 >= fy0:
+                # Allow small vertical padding (~2% page height) for stamps placed slightly off-baseline
+                if ry0 <= fy1 + 0.02 and ry1 >= fy0 - 0.02:
                     return True
         else:
-            # Conservative top header band (12%..38% of page height) when line bboxes are absent
-            if ry0 <= 0.38 and ry1 >= 0.12:
+            # Conservative top header band (5%..42% of page height) when line bboxes are absent
+            if ry0 <= 0.42 and ry1 >= 0.05:
                 return True
     return False
 
@@ -227,6 +244,8 @@ def overlaps_header_field_lines(
 _NON_LETTER_STAGE2_SKIP_TYPES: frozenset[str] = frozenset(
     {
         "bản vẽ",
+        "bảng biểu",
+        "bảng tổng hợp",
         "hồ sơ thiết kế",
         "báo cáo nghiên cứu khả thi",
         "báo cáo nghiên cứu tiền khả thi",
@@ -235,6 +254,8 @@ _NON_LETTER_STAGE2_SKIP_TYPES: frozenset[str] = frozenset(
         "dự toán",
         "dự toán / bảng giá",
         "bảng tiến độ",
+        "tiêu chuẩn",
+        "quy chuẩn",
         "chứng chỉ / co-cq",
         "chứng chỉ",
         "phi văn bản",

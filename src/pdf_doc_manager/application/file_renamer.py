@@ -79,7 +79,11 @@ _STANDARD_DATE_PREFIX = (
     r"\d{2}\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])"
     r")"
 )
-_DESIGN_STAGE_PREFIXES_RE = r"(?:HSTKKT|TKBVTC|TKCS|HSTK|BCNCKT|BCNCTKT|BCKTKT|BCKS|KS|CDKT|BV|BT|DT)"
+_DESIGN_STAGE_PREFIXES_RE = r"(?:HSTKKT|TKBVTC|TKCS|HSTK|BCNCKT|BCNCTKT|BCKTKT|BCKS|KS|CDKT|BV|BT|DT|BANG|BTH)"
+_GENERIC_FALLBACK_VAN_BAN_RE = re.compile(
+    r"(?:^|[_\-\s])Van[_\-\s]ban(?:\s*\([A-Z\-]+\))?\.(?:pdf|docx?)$",
+    re.IGNORECASE,
+)
 _CONSULTANT_ARCHIVE_CODE_RE = re.compile(
     r"^(?:\d{2,4}-[A-Za-z]{2,8}-\d{2,5}(?:-[A-Za-z0-9\.]{1,8})*|"
     r"[A-Za-z]{3,8}-\d{2,5}(?:-[A-Za-z0-9\.]{1,8})+|"
@@ -101,7 +105,7 @@ _STANDARD_FILENAME_RE = re.compile(
     rf"^(?:{_STANDARD_DATE_PREFIX_VALID}_[A-Za-z0-9\-\.]{{1,40}}_[A-Za-z0-9][A-Za-z0-9\-\. _]*\.(?:pdf|docx?)|"
     rf"{_STANDARD_DATE_PREFIX_VALID} (?:[A-Z]{{2,6}} )?\d{{1,6}}-[A-Z0-9\-\.]{{2,30}} [A-Z][A-Za-z0-9\- ]+\.(?:pdf|docx?)|"
     rf"(?:PLHD|HD)_[A-Za-z0-9\-\.]{{1,40}}_[A-Za-z0-9][A-Za-z0-9\-\. _]*\.(?:pdf|docx?)|"
-    rf"{_DESIGN_STAGE_PREFIXES_RE}_[A-Za-z0-9][A-Za-z0-9\-\. ]*(?:_[A-Za-z0-9][A-Za-z0-9\-\. ]*)*\.(?:pdf|docx?)|"
+    rf"{_DESIGN_STAGE_PREFIXES_RE}_[A-Za-z0-9][A-Za-z0-9\-\. ]*(?:_[A-Za-z0-9][A-Za-z0-9\-\. ]*)*(?: \((?:TQ-VN|EN-VN|TQ-EN|TQ|VN|EN|JP|KR|FR|DE|RU)\))?\.(?:pdf|docx?)|"
     rf"{_DESIGN_STAGE_PREFIXES_RE} [A-Za-z0-9][A-Za-z0-9\- ]+\.(?:pdf|docx?)|"
     rf"(?:TC|QC|QCVN) [A-Z][A-Za-z0-9\- ]+ \((?:TQ-VN|EN-VN|TQ-EN|TQ|VN|EN|JP|KR|FR|DE|RU)\)\.(?:pdf|docx?))$",
 )
@@ -124,9 +128,120 @@ _STANDARD_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
 _STANDARD_TITLE_CUE_RE = re.compile(
     r"^(?:QUY\s+PHAM\s+(?:THIET\s+KE|THI\s+CONG|NGHIEM\s+THU|KHAO\s+SAT)|"
     r"TIEU\s+CHUAN\s+(?:QUOC\s+GIA|CONG\s+NGHIEP|KY\s+THUAT|CO\s+SO|NGANH)|"
-    r"QUY\s+CHUAN\s+(?:KY\s+THUAT|QUOC\s+GIA))\b",
+    r"QUY\s+CHUAN\s+(?:KY\s+THUAT|QUOC\s+GIA)|"
+    r"CODE\s+FOR\s+(?:DESIGN|CONSTRUCTION|ACCEPTANCE|INVESTIGATION|SURVEY)\b|"
+    r"STANDARD\s+FOR\s+(?:DESIGN|CONSTRUCTION|ACCEPTANCE|QUALITY|TESTING)\b|"
+    r"TECHNICAL\s+CODE\s+FOR\b|"
+    r"DESIGN\s+SPECIFICATION\s+FOR\b)",
     re.IGNORECASE,
 )
+_STANDARD_CJK_CUE_RE = re.compile(
+    r"(?:中华人民共和国(?:行业|国家)标准|企业标准|设计规范|施工规范|验收标准|技术规范|暂行规定|技术条件)"
+)
+_TABLE_DOC_TYPE_UPPERS: frozenset[str] = frozenset(
+    {
+        "BANG BIEU",
+        "BANG TONG HOP",
+        "BIEU BANG",
+        "BANG THONG KE",
+        "BANG THONG SO",
+        "BANG THONG SO KY THUAT",
+        "BANG SO SANH",
+        "BIEU TONG HOP",
+        "DANH MUC HO SO",
+        "DANH MUC BAN VE",
+        "SUMMARY TABLE",
+        "TECHNICAL TABLE",
+    }
+)
+_TABLE_SUMMARY_CUE_RE = re.compile(
+    r"^(?:BANG\s+(?:TONG\s+HOP|THONG\s+KE|THONG\s+SO|SO\s+SANH|KE\b|CHI\s+TIET|DANH\s+MUC)|"
+    r"BIEU\s+(?:TONG\s+HOP|THONG\s+KE|CHI\s+TIET)|"
+    r"SUMMARY\s+TABLE\b|TECHNICAL\s+(?:STANDARD|PARAMETER)S?\s+TABLE\b)",
+    re.IGNORECASE,
+)
+_TABLE_CJK_CUE_RE = re.compile(r"(?:汇总表|统计表|一览表|明细表|对照表|技术标准表|参数表|工程量表)")
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+
+# Ordered longest-first Chinese railway/civil engineering glossary for offline title fallback (never "Van ban")
+_CJK_TECH_GLOSSARY: tuple[tuple[str, str], ...] = (
+    ("主要技术标准汇总表", "Bang tong hop tieu chuan ky thuat chu yeu"),
+    ("技术标准汇总表", "Bang tong hop tieu chuan ky thuat"),
+    ("主要工程数量汇总表", "Bang tong hop khoi luong cong trinh chu yeu"),
+    ("工程数量汇总表", "Bang tong hop khoi luong cong trinh"),
+    ("工程数量表", "Bang khoi luong cong trinh"),
+    ("铁路桥涵地基和基础设计规范", "Quy pham thiet ke nen mong cau cong duong sat"),
+    ("铁路桥涵设计规范", "Quy pham thiet ke cau cong duong sat"),
+    ("铁路路基设计规范", "Quy pham thiet ke nen duong sat"),
+    ("铁路隧道设计规范", "Quy pham thiet ke ham duong sat"),
+    ("铁路线路设计规范", "Quy pham thiet ke tuyen duong sat"),
+    ("铁路轨道设计规范", "Quy pham thiet ke ket cau tang tren duong sat"),
+    ("高速铁路设计规范", "Quy pham thiet ke duong sat toc do cao"),
+    ("城际铁路设计规范", "Quy pham thiet ke duong sat lien do thi"),
+    ("铁路工程地质勘察规范", "Quy pham khao sat dia chat cong trinh duong sat"),
+    ("铁路工程抗震设计规范", "Quy pham thiet ke khang chan cong trinh duong sat"),
+    ("铁路工程水文勘测设计规范", "Quy pham khao sat thiet ke thuy van duong sat"),
+    ("铁路电力牵引供电设计规范", "Quy pham thiet ke cap dien suc keo duong sat"),
+    ("铁路信号设计规范", "Quy pham thiet ke tin hieu duong sat"),
+    ("铁路通信设计规范", "Quy pham thiet ke thong tin duong sat"),
+    ("铁路给水排水设计规范", "Quy pham thiet ke cap thoat nuoc duong sat"),
+    ("铁路站场设计规范", "Quy pham thiet ke ga duong sat"),
+    ("中华人民共和国行业标准", ""),
+    ("中华人民共和国国家标准", ""),
+    ("新建铁路", "Duong sat xay moi"),
+    ("汇总表", "Bang tong hop"),
+    ("统计表", "Bang thong ke"),
+    ("一览表", "Bang ke"),
+    ("明细表", "Bang chi tiet"),
+    ("对照表", "Bang so sanh"),
+    ("参数表", "Bang thong so"),
+    ("设计规范", "Quy pham thiet ke"),
+    ("施工规范", "Quy pham thi cong"),
+    ("验收标准", "Tieu chuan nghiem thu"),
+    ("技术规范", "Quy pham ky thuat"),
+    ("技术标准", "Tieu chuan ky thuat"),
+    ("技术条件", "Dieu kien ky thuat"),
+    ("地基和基础", "nen mong"),
+    ("桥涵", "cau cong"),
+    ("路基", "nen duong"),
+    ("隧道", "ham"),
+    ("轨道", "ray va ta vet"),
+    ("线路", "tuyen"),
+    ("站场", "ga"),
+    ("铁路", "duong sat"),
+    ("桥梁", "cau"),
+    ("涵洞", "cong"),
+    ("地质", "dia chat"),
+    ("勘察", "khao sat"),
+    ("施工", "thi cong"),
+    ("设计", "thiet ke"),
+    ("标准", "tieu chuan"),
+    ("规范", "quy pham"),
+)
+
+
+def translate_common_cjk_title(text: str | None) -> str:
+    """Translate common Chinese railway/civil engineering titles into clean ASCII Vietnamese when AI hasn't translated."""
+    raw = (text or "").strip()
+    if not raw or not _CJK_CHAR_RE.search(raw):
+        return ""
+    work = raw
+    matched_phrases: list[str] = []
+    for zh, vi in _CJK_TECH_GLOSSARY:
+        if zh in work:
+            if vi and vi.lower() not in " ".join(matched_phrases).lower():
+                matched_phrases.append(vi)
+            work = work.replace(zh, " ")
+    if not matched_phrases:
+        return ""
+    lead_hits = [
+        p for p in matched_phrases
+        if p.lower().startswith(("bang ", "quy pham ", "tieu chuan ", "dieu kien "))
+    ]
+    other_hits = [p for p in matched_phrases if p not in lead_hits]
+    ordered = lead_hits + other_hits
+    combined = " ".join(ordered)
+    return re.sub(r"\s+", " ", combined).strip()
 _STANDARD_COVER_BOILERPLATE_RE = re.compile(
     r"^(?:UDC\s+)?(?:"
     r"Tieu\s+chuan\s+(?:cong\s+nghiep|nganh|quoc\s+gia)\s+(?:cua\s+)?(?:nuoc\s+)?(?:Cong\s+hoa\s+Nhan\s+Dan\s+Trung\s+Hoa|Viet\s+Nam)"
@@ -276,23 +391,79 @@ def is_standard_doc(
         )
     )
     if not is_admin_slash_number:
-        sum_up = to_matching_upper(summary or "")
+        raw_sum = (summary or "").strip()
+        sum_up = to_matching_upper(raw_sum)
         if sum_up and _STANDARD_TITLE_CUE_RE.search(sum_up):
             return True
-        if file_name and up_type in ("", "VB", "VAN BAN", "PHI VAN BAN", "HS", "HO SO"):
+        if raw_sum and _STANDARD_CJK_CUE_RE.search(raw_sum):
+            return True
+        if raw_sum and extract_standard_code(raw_sum[:64]):
+            return True
+        _std_override_eligible_types = (
+            "",
+            "VB",
+            "VAN BAN",
+            "PHI VAN BAN",
+            "HS",
+            "HO SO",
+            "CHI DAN KY THUAT",
+            "BAO CAO NGHIEN CUU KHA THI",
+            "BAO CAO NGHIEN CUU TIEN KHA THI",
+            "BAO CAO KINH TE - KY THUAT",
+            "BAO CAO KINH TE KY THUAT",
+            "HO SO THIET KE",
+            "THUYET MINH",
+            "BAN VE",
+            "BAO CAO",
+            "BANG BIEU",
+        )
+        if file_name and up_type in _std_override_eligible_types:
             stem = Path(str(file_name)).stem
             stem_no_idx = re.sub(
-                r"^(?:(?:VB|CV|HS|TC)[\s_\-]+)?\d{1,4}[\s_\-\.]+",
+                r"^(?:(?:VB|CV|HS|TC|CDKT|BCNCKT|HSTK)[\s_\-]+)?\d{1,4}[\s_\-\.]+",
                 "",
                 stem,
                 flags=re.IGNORECASE,
             ).strip()
-            std_from_name = extract_standard_code(stem_no_idx[:48])
+            std_from_name = extract_standard_code(stem_no_idx[:64]) or extract_standard_code(stem[:64])
             if std_from_name:
-                head_norm = re.sub(r"[\s_\-]+", "", stem_no_idx[:24]).upper()
-                std_norm = re.sub(r"[\s_\-]+", "", std_from_name).upper()
-                if head_norm.startswith(std_norm[: min(6, len(std_norm))]):
-                    return True
+                return True
+    return False
+
+
+def is_table_doc(
+    doc_type: str | None = None,
+    doc_number: str | None = None,
+    summary: str | None = None,
+    file_name: str | Path | None = None,
+) -> bool:
+    """Return True for engineering tables / summary schedules (Bảng biểu / Bảng tổng hợp / 汇总表)."""
+    if is_standard_doc(doc_type, doc_number, summary, file_name):
+        return False
+    up_type = to_matching_upper(doc_type or "")
+    if up_type in _TABLE_DOC_TYPE_UPPERS:
+        return True
+    num_raw = (doc_number or "").strip()
+    if num_raw and "/" in num_raw:
+        return False
+    if up_type in (
+        "",
+        "VB",
+        "VAN BAN",
+        "PHI VAN BAN",
+        "HS",
+        "HO SO",
+        "BAO CAO NGHIEN CUU KHA THI",
+        "BAO CAO NGHIEN CUU TIEN KHA THI",
+        "HO SO THIET KE",
+        "THUYET MINH",
+    ):
+        raw_sum = (summary or "").strip()
+        sum_up = to_matching_upper(raw_sum)
+        if sum_up and _TABLE_SUMMARY_CUE_RE.search(sum_up):
+            return True
+        if raw_sum and _TABLE_CJK_CUE_RE.search(raw_sum):
+            return True
     return False
 
 
@@ -439,6 +610,8 @@ def is_standardized_filename(file_name: str | Path) -> bool:
     if _LEGACY_DATED_DESIGN_RE.match(name):
         return False
     if _LEGACY_UNOPTIMIZED_DESIGN_STEM_RE.match(name):
+        return False
+    if _GENERIC_FALLBACK_VAN_BAN_RE.search(name):
         return False
     # Recognize standardized technical standard filenames with language tag:
     # e.g. "TB 10001-2016 Quy pham thiet ke nen duong sat (VN).pdf", "TB 10504-2018 ... (TQ).pdf"
@@ -617,6 +790,16 @@ _DOC_TYPE_CODE_MAP: dict[str, str] = {
     "PHU LUC HOP DONG": "PLHD",
     "PHU LUC": "PL",
     "BAN VE": "BV",
+    "BANG BIEU": "BANG",
+    "BANG TONG HOP": "BANG",
+    "BIEU BANG": "BANG",
+    "BANG THONG KE": "BANG",
+    "BANG THONG SO": "BANG",
+    "BANG THONG SO KY THUAT": "BANG",
+    "BANG SO SANH": "BANG",
+    "BIEU TONG HOP": "BANG",
+    "SUMMARY TABLE": "BANG",
+    "TECHNICAL TABLE": "BANG",
     "CHI DAN KY THUAT": "CDKT",
     "DU TOAN / BANG GIA": "DT",
     "DU TOAN": "DT",
@@ -837,6 +1020,9 @@ _DANGLING_TAIL_WORDS: frozenset[str] = frozenset(
         "cho", "cua", "va", "ve", "tai", "theo", "voi", "cac", "tu", "den",
         "trong", "tren", "duoi", "ngay", "so", "de", "la", "nhu", "bi", "duoc",
         "nham", "gom", "buoi", "pham", "viec", "thuc", "ban", "giai", "tuyen",
+        # English connectors/prepositions/articles so English titles never end mid-phrase ("...Subsoil and.pdf")
+        "and", "or", "of", "for", "on", "in", "to", "with", "by", "from",
+        "the", "a", "an", "at", "as", "into", "about", "under", "over",
     }
 )
 # Longest-match-first Vietnamese administrative & Ban QLDA shorthand table for concise, full-meaning summaries.
@@ -949,14 +1135,25 @@ def _trim_on_word_boundary(text: str, max_len: int) -> str:
     cut = s[:max_len]
     # If the very next char is a separator, `cut` already ends cleanly at a word boundary
     if max_len < len(s) and s[max_len] in "_- .":
-        return cut.rstrip(" _-.") or cut
-    # Walk back to the last separator if it keeps >= 50% of budget
-    last_sep = max(cut.rfind("-"), cut.rfind("_"), cut.rfind(" "))
-    if last_sep >= max(6, int(max_len * 0.5)):
-        trimmed = cut[:last_sep].rstrip(" _-.")
-        if trimmed:
-            return trimmed
-    return cut.rstrip(" _-.") or cut
+        result = cut.rstrip(" _-.") or cut
+    else:
+        # Walk back to the last separator if it keeps >= 50% of budget
+        last_sep = max(cut.rfind("-"), cut.rfind("_"), cut.rfind(" "))
+        if last_sep >= max(6, int(max_len * 0.5)):
+            trimmed = cut[:last_sep].rstrip(" _-.")
+            result = trimmed or cut.rstrip(" _-.") or cut
+        else:
+            result = cut.rstrip(" _-.") or cut
+    # Strip trailing dangling prepositions/connectors after trimming (e.g. "...Subsoil and" -> "...Subsoil")
+    for _ in range(2):
+        m_tail = re.search(r"([_\- ])([A-Za-z0-9]+)$", result)
+        if not m_tail:
+            break
+        if m_tail.group(2).lower() in _DANGLING_TAIL_WORDS and m_tail.start() >= 10:
+            result = result[: m_tail.start()].rstrip(" _-.")
+        else:
+            break
+    return result or cut.rstrip(" _-.") or cut
 
 
 def _resolve_minutes_code(
@@ -1546,7 +1743,8 @@ def _slug_summary(
     compress_shorthands: bool = True,
 ) -> str:
     sep = word_separator if word_separator in SUPPORTED_RENAME_SEPARATORS else " "
-    ascii_txt = strip_accents(summary or "").strip()
+    raw_summary = (summary or "").strip()
+    ascii_txt = strip_accents(raw_summary).strip()
     ascii_txt = _SUMMARY_LEAD_RE.sub("", ascii_txt).strip()
     if ascii_txt and doc_type_code:
         rx = _DOC_TYPE_REDUNDANT_PREFIX_RE.get(doc_type_code.upper())
@@ -1563,8 +1761,20 @@ def _slug_summary(
             ascii_txt = trimmed_proj
         if compress_shorthands:
             ascii_txt = _compress_summary_shorthands(ascii_txt)
-    if not ascii_txt:
-        ascii_txt = strip_accents(fallback_stem or "").strip()
+    # If summary had ONLY CJK / non-Latin characters, translate common technical phrases before falling back
+    latin_words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_txt) if w]
+    if not latin_words and raw_summary and _CJK_CHAR_RE.search(raw_summary):
+        cjk_translated = translate_common_cjk_title(raw_summary)
+        if cjk_translated:
+            ascii_txt = cjk_translated
+            latin_words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_txt) if w]
+    if not latin_words:
+        fb_raw = (fallback_stem or "").strip()
+        if fb_raw and _CJK_CHAR_RE.search(fb_raw):
+            fb_trans = translate_common_cjk_title(fb_raw)
+            ascii_txt = fb_trans or strip_accents(fb_raw).strip()
+        else:
+            ascii_txt = strip_accents(fb_raw).strip()
     ascii_txt = _STRAY_PLACEHOLDER_TOKEN_RE.sub(" ", ascii_txt).strip()
     words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_txt) if w]
     if not words:
@@ -1867,26 +2077,34 @@ def build_standardized_filename(
         raw_std_title = (summary or "").strip()
         if not raw_std_title:
             raw_std_title = orig_path.stem
-            # Strip leading list index like "1. " or "VB_24 "
+            # Strip leading list index like "1. " or "VB_24 " (keep the standard code intact for clean dedup below)
             raw_std_title = re.sub(
-                r"^\s*(?:(?:VB|CV|HS|TC)[\s_\-]+)?\d{1,4}[\s_\-\.]+",
+                r"^\s*(?:(?:VB|CV|HS|TC|CDKT|BCNCKT|HSTK)[\s_\-]+)?\d{1,4}[\s_\-\.]+",
                 "",
                 raw_std_title,
                 flags=re.IGNORECASE,
             ).strip()
-            raw_std_title = _strip_standard_prefix(raw_std_title, doc_type_code=doc_type_slug)
+            if not extract_standard_code(raw_std_title[:56]):
+                raw_std_title = _strip_standard_prefix(raw_std_title, doc_type_code=doc_type_slug)
 
         ascii_std_title = strip_accents(raw_std_title).strip()
+        if raw_std_title and _CJK_CHAR_RE.search(raw_std_title):
+            latin_std_words = [w for w in re.split(r"[^A-Za-z0-9]+", ascii_std_title) if w]
+            if not latin_std_words:
+                cjk_std = translate_common_cjk_title(raw_std_title)
+                if cjk_std:
+                    ascii_std_title = cjk_std
         # Strip verbose cover boilerplate like "UDC Tieu chuan nganh cua nuoc Cong hoa Nhan Dan Trung Hoa — TB" if title remains
         if ascii_std_title:
             stripped_bp = _STANDARD_COVER_BOILERPLATE_RE.sub("", ascii_std_title).strip(" :,-")
             if len([w for w in re.split(r"[^A-Za-z0-9]+", stripped_bp) if w]) >= 2:
                 ascii_std_title = stripped_bp
-        # Remove duplicate leading standard code (and optional secondary code like "/ PJ 460-2017") from title
+        # Remove duplicate leading standard code(s) (and optional secondary code like "/ PJ 460-2017" or repeated years) from title
         if raw_std_code and ascii_std_title:
-            code_in_title = extract_standard_code(ascii_std_title[:56])
-            if code_in_title:
-                # Build flexible pattern matching raw_std_code with spaces/dashes/slashes/colons
+            for _ in range(3):
+                code_in_title = extract_standard_code(ascii_std_title[:56])
+                if not code_in_title:
+                    break
                 code_tokens = [
                     re.escape(tok) for tok in re.split(r"[\s/\-:_]+", code_in_title) if tok
                 ]
@@ -1898,8 +2116,12 @@ def build_standardized_filename(
                     count=1,
                     flags=re.IGNORECASE,
                 ).strip()
-                if len([w for w in re.split(r"[^A-Za-z0-9]+", stripped_code_title) if w]) >= 2:
-                    ascii_std_title = stripped_code_title
+                if stripped_code_title == ascii_std_title:
+                    break
+                ascii_std_title = stripped_code_title
+            # Strip stray repeated year tokens left over from duplicated filenames like "TB 10504 2018 2018"
+            ascii_std_title = re.sub(r"^(?:(?:19|20)\d{2}[\s\-_]*)+$", "", ascii_std_title).strip()
+            ascii_std_title = re.sub(r"^(?:(?:19|20)\d{2}[\s\-_]+)+", "", ascii_std_title).strip()
 
         # Remove any existing trailing language tag like "(TQ)" / "(VN)" / "(EN)" before re-appending canonical tag
         if ascii_std_title:
@@ -1914,14 +2136,18 @@ def build_standardized_filename(
         )
         lang_suffix = f" ({lang_tag})" if lang_tag else ""
 
-        std_title_slug = _slug_summary(
-            ascii_std_title,
-            stem_fallback,
-            max_words=eff_max_words,
-            word_separator=eff_summary_sep,
-            doc_type_code=None,
-            compress_shorthands=False,
-        )
+        std_title_slug = ""
+        if ascii_std_title and any(re.split(r"[^A-Za-z0-9]+", ascii_std_title)):
+            cand_slug = _slug_summary(
+                ascii_std_title,
+                "",
+                max_words=eff_max_words,
+                word_separator=eff_summary_sep,
+                doc_type_code=None,
+                compress_shorthands=False,
+            )
+            if cand_slug.lower() not in ("van ban", "van_ban", "van-ban"):
+                std_title_slug = cand_slug
         if std_title_slug:
             avail_title = max(12, cap - len(std_prefix) - 1 - len(lang_suffix) - len(ext))
             if len(std_title_slug) > avail_title:
@@ -1929,6 +2155,59 @@ def build_standardized_filename(
             joined = f"{std_prefix} {std_title_slug}{lang_suffix}".strip()
         else:
             joined = f"{std_prefix}{lang_suffix}".strip()
+        if len(joined) + len(ext) > cap:
+            if lang_suffix and cap - len(ext) - len(lang_suffix) >= 12:
+                base_part = joined[: -len(lang_suffix)].rstrip(" _-.")
+                joined = f"{_trim_on_word_boundary(base_part, cap - len(ext) - len(lang_suffix))}{lang_suffix}"
+            else:
+                joined = _trim_on_word_boundary(joined, max(12, cap - len(ext)))
+        candidate = f"{joined}{ext}"
+        return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", candidate)
+
+    # Smart Table / Summary Schedule (Bảng biểu / Bảng tổng hợp -> BANG_) naming:
+    # Format: `BANG_<Clean Table Title> [(TQ)].pdf` — never falls back to `BCNCKT_Van ban.pdf`.
+    if not eff_template and is_table_doc(doc_type, doc_number, summary, orig_path.name):
+        lead_code = "BANG"
+        raw_tbl_title = (summary or "").strip()
+        if raw_tbl_title and _CJK_CHAR_RE.search(raw_tbl_title):
+            latin_tbl_words = [w for w in re.split(r"[^A-Za-z0-9]+", strip_accents(raw_tbl_title)) if w]
+            if not latin_tbl_words:
+                cjk_tbl = translate_common_cjk_title(raw_tbl_title)
+                if cjk_tbl:
+                    raw_tbl_title = cjk_tbl
+        cleaned_tbl = strip_accents(raw_tbl_title).strip()
+        # Avoid redundant "BANG_Bang tong hop..." -> "BANG_Tong hop..."
+        dedup_tbl = re.sub(
+            r"^(?:Bang|Bieu)\s+(?=(?:tong\s+hop|thong\s+ke|thong\s+so|so\s+sanh|ke\b|chi\s+tiet|danh\s+muc|khoi\s+luong|tieu\s+chuan))",
+            "",
+            cleaned_tbl,
+            flags=re.IGNORECASE,
+        ).strip(" :,-")
+        if len([w for w in re.split(r"[^A-Za-z0-9]+", dedup_tbl) if w]) >= 2:
+            cleaned_tbl = dedup_tbl
+        lang_tag = detect_document_language(
+            explicit_lang=document_language,
+            summary=summary,
+            issuer_name=issuer_name,
+            source_path=source_path or original_name,
+            std_code=None,
+        )
+        # Only append language suffix for foreign/bilingual tables (e.g. TQ, EN, TQ-VN)
+        lang_suffix = f" ({lang_tag})" if lang_tag and lang_tag != "VN" else ""
+        tbl_slug = _slug_summary(
+            cleaned_tbl,
+            stem_fallback,
+            max_words=eff_max_words,
+            word_separator=eff_summary_sep,
+            doc_type_code=lead_code,
+            compress_shorthands=True,
+        )
+        if tbl_slug.lower() in ("van ban", "van_ban", "van-ban"):
+            tbl_slug = "Bang bieu ky thuat"
+        avail_tbl = max(12, cap - len(lead_code) - 1 - len(lang_suffix) - len(ext))
+        if len(tbl_slug) > avail_tbl:
+            tbl_slug = _trim_on_word_boundary(tbl_slug, avail_tbl) or "Bang bieu"
+        joined = f"{lead_code}{eff_field_sep}{tbl_slug}{lang_suffix}".strip()
         if len(joined) + len(ext) > cap:
             if lang_suffix and cap - len(ext) - len(lang_suffix) >= 12:
                 base_part = joined[: -len(lang_suffix)].rstrip(" _-.")
